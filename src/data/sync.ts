@@ -290,7 +290,7 @@ function applyIncoming<K extends Kind>(kind: K, rows: RowByKind[K][], pending: S
     // The server holds an older version and nothing is queued: our newer local
     // edit never made it up (e.g. made while signed out) - push it again.
     else if (r.updatedAt < cur.updatedAt && !pending.has(kind + ':' + r.id)) {
-      requeue.push({ key: kind + ':' + r.id, kind, id: r.id, at: Date.now() });
+      requeue.push({ key: kind + ':' + r.id, kind, id: r.id, at: cur.updatedAt });
     }
   }
   store.applyRemote(kind, accept);

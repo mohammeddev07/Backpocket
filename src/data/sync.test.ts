@@ -2,26 +2,33 @@ import 'fake-indexeddb/auto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 // In-memory stand-in for Supabase/PostgREST with the same last-write-wins
-// rule as the bp_sync_row trigger (older updated_at is ignored; every
-// accepted write gets a fresh synced_at).
+// rule as the bp_sync_row trigger (older updated_at is ignored; a newer one
+// gets a fresh synced_at; an equal one keeps it).
 type Row = Record<string, unknown> & { id: string };
 class FakeServer {
   tables: Record<string, Map<string, Row>> = { folders: new Map(), links: new Map(), plans: new Map() };
   private tick = Date.parse('2026-01-01T00:00:00Z');
   nextSynced(): string { this.tick += 1000; return new Date(this.tick).toISOString(); }
+  /** Server time passes with no writes. */
+  advance(ms: number): void { this.tick += ms; }
   /** Mirrors sync_state: bumped by every accepted write. */
   changedAt: string | null = null;
   reads = { marker: 0, rpc: 0, range: 0 };
+  /** One-shot callbacks, to act while a request is in flight. */
+  onUpsert: (() => void) | null = null;
+  onRpc: (() => void) | null = null;
   write(table: string, row: Row): void {
     const t = this.tables[table];
     const cur = t.get(row.id);
     if (cur && String(row.updated_at) < String(cur.updated_at)) return;
-    const synced = this.nextSynced();
-    t.set(row.id, { ...cur, ...row, synced_at: synced });
-    this.changedAt = synced;
+    const same = cur && String(row.updated_at) === String(cur.updated_at);
+    const marker = this.nextSynced();
+    t.set(row.id, { ...cur, ...row, synced_at: same ? cur.synced_at : marker });
+    this.changedAt = marker;
   }
   /** Mirrors pull_changes(): first page of each kind at or after its cursor. */
   rpc(name: string, a: { p_folders: string | null; p_links: string | null; p_plans: string | null; p_limit: number }) {
+    const hook = this.onRpc; this.onRpc = null; hook?.();
     this.reads.rpc++;
     const since: Record<string, string | null> = { folders: a.p_folders, links: a.p_links, plans: a.p_plans };
     const out: Record<string, Row[]> = {};
@@ -43,7 +50,11 @@ class FakeServer {
     let since: string | null = null;
     let limit = 1000;
     const builder = {
-      upsert(rows: Row[]) { rows.forEach((r) => server.write(table, r)); return Promise.resolve({ error: null }); },
+      upsert(rows: Row[]) {
+        rows.forEach((r) => server.write(table, r));
+        const hook = server.onUpsert; server.onUpsert = null; hook?.();
+        return Promise.resolve({ error: null });
+      },
       select() { return builder; },
       order() { return builder; },
       limit(n: number) { limit = n; return builder; },
@@ -156,6 +167,36 @@ describe('sync engine', () => {
     expect(store.link('33333333-3333-4333-8333-333333333333')!.title).toBe('from another device');
     expect(server.reads.rpc).toBe(1);
     expect(server.reads.range).toBe(0);
+  });
+
+  // Replays the TLA+ bug path (EditReachesServer): the outbox drops a newer
+  // edit because its `at` came from a clock that was set back mid-upload.
+  it('an edit made after the clock is set back during an upload still reaches the server', async () => {
+    const id = '44444444-4444-4444-8444-444444444444';
+    store.write('links', [link({ id, title: 'mine v1' })]);
+    await syncNow();
+    await syncNow();
+    // Your other device edits the row; another row lands over 30 s later, so
+    // this device's pull cursor ends up past the edited row's synced_at.
+    const cur = server.tables.links.get(id)!;
+    const otherAt = Date.now() + 60_000;
+    server.write('links', { ...cur, title: 'from other device', updated_at: new Date(otherAt).toISOString() });
+    server.advance(60_000);
+    server.write('links', toServer('links', link({ id: '55555555-5555-4555-8555-555555555555', updatedAt: Date.now() }), USER) as Row);
+    // You edit while that pull is in flight: the entry stays queued, the newer remote row wins locally.
+    server.onRpc = () => { store.patch('links', id, { title: 'mine v2' }); };
+    await syncNow();
+    expect(store.link(id)!.title).toBe('from other device');
+    const [entry] = (await store.db.outboxAll()).filter((e) => e.id === id);
+    // Next push re-uploads that same version; meanwhile the clock is set back and you edit again.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(entry.at - 5_000);
+    server.onUpsert = () => { store.patch('links', id, { title: 'mine v3' }); };
+    await syncNow();
+    clock.mockRestore();
+    await syncNow();
+    await syncNow();
+    expect(store.link(id)!.title).toBe('mine v3');
+    expect(server.tables.links.get(id)!.title).toBe('mine v3');
   });
 
   it('favorite maps both ways, and rows saved before Favorites go up as false', () => {

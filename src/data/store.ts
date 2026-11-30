@@ -81,7 +81,7 @@ export class Store {
     });
     for (const r of stamped) map.set(r.id, r);
     const outbox: OutboxEntry[] | undefined = this.trackOutbox
-      ? stamped.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: now }))
+      ? stamped.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: r.updatedAt }))
       : undefined;
     this.db.putRows(kind, stamped, outbox).catch((e) => this.onPersistError(e));
     this.emit({ kind, ids: stamped.map((r) => r.id), remote: false });
