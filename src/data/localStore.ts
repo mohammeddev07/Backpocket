@@ -10,6 +10,7 @@ export interface OutboxEntry {
   key: string;
   kind: Kind;
   id: string;
+  /** The row's updatedAt when queued. Never the wall clock: that can go back and drop a newer edit. */
   at: Ms;
 }
 
@@ -88,7 +89,7 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
     outboxAll: () => db.getAll('outbox'),
     async outboxRemove(entries) {
       const tx = db.transaction('outbox', 'readwrite');
-      // Only drop an entry if it wasn't re-queued (newer `at`) while pushing.
+      // Only drop an entry if the row wasn't edited again (newer `at`) while pushing.
       for (const e of entries) {
         const cur = await tx.store.get(e.key);
         if (cur && cur.at <= e.at) await tx.store.delete(e.key);
