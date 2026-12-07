@@ -4,11 +4,12 @@ import { getSupabase } from '../cloud/supabase';
 import { store } from '../data/store';
 import { pathLabel } from '../data/tree';
 import type { Link } from '../data/types';
-import { domainOf } from '../platform';
+import { displayTitle } from '../data/urlMeta';
 import { addLinkMenuItems, deleteLinksWithUndo } from '../ui/list';
 import { showToast } from '../ui/toast';
 import { go, renderMain, view } from '../ui/view';
-import { aiReady } from './access';
+import { aiMode, aiReady } from './access';
+import { relatedLocalVectors, revisitLocalPicks } from './localVectors';
 
 // Features built on the embeddings the app already stores - database lookups
 // only, no AI calls: "More like this", near-duplicate warnings after a save,
@@ -18,17 +19,26 @@ import { aiReady } from './access';
 interface Neighbour { id: string; similarity: number }
 
 export function relatedAvailable(): boolean {
-  return !!currentUser() && aiReady();
+  return aiReady() && (!!currentUser() || aiMode() === 'byok');
 }
 
 async function rpc(name: 'related_links' | 'revisit_picks', args: Record<string, unknown>): Promise<Neighbour[]> {
-  const sb = await getSupabase();
-  const { data, error } = await sb.rpc(name, args);
-  if (error) throw error;
-  return (data || []) as Neighbour[];
+  if (currentUser() && navigator.onLine) {
+    try {
+      const sb = await getSupabase();
+      const { data, error } = await sb.rpc(name, args);
+      if (!error) return (data || []) as Neighbour[];
+    } catch { /* fall back to local quantized vectors */ }
+  }
+  const vecs = await store.db.vectorsAll();
+  if (!vecs.length) return [];
+  if (name === 'related_links') {
+    return relatedLocalVectors(String(args.p_link || ''), vecs, store.liveLinks(), Number(args.match_count || 12));
+  }
+  return revisitLocalPicks(vecs, store.liveLinks(), Date.now(), Number(args.p_min_age_days ?? 7), 10, Number(args.match_count || 10));
 }
 
-const titleOf = (l: Link) => l.title || domainOf(l.url);
+const titleOf = (l: Link) => displayTitle(l);
 
 // ---- "More like this" ----
 export async function showRelated(link: Link): Promise<void> {

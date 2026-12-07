@@ -4,13 +4,17 @@ import { COLORS } from '../data/migrate';
 import { store } from '../data/store';
 import { pathLabel, pathOf } from '../data/tree';
 import type { Folder, Link } from '../data/types';
+import { displayTitle } from '../data/urlMeta';
 import { isWebUrl } from '../data/urls';
 import { domainOf, faviconFor, platformIconSvg } from '../platform';
-import { selectLinks, viewLinks, type ListQuery } from '../search/filters';
+import { describeParsedQuery, selectLinks, viewLinks, type ListQuery } from '../search/filters';
 import { byId, plural, svgIcon } from './dom';
 import { renderActiveFilters, setResultCounter } from './filtersSheet';
 import { openMoveLinks } from './folderDialogs';
 import { relativeTime, fullDate } from './format';
+import { aiReady } from '../ai/access';
+import { askSemantic } from '../ai/semantic';
+import { openByokModal } from './aiUi';
 import { openLinkEditor, setEditorDeleteHandler } from './linkEditor';
 import { openMenu, type MenuItem } from './menu';
 import { replay } from './motion';
@@ -242,7 +246,7 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   if (isWebUrl(link.url)) a.href = link.url;
   a.target = '_blank';
   a.rel = 'noopener noreferrer';
-  a.textContent = link.title || domainOf(link.url);
+  a.textContent = displayTitle(link);
   a.addEventListener('click', (e) => {
     if (view.selectMode && cb) { e.preventDefault(); cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); return; }
     if (!a.href) { e.preventDefault(); openLink(link); return; }
@@ -493,8 +497,12 @@ function render(): void {
   const resultCount = byId('resultCount');
   resultCount.hidden = !filtered;
   const semantic = !!extraResults && extraResults.query === view.query.trim();
+  const parsedHints = !semantic && view.query.trim() ? describeParsedQuery(view.query, q.now) : [];
   resultCount.textContent = view.related ? plural(links.length, 'similar save')
-    : filtered ? plural(links.length, 'result') + (semantic ? ' · including AI matches' : '') : '';
+    : filtered
+      ? plural(links.length, 'result')
+        + (semantic ? ' · including AI matches' : parsedHints.length ? ' · ' + parsedHints.join(' · ') : '')
+      : '';
 
   if (links.length === 0) {
     if (view.related) {
@@ -506,8 +514,17 @@ function render(): void {
         isInbox ? 'Links saved without a folder land here. Everything you save is already sorted.' : 'Save a link into this folder to start collecting it here.',
         ghostButton(isInbox ? 'Save a link' : 'Save a link here', () => byId('tabAddBtn').click())));
     } else {
-      listEl.appendChild(emptyState(NO_MATCH_ILLUSTRATION, 'No matches', 'Nothing fits your search and filters.',
-        ghostButton('Clear search and filters', () => { clearFilters(); renderMain(); })));
+      const wrap = document.createElement('div');
+      wrap.className = 'empty-actions';
+      wrap.appendChild(ghostButton('Clear search and filters', () => { clearFilters(); renderMain(); }));
+      if (view.query.trim().length > 1) {
+        if (aiReady()) {
+          wrap.appendChild(ghostButton('Ask AI to search by meaning', () => void askSemantic()));
+        } else {
+          wrap.appendChild(ghostButton('Search by meaning (free Gemini key)', () => openByokModal({ reason: 'search by meaning' })));
+        }
+      }
+      listEl.appendChild(emptyState(NO_MATCH_ILLUSTRATION, 'No matches', 'Nothing fits your search and filters.', wrap));
     }
     updateBulkBar();
     runRenderHooks();

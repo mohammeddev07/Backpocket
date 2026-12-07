@@ -1,4 +1,6 @@
 import { accessToken, currentUser, initAuth, oauthCallbackInfo, onAuthChange, signInWithGoogle, signOut, type AuthUser } from '../cloud/auth';
+import { byokKeyChanged } from '../ai/access';
+import { clearByokStorage } from '../ai/byok';
 import { functionUrl } from '../cloud/supabase';
 import { CLOUD_CONFIGURED, SUPABASE_ANON_KEY } from '../config';
 import { countLive, hasGuestData, mergeGuestIntoAccount } from '../data/accountMerge';
@@ -24,6 +26,18 @@ type AccountListener = (u: AuthUser | null) => void;
 const accountListeners: AccountListener[] = [];
 /** Other features (AI) react to the signed-in account. */
 export function onAccountChange(fn: AccountListener): void { accountListeners.push(fn); }
+
+const freshSignInListeners: Array<(u: AuthUser) => void> = [];
+let freshSignInHandled = false;
+/** Runs once right after a Google OAuth redirect finishes connecting the account. */
+export function onFreshSignIn(fn: (u: AuthUser) => void): void { freshSignInListeners.push(fn); }
+function notifyFreshSignIn(u: AuthUser): void {
+  if (freshSignInHandled) return;
+  const cb = oauthCallbackInfo();
+  if (!cb.isCallback || cb.error) return;
+  freshSignInHandled = true;
+  setTimeout(() => freshSignInListeners.forEach((fn) => fn(u)), 250);
+}
 
 function initials(u: AuthUser): string {
   const src = u.name || u.email || '?';
@@ -122,7 +136,7 @@ function renderAccount(u: AuthUser | null): void {
     add('Export (.json)', () => { closeModal(byId('settingsModal')); openBackupModal(); });
     add('Delete my account and cloud data', () => void deleteAccount(), 'row-btn danger');
   } else {
-    desc.textContent = 'You\'re using Backpocket without an account. Sign in to sync and use AI.';
+    desc.textContent = 'You\'re using Backpocket without an account. Sign in to sync across devices.';
     add('Continue with Google', () => { closeModal(byId('settingsModal')); openSignIn(); }, 'row-btn accent');
   }
 }
@@ -181,7 +195,7 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
   connecting = true;
   try {
     const linked = await linkedUserId();
-    if (linked === u.id && !forcePrompt) { startSync(u.id); return; }
+    if (linked === u.id && !forcePrompt) { startSync(u.id); notifyFreshSignIn(u); return; }
 
     setSyncState({ status: 'syncing', message: 'Connecting your account…' });
     const account = await fetchAccount();
@@ -207,6 +221,7 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
       await adoptAccount(u.id, account);
       go('all');
       showToast('Signed in as ' + (u.email || 'your account'), true);
+      notifyFreshSignIn(u);
       return;
     }
 
@@ -223,6 +238,7 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
         go('all');
         showToast('Uploaded ' + plural(merge.addedLinks, 'link') +
           (merge.skippedDuplicates ? ' (' + merge.skippedDuplicates + ' already there)' : ''), true);
+        notifyFreshSignIn(u);
       } catch (e) {
         const err = byId('uploadError');
         err.textContent = 'Upload failed - nothing was changed on this device. ' + ((e as Error)?.message || '');
@@ -237,6 +253,7 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
 
     await adoptAccount(u.id, account);
     go('all');
+    notifyFreshSignIn(u);
   } catch (e) {
     setSyncState({ status: 'error', message: (e as Error)?.message });
   } finally {
@@ -274,6 +291,9 @@ async function doSignOut(removeLocal: boolean): Promise<void> {
   }
   await signOut();
   if (removeLocal) {
+    clearByokStorage();
+    byokKeyChanged(null);
+    await store.db.vectorsClear().catch(() => {});
     await unlinkAccount();
     await store.replaceAll(freshInboxSnapshot());
     go('all');
@@ -322,7 +342,12 @@ async function deleteAccount(): Promise<void> {
     danger: false,
   });
   await unlinkAccount();
-  if (!keep) await store.replaceAll(freshInboxSnapshot());
+  if (!keep) {
+    clearByokStorage();
+    byokKeyChanged(null);
+    await store.db.vectorsClear().catch(() => {});
+    await store.replaceAll(freshInboxSnapshot());
+  }
   await signOut().catch(() => {});
   closeModal(byId('settingsModal'));
   go('all');

@@ -59,6 +59,12 @@ describe('selectLinks', () => {
     expect(ids(selectLinks(links, folders, f({ sort: 'oldest' })))).toEqual(['d', 'c', 'b', 'a']);
   });
 
+  it('parses natural-language platform and date queries locally without AI', () => {
+    expect(ids(selectLinks(links, folders, q({ query: 'yt resume' })))).toEqual(['b']);
+    expect(ids(selectLinks(links, folders, q({ query: 'ig past 5 days' })))).toEqual(['a']);
+    expect(ids(selectLinks(links, folders, q({ query: 'tiktok' })))).toEqual(['c']);
+  });
+
   it('shuffle is deterministic per seed and keeps every item', () => {
     const a = shuffle([1, 2, 3, 4, 5, 6], 42);
     expect(shuffle([1, 2, 3, 4, 5, 6], 42)).toEqual(a);

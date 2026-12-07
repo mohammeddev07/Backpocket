@@ -15,3 +15,5 @@ export const APP_CONFIG = {
 export const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
 export const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
 export const CLOUD_CONFIGURED = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+/** Optional allowlist-backed shared key fallback; set VITE_SHARED_AI_ENABLED=false to turn off completely. */
+export const SHARED_AI_ENABLED = (import.meta.env.VITE_SHARED_AI_ENABLED as string | undefined)?.trim().toLowerCase() !== 'false';
