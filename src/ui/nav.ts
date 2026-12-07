@@ -1,4 +1,4 @@
-import { inboxId, moveFolderUpDown } from '../actions';
+import { inboxId, moveFolderUpDown, moveLinks } from '../actions';
 import { store } from '../data/store';
 import { childrenOf } from '../data/tree';
 import type { Folder } from '../data/types';
@@ -7,6 +7,7 @@ import { confirmDeleteFolder, openFolderModal, openMoveFolder } from './folderDi
 import { type MenuItem } from './menu';
 import { closeModal } from './modal';
 import { replay } from './motion';
+import { showToast } from './toast';
 import { go, setRenderer, view } from './view';
 
 // App navigation: the tab bar (bottom on phones, sidebar on desktop). Also the
@@ -57,10 +58,37 @@ function renderTabbar(): void {
 
 export function initNav(): void {
   setRenderer('nav', renderTabbar);
-  byId('tabInbox').onclick = () => go('folder', inboxId());
+  const inboxBtn = byId('tabInbox');
+  inboxBtn.onclick = () => go('folder', inboxId());
   byId('tabQueue').onclick = () => go('queue');
   byId('tabLibrary').onclick = () => go('all');
   byId('tabRevisit').onclick = () => go('revisit');
+
+  // Allow dropping a dragged link card straight onto the Inbox tab.
+  inboxBtn.addEventListener('dragover', (e) => {
+    const d = view.dragging;
+    if (!d || d.kind !== 'link') return;
+    const link = store.link(d.id);
+    if (!link || link.folderId === inboxId()) return;
+    e.preventDefault();
+    inboxBtn.classList.add('is-drop');
+  });
+  inboxBtn.addEventListener('dragleave', () => inboxBtn.classList.remove('is-drop'));
+  inboxBtn.addEventListener('drop', (e) => {
+    inboxBtn.classList.remove('is-drop');
+    const d = view.dragging;
+    if (!d || d.kind !== 'link') return;
+    e.preventDefault();
+    view.dragging = null;
+    const link = store.link(d.id);
+    const target = inboxId();
+    if (!link || link.folderId === target) return;
+    const prev = link.folderId;
+    moveLinks([link.id], target);
+    replay(inboxBtn, 'is-catching');
+    showToast('Moved to Inbox', true, () => moveLinks([link.id], prev));
+  });
+
   // On desktop the sidebar stays usable beside Settings: any other button steps out of it first.
   document.querySelector('.tabbar')!.addEventListener('click', (e) => {
     if (!(e.target as Element).closest('#tabSettings')) closeModal(byId('settingsModal'));

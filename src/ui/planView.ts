@@ -9,7 +9,7 @@ import type { Folder, Link, Plan } from '../data/types';
 import { displayTitle } from '../data/urlMeta';
 import { requireAi } from './aiUi';
 import { confirmDialog } from './confirmDialog';
-import { plural } from './dom';
+import { plural, svgIcon } from './dom';
 import { addHeaderExtra, addListOverride, fallbackCopy, openLink } from './list';
 import { addFolderMenuItems } from './nav';
 import { showToast } from './toast';
@@ -160,6 +160,22 @@ function addPlanStep(plan: Plan, text: string): void {
   store.write('plans', [{ ...cur, items: [...cur.items, { id: uid(), text: clean, done: false, linkIds: [] }] }]);
 }
 
+function removePlanStep(plan: Plan, itemId: string): void {
+  const cur = store.plans.get(plan.id);
+  if (!cur || cur.items.length <= 1) {
+    showToast('A plan needs at least 1 step.', false);
+    return;
+  }
+  const prevItems = cur.items;
+  const nextItems = prevItems.filter((it) => it.id !== itemId);
+  if (nextItems.length === prevItems.length) return;
+  store.write('plans', [{ ...cur, items: nextItems }]);
+  showToast('Step removed', true, () => {
+    const latest = store.plans.get(plan.id);
+    if (latest) store.write('plans', [{ ...latest, items: prevItems }]);
+  });
+}
+
 function skeleton(): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'plan plan-skeleton';
@@ -214,20 +230,42 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
   const section = document.createElement('section');
   section.className = 'plan';
   section.setAttribute('aria-labelledby', 'planTitle');
+  const pinned = activePlanId === plan.id;
+
+  const headCard = document.createElement('div');
+  headCard.className = 'plan-head-card';
+  const badgeRow = document.createElement('div');
+  badgeRow.className = 'plan-badges';
+  const sourceNote = document.createElement('span');
+  sourceNote.className = 'plan-source';
+  sourceNote.textContent = plan.model === 'manual' ? 'Manual checklist' : 'AI plan · ' + plan.model;
+  badgeRow.appendChild(sourceNote);
+  if (pinned) {
+    const pinBadge = document.createElement('span');
+    pinBadge.className = 'plan-pinned-pill';
+    pinBadge.append(svgIcon('flame'), document.createTextNode('Focused in Daily Queue'));
+    badgeRow.appendChild(pinBadge);
+  }
+
   const h = document.createElement('h2');
   h.className = 'plan-title';
   h.id = 'planTitle';
   h.textContent = plan.title;
-  const sourceNote = document.createElement('p');
-  sourceNote.className = 'plan-source';
-  sourceNote.textContent = plan.model === 'manual' ? 'Manual checklist' : 'AI plan · ' + plan.model;
   const summary = document.createElement('p');
   summary.className = 'plan-summary';
   summary.textContent = plan.summary;
   const doneCount = plan.items.filter((i) => i.done).length;
+  const pct = plan.items.length ? Math.round((doneCount / plan.items.length) * 100) : 0;
+  const progressRow = document.createElement('div');
+  progressRow.className = 'plan-progress-row';
   const progress = document.createElement('p');
   progress.className = 'plan-progress';
   progress.textContent = doneCount + ' of ' + plural(plan.items.length, 'step') + ' done';
+  const pctEl = document.createElement('span');
+  pctEl.className = 'plan-pct';
+  pctEl.textContent = pct + '%';
+  progressRow.append(progress, pctEl);
+
   const meter = document.createElement('div');
   meter.className = 'plan-meter';
   meter.setAttribute('role', 'progressbar');
@@ -238,12 +276,21 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
   const fill = document.createElement('span');
   fill.style.transform = `scaleX(${plan.items.length ? doneCount / plan.items.length : 0})`;
   meter.appendChild(fill);
+  headCard.append(badgeRow, h, summary, progressRow, meter);
+  if (plan.items.length > 0 && doneCount === plan.items.length) {
+    const doneNote = document.createElement('p');
+    doneNote.className = 'plan-complete-note';
+    doneNote.append(svgIcon('check'), document.createTextNode('All steps completed. Nice work finishing this folder plan.'));
+    headCard.appendChild(doneNote);
+  }
 
   const ol = document.createElement('ol');
   ol.className = 'plan-items';
   for (const it of plan.items) {
     const li = document.createElement('li');
     li.className = 'plan-item' + (it.done ? ' done' : '');
+    const rowTop = document.createElement('div');
+    rowTop.className = 'plan-step-row';
     const label = document.createElement('label');
     const cb = document.createElement('input');
     cb.type = 'checkbox';
@@ -252,7 +299,19 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
     const text = document.createElement('span');
     text.textContent = it.text;
     label.append(cb, text);
-    li.appendChild(label);
+    rowTop.appendChild(label);
+
+    if (plan.items.length > 1) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'plan-step-del';
+      delBtn.setAttribute('aria-label', 'Remove step: ' + it.text.slice(0, 40));
+      delBtn.title = 'Remove step';
+      delBtn.appendChild(svgIcon('x'));
+      delBtn.onclick = () => removePlanStep(plan, it.id);
+      rowTop.appendChild(delBtn);
+    }
+    li.appendChild(rowTop);
     const chips = document.createElement('div');
     chips.className = 'plan-links';
     for (const id of it.linkIds) {
@@ -300,7 +359,6 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
     b.onclick = fn;
     actions.appendChild(b);
   };
-  const pinned = activePlanId === plan.id;
   act(pinned ? 'Focused in Daily Queue' : 'Focus in Daily Queue', () => {
     void setActivePlanId(pinned ? null : plan.id).then(() => {
       showToast(pinned ? 'Unpinned from Daily Queue' : 'Next step will lead your Daily Queue', true);
@@ -322,7 +380,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
     showToast('Plan deleted', true, () => store.restore('plans', [plan.id]));
   }, 'btn-ghost danger');
 
-  section.append(h, sourceNote, summary, progress, meter, ol, addForm, actions);
+  section.append(headCard, ol, addForm, actions);
   listEl.appendChild(section);
 }
 

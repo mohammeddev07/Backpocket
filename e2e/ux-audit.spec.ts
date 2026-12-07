@@ -192,18 +192,104 @@ test('Reminders settings preview shows interactive nudge banner with Done + Undo
   await expect(page.locator('#toast')).not.toHaveClass(/show/);
 });
 
+test('Quick Jump command palette (Ctrl+K) filters and jumps to folders and handles empty state', async ({ page }) => {
+  await seedLibrary(page);
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('#cmdModal')).toHaveClass(/show/);
+  await expect(page.locator('#cmdInput')).toBeFocused();
+
+  await page.locator('#cmdInput').fill('Recipes');
+  await expect(page.locator('.cmd-item[aria-selected="true"] .cmd-title')).toHaveText('Recipes');
+  await page.keyboard.press('Enter');
+
+  await expect(page.locator('#cmdModal')).not.toHaveClass(/show/);
+  await expect(page.locator('#folderTitle')).toHaveText('Recipes');
+
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('#cmdModal')).toHaveClass(/show/);
+  await page.locator('#cmdInput').fill('zzzz-no-match');
+  await expect(page.locator('#cmdEmpty')).toBeVisible();
+  await expect(page.locator('#cmdInput')).toHaveAttribute('aria-expanded', 'false');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#cmdModal')).not.toHaveClass(/show/);
+});
+
+test('direct card quick-actions, drag-to-folder filing, and checklist step removal with Undo', async ({ page }, info) => {
+  await seedLibrary(page);
+  await page.locator('#tabLibrary').click();
+
+  if (info.project.name !== 'mobile') {
+    const postgresCard = page.locator('.link-item', { hasText: 'How Postgres scales' });
+    await postgresCard.hover();
+    const favBtn = postgresCard.getByRole('button', { name: 'Add How Postgres scales to favorites' });
+    await favBtn.click();
+    await expect(postgresCard.locator('.link-fav')).toBeVisible();
+
+    const checkBtn = postgresCard.getByRole('button', { name: 'Mark How Postgres scales as done' });
+    await checkBtn.click();
+    await expect(postgresCard).toHaveClass(/is-done/);
+    await expect(page.locator('#toast')).toContainText('Marked as done');
+
+    // Drag-and-drop link filing onto a folder card
+    const designCard = page.locator('.link-item', { hasText: 'Design systems handbook' });
+    const workFolder = page.locator('.folder-card', { hasText: 'Work' });
+    await designCard.dragTo(workFolder);
+    await expect(page.locator('#toast')).toContainText('Moved to Work');
+    await expect(workFolder.locator('.folder-card-count')).toContainText('2 saves');
+  } else {
+    // Move second link into Work via menu on mobile so Work has 2 saves for a checklist
+    const designCard = page.locator('.link-item', { hasText: 'Design systems handbook' });
+    await designCard.locator('.link-kebab').click();
+    await page.getByRole('menuitem', { name: 'Move to…' }).click();
+    await page.locator('#pickerList .picker-item', { hasText: 'Work' }).click();
+  }
+
+  // Open Work folder -> Plan tab -> Start free checklist -> verify percentage, step delete + Undo, and completion banner
+  await page.locator('.folder-card-btn', { hasText: 'Work' }).click();
+  await page.getByRole('tab', { name: 'Plan' }).click();
+  await page.getByRole('button', { name: 'Start free checklist' }).click();
+
+  await expect(page.locator('.plan-head-card')).toBeVisible();
+  await expect(page.locator('.plan-pct')).toBeVisible();
+  await expect(page.locator('.plan-item')).toHaveCount(2);
+
+  await page.locator('.plan-item').first().hover();
+  await page.locator('.plan-step-del').first().click();
+  await expect(page.locator('.plan-item')).toHaveCount(1);
+  await expect(page.locator('#toast')).toContainText('Step removed');
+  await page.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+  await expect(page.locator('.plan-item')).toHaveCount(2);
+
+  for (const cb of await page.locator('.plan-item input[type="checkbox"]').all()) {
+    if (!(await cb.isChecked())) await cb.check();
+  }
+  await expect(page.locator('.plan-pct')).toHaveText('100%');
+  await expect(page.locator('.plan-complete-note')).toBeVisible();
+});
+
 for (const scheme of ['dark', 'light'] as const) {
-  test(`axe: Library, Save Sheet, and Filters have zero serious/critical issues (${scheme})`, async ({ page }) => {
+  test(`axe: Library, Command Palette, Save Sheet, and Filters have zero serious/critical issues (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
-    await seedLibrary(page);
-    await page.locator('#tabLibrary').click();
-    await page.waitForTimeout(300);
+    // First-visit overview bento (before seeding)
+    await page.goto('./');
+    await page.locator('#appOverview').waitFor();
 
     const scan = async () => (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze())
       .violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')
       .map((v) => v.id + ': ' + v.nodes.map((n) => n.target.join(' ')).join(', '));
 
     expect(await scan()).toEqual([]);
+
+    await seedLibrary(page);
+    await page.locator('#tabLibrary').click();
+    await page.waitForTimeout(300);
+    expect(await scan()).toEqual([]);
+
+    await page.keyboard.press('Control+k');
+    await expect(page.locator('#cmdModal')).toHaveClass(/show/);
+    await page.waitForTimeout(250);
+    expect(await scan()).toEqual([]);
+    await page.keyboard.press('Escape');
 
     await page.locator('#filterBtn').click();
     await expect(page.locator('#filtersSheet')).toHaveClass(/show/);

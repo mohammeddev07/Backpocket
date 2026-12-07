@@ -1,4 +1,4 @@
-import { inboxId } from '../actions';
+import { inboxId, moveLinks, reorderFolder } from '../actions';
 import { APP_CONFIG } from '../config';
 import { COLORS } from '../data/migrate';
 import { store } from '../data/store';
@@ -11,6 +11,7 @@ import { addRenderHook } from './list';
 import { openMenu } from './menu';
 import { replay } from './motion';
 import { folderMenuItems } from './nav';
+import { showToast } from './toast';
 import { go, view } from './view';
 
 // Library chrome around the link list: the view chips (All, Inbox, Revisit,
@@ -45,13 +46,65 @@ function renderChips(): void {
   }));
 }
 
-function folderCard(folder: Folder, count: number, idx: number): HTMLLIElement {
+function folderCard(folder: Folder, count: number, subCount: number, idx: number): HTMLLIElement {
   const li = document.createElement('li');
   li.className = 'folder-card'
     + (view.navAnimating ? ' is-entering' : '')
     + (view.justSavedFolderId === folder.id ? ' is-just-saved' : '');
   li.dataset.folderId = folder.id;
+  li.style.setProperty('--folder-color', folder.color || COLORS[0]);
   if (view.navAnimating) li.style.setProperty('--i', String(Math.min(idx, 6)));
+
+  li.draggable = true;
+  li.addEventListener('dragstart', (e) => {
+    view.dragging = { kind: 'folder', id: folder.id };
+    e.dataTransfer?.setData('text/plain', folder.name);
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    li.classList.add('is-dragging');
+  });
+  li.addEventListener('dragend', () => {
+    view.dragging = null;
+    li.classList.remove('is-dragging');
+  });
+  const clearDrop = () => li.classList.remove('is-drop', 'is-drop-before', 'is-drop-after');
+  li.addEventListener('dragover', (e) => {
+    const d = view.dragging;
+    if (!d) return;
+    if (d.kind === 'link') {
+      const link = store.link(d.id);
+      if (!link || link.folderId === folder.id) return;
+      e.preventDefault();
+      clearDrop();
+      li.classList.add('is-drop');
+    } else if (d.kind === 'folder' && d.id !== folder.id) {
+      e.preventDefault();
+      const rect = li.getBoundingClientRect();
+      const after = e.clientX > rect.left + rect.width / 2;
+      clearDrop();
+      li.classList.add(after ? 'is-drop-after' : 'is-drop-before');
+    }
+  });
+  li.addEventListener('dragleave', clearDrop);
+  li.addEventListener('drop', (e) => {
+    const d = view.dragging;
+    const after = li.classList.contains('is-drop-after');
+    clearDrop();
+    if (!d) return;
+    e.preventDefault();
+    view.dragging = null;
+    if (d.kind === 'link') {
+      const link = store.link(d.id);
+      if (!link || link.folderId === folder.id) return;
+      const prevFolderId = link.folderId;
+      view.justSavedFolderId = folder.id;
+      setTimeout(() => { if (view.justSavedFolderId === folder.id) view.justSavedFolderId = null; }, 1000);
+      moveLinks([link.id], folder.id);
+      showToast('Moved to ' + folder.name, true, () => moveLinks([link.id], prevFolderId));
+    } else if (d.kind === 'folder' && d.id !== folder.id) {
+      reorderFolder(d.id, folder.id, after ? 'after' : 'before');
+    }
+  });
+
   const open = document.createElement('button');
   open.type = 'button';
   open.className = 'folder-card-btn';
@@ -61,7 +114,7 @@ function folderCard(folder: Folder, count: number, idx: number): HTMLLIElement {
   name.textContent = folder.name;
   const n = document.createElement('span');
   n.className = 'folder-card-count';
-  n.textContent = plural(count, 'save');
+  n.textContent = plural(count, 'save') + (subCount > 0 ? ' · ' + plural(subCount, 'subfolder') : '');
   open.append(svgIcon('folder'), name, n);
   open.onclick = () => go('folder', folder.id);
 
@@ -107,7 +160,8 @@ function renderFolders(): void {
   const direct = new Map<string, number>();
   for (const l of store.liveLinks()) direct.set(l.folderId, (direct.get(l.folderId) || 0) + 1);
   const total = (id: string) => [id, ...descendantIds(folders, id)].reduce((n, x) => n + (direct.get(x) || 0), 0);
-  byId('folderGrid').replaceChildren(...kids.map((f, i) => folderCard(f, total(f.id), i)), newFolderCard(parentId));
+  const subCountOf = (id: string) => childrenOf(folders, id).filter((c) => !c.isSystem).length;
+  byId('folderGrid').replaceChildren(...kids.map((f, i) => folderCard(f, total(f.id), subCountOf(f.id), i)), newFolderCard(parentId));
 }
 
 function renderLayoutToggle(): void {

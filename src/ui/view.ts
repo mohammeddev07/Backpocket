@@ -22,6 +22,8 @@ export const view = {
   justFavoritedId: null as string | null,
   /** True right after a view switch, so view entrance plays once (never on search typing). */
   navAnimating: false,
+  /** Active desktop drag payload (filing a link into a folder or reordering folders). */
+  dragging: null as null | { kind: 'link' | 'folder'; id: string },
   /** A modal/inline edit is open that a background re-render would disturb. */
   editing: false,
   /** "More like this": the list shows these saves (nearest first) instead of the view. */
