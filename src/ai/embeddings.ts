@@ -7,7 +7,7 @@ import { onSyncState, syncState } from '../data/sync';
 import { pathLabel } from '../data/tree';
 import type { Folder, Link } from '../data/types';
 import { domainOf } from '../platform';
-import { aiReady, onAiModeChange } from './access';
+import { aiMode, aiReady, onAiModeChange } from './access';
 import { AiError, aiCall } from './client';
 import { checkNewForDuplicates } from './related';
 
@@ -51,20 +51,30 @@ export function scheduleEmbeddings(delayMs = 10_000): void {
   timer = setTimeout(() => void run(), Math.max(delayMs, pausedUntil - Date.now()));
 }
 
+async function loadLocalHashes(): Promise<Map<string, string | null>> {
+  const vecs = await store.db.vectorsAll();
+  return new Map(vecs.map((v) => [v.id, v.hash]));
+}
+
 async function run(): Promise<void> {
   const user = currentUser();
-  if (running || !user || !aiReady() || syncState().status !== 'synced') return;
+  const localOnly = !user && aiMode() === 'byok';
+  if (running || !aiReady()) return;
+  if (!localOnly && (!user || syncState().status !== 'synced')) return;
   if (Date.now() < pausedUntil) { scheduleEmbeddings(0); return; }
   running = true;
   let more = false;
   try {
-    if (!serverHashes || hashesForUser !== user.id) {
-      serverHashes = await loadServerHashes();
-      hashesForUser = user.id;
+    const scopeKey = localOnly ? '__local__' : user!.id;
+    if (!serverHashes || hashesForUser !== scopeKey) {
+      serverHashes = localOnly ? await loadLocalHashes() : await loadServerHashes();
+      hashesForUser = scopeKey;
     }
     const folders = store.liveFolders();
-    // Rows still in the outbox aren't on the server yet; everything else is.
-    const pending = new Set((await store.db.outboxAll()).filter((e) => e.kind === 'links').map((e) => e.id));
+    // When syncing, rows still in the outbox aren't on the server yet; guests embed immediately.
+    const pending = localOnly
+      ? new Set<string>()
+      : new Set((await store.db.outboxAll()).filter((e) => e.kind === 'links').map((e) => e.id));
     const todo = store.liveLinks()
       .filter((l) => !pending.has(l.id))
       .map((l) => ({ id: l.id, text: embedTextFor(l, folders) }))
@@ -84,9 +94,14 @@ async function run(): Promise<void> {
     }
     more = todo.length > 0;
   } catch (e) {
-    const wait = e instanceof AiError && e.code === 'rate_limited' ? (e.retryAfter ?? 60) * 1000 : 5 * 60_000;
-    pausedUntil = Date.now() + wait;
-    more = true;
+    if (e instanceof AiError && e.code === 'bad_key') {
+      // Stop retrying a rejected key until the user updates or re-tests it.
+      more = false;
+    } else {
+      const wait = e instanceof AiError && e.code === 'rate_limited' ? (e.retryAfter ?? 60) * 1000 : 5 * 60_000;
+      pausedUntil = Date.now() + wait;
+      more = true;
+    }
   } finally {
     running = false;
     if (more) scheduleEmbeddings(BATCH_GAP_MS);

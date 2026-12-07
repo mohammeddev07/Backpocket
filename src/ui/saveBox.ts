@@ -1,13 +1,15 @@
 import { createLink, findDuplicate, inboxId } from '../actions';
 import { APP_CONFIG } from '../config';
-import { fetchOembed, supportsOembed } from '../data/oembed';
+import { fetchOembed, supportsOembed, type EmbedInfo } from '../data/oembed';
+import { getAutoRules, suggestFolderLocally } from '../data/rules';
+import { inferTitleFromUrl } from '../data/urlMeta';
 import { store } from '../data/store';
 import { pathLabel } from '../data/tree';
 import type { Link } from '../data/types';
 import { normalizeUrlInput } from '../data/urls';
 import { detectPlatform, domainOf } from '../platform';
 import { allTags } from '../search/filters';
-import { usableSharedTitle, type SharedPayload } from '../share/extractSharedUrl';
+import { firstSharedUrl, usableSharedTitle, type SharedPayload } from '../share/extractSharedUrl';
 import { byId } from './dom';
 import { pickFolder, setPickerButton } from './folderPicker';
 import { fallbackTile, openLink } from './list';
@@ -38,6 +40,8 @@ let tagInput: TagInput;
 let urlErrorEl: HTMLElement;
 /** Caption that came with a share, saved as sharedText. */
 let pendingSharedText: string | null = null;
+/** Cached oEmbed from preview, reused on Save so we never fetch twice. */
+let previewOembed: { url: string; info: EmbedInfo } | null = null;
 /** The user chose the target folder themselves (vs. the default for the view). */
 let targetChosen = false;
 let dupFor: string | null = null;
@@ -58,14 +62,55 @@ function clearError(): void {
   urlInput.removeAttribute('aria-invalid');
 }
 
+function updatePasteButton(): void {
+  const btn = byId('urlPasteBtn');
+  const canRead = typeof navigator !== 'undefined' && !!navigator.clipboard?.readText;
+  btn.hidden = !canRead || urlInput.value.trim().length > 0;
+}
+
 function resetSaveForm(): void {
   urlInput.value = ''; titleInput.value = ''; noteInput.value = '';
   titleInput.placeholder = 'Give it a name (optional)';
   tagInput.set([]);
   pendingSharedText = null;
+  previewOembed = null;
   clearError();
   hideDup();
+  byId('saveFolderHint').hidden = true;
+  updatePasteButton();
   renderPreview();
+}
+
+function updateFolderHint(): void {
+  const hintBtn = byId<HTMLButtonElement>('saveFolderHint');
+  const parsed = normalizeUrlInput(urlInput.value);
+  if (!parsed.url || targetChosen || view.saveTargetId !== inboxId()) {
+    hintBtn.hidden = true;
+    return;
+  }
+  const match = suggestFolderLocally(
+    {
+      url: parsed.url,
+      title: titleInput.value.trim() || previewOembed?.info.title || null,
+      note: noteInput.value.trim() || null,
+      caption: pendingSharedText,
+      tags: tagInput.get(),
+    },
+    store.liveFolders(),
+    store.liveLinks(),
+    getAutoRules(),
+  );
+  if (!match) { hintBtn.hidden = true; return; }
+  const label = pathLabel(store.liveFolders(), match.folderId);
+  hintBtn.textContent = (match.source === 'rule' ? 'Rule: ' : 'Looks like ') + label + ' · Tap to file there';
+  hintBtn.title = match.reason;
+  hintBtn.hidden = false;
+  hintBtn.onclick = () => {
+    view.saveTargetId = match.folderId;
+    targetChosen = true;
+    renderTarget();
+    hintBtn.hidden = true;
+  };
 }
 
 // ---- Preview: the link's thumbnail (YouTube/TikTok oEmbed) or its local tile ----
@@ -78,18 +123,31 @@ function renderPreview(): void {
   const token = ++previewToken;
   const parsed = normalizeUrlInput(urlInput.value);
   box.hidden = source.hidden = !parsed.url;
+  box.classList.remove('is-loading');
   if (!parsed.url) { box.replaceChildren(); return; }
   const url = parsed.url;
   const platform = detectPlatform(url);
-  source.textContent = 'Saving link from ' + (platform !== 'Link' ? platform : domainOf(url));
+  const sourceName = platform !== 'Link' ? platform : domainOf(url);
+  source.textContent = 'Saving link from ' + sourceName;
   box.classList.toggle('is-tall', platform === 'Instagram' || platform === 'TikTok');
   // A stand-in row just for drawing the tile; it is never stored.
   const stub = { id: 'preview', url, platform, title: titleInput.value.trim() || null } as Link;
   box.replaceChildren(fallbackTile(stub));
+  const slugTitle = inferTitleFromUrl(url);
+  titleInput.placeholder = slugTitle || 'Give it a name (optional)';
+  if (previewOembed && previewOembed.url !== url) previewOembed = null;
+  updateFolderHint();
   if (!supportsOembed(platform) || store.settings.localIconsOnly || !navigator.onLine) return;
+  box.classList.add('is-loading');
+  source.textContent = 'Loading preview from ' + sourceName + '…';
   void fetchOembed(url, platform, { timeoutMs: APP_CONFIG.oembedTimeoutMs }).then((info) => {
-    if (token !== previewToken || !info) return;
+    if (token !== previewToken) return;
+    box.classList.remove('is-loading');
+    source.textContent = 'Saving link from ' + sourceName;
+    if (!info) return;
+    previewOembed = { url, info };
     if (info.title) titleInput.placeholder = info.title;
+    updateFolderHint();
     if (!info.thumbnailUrl) return;
     const wrap = document.createElement('div');
     wrap.className = 'link-visual';
@@ -99,6 +157,10 @@ function renderPreview(): void {
     img.src = info.thumbnailUrl;
     img.onload = () => { if (token === previewToken) box.replaceChildren(wrap); };
     wrap.appendChild(img);
+  }).catch(() => {
+    if (token !== previewToken) return;
+    box.classList.remove('is-loading');
+    source.textContent = 'Saving link from ' + sourceName;
   });
 }
 
@@ -113,12 +175,20 @@ function renderTarget(): void {
   setPickerButton(byId('saveTargetBtn'), view.saveTargetId);
 }
 
-/** Where a save is seen to land: the pocket logo while it's on screen, otherwise the tab it went to. */
+/** Where a save is seen to land: a visible folder card, the pocket logo, or the destination tab. */
 function landingSpot(folderId: string): Element {
-  const onScreen = (el: Element) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.bottom > 0; };
+  const onScreen = (el: Element | null) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.bottom > 0 && r.top < window.innerHeight;
+  };
+  const folderCard = document.querySelector(`[data-folder-id="${CSS.escape(folderId)}"] .folder-card-btn`);
+  if (onScreen(folderCard)) return folderCard!;
   return [...document.querySelectorAll('.tabbar-brand .brand-mark, .appbar .brand-mark')].find(onScreen)
     ?? byId(folderId === inboxId() ? 'tabInbox' : 'tabLibrary').querySelector('.icon')!;
 }
+
+let justSavedTimer = 0;
 
 function doSave(url: string): void {
   const folderId = view.saveTargetId || inboxId();
@@ -128,11 +198,41 @@ function doSave(url: string): void {
     note: noteInput.value.trim() || null,
     tags: tagInput.get(),
     sharedText: pendingSharedText,
+    prefetchedOembed: previewOembed?.url === url ? previewOembed.info : null,
   });
   const explicitFolder = folderId !== inboxId();
-  // The preview is tossed into the pocket as the sheet leaves (before the form clears it).
+  view.justSavedId = link.id;
+  view.justSavedFolderId = link.folderId;
+  clearTimeout(justSavedTimer);
+  justSavedTimer = window.setTimeout(() => {
+    if (view.justSavedId === link.id) view.justSavedId = null;
+    if (view.justSavedFolderId === link.folderId) view.justSavedFolderId = null;
+  }, 1100);
+
+  // Toss the preview (or an instant tile from the Save button if submitted before
+  // the preview debounce fired) into the pocket / destination folder.
   const preview = byId('savePreview').firstElementChild;
-  if (preview) flyTo(preview, landingSpot(folderId));
+  const target = landingSpot(folderId);
+  if (preview && preview.getBoundingClientRect().width > 0) {
+    flyTo(preview, target);
+  } else {
+    const btnRect = byId('saveBtn').getBoundingClientRect();
+    if (btnRect.width > 0) {
+      const tile = fallbackTile(link);
+      Object.assign(tile.style, {
+        position: 'fixed',
+        left: (btnRect.left + btnRect.width / 2 - 28) + 'px',
+        top: (btnRect.top + btnRect.height / 2 - 28) + 'px',
+        width: '56px',
+        height: '56px',
+        zIndex: '90',
+        pointerEvents: 'none',
+      });
+      document.body.appendChild(tile);
+      flyTo(tile, target);
+      tile.remove();
+    }
+  }
   resetSaveForm();
   closeModal(sheet);
   showToast('Saved to ' + pathLabel(store.liveFolders(), link.folderId), true);
@@ -160,6 +260,7 @@ function onSave(force = false): void {
 /** Opens the sheet, optionally with a link already filled in. */
 export function openSaveSheet(url?: string): void {
   if (url) { urlInput.value = url; clearError(); hideDup(); }
+  updatePasteButton();
   renderTarget();
   renderPreview();
   // Empty: type or paste the link. Filled: the link is the point, so no
@@ -214,11 +315,36 @@ export function initSaveBox(): void {
   urlInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); onSave(); } });
   urlInput.addEventListener('input', () => {
     clearError();
+    updatePasteButton();
     if (dupFor) hideDup();
     clearTimeout(previewTimer);
     previewTimer = window.setTimeout(renderPreview, 300);
   });
+  byId('urlPasteBtn').onclick = async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) { showError('Your clipboard is empty.'); urlInput.focus(); return; }
+      urlInput.value = firstSharedUrl([text]) || text;
+      clearError();
+      hideDup();
+      updatePasteButton();
+      renderPreview();
+      const parsed = normalizeUrlInput(urlInput.value);
+      if (parsed.url) {
+        const dup = findDuplicate(parsed.url);
+        if (dup) showDup(dup, parsed.url);
+        else byId('saveBtn').focus();
+      } else {
+        urlInput.focus();
+      }
+    } catch {
+      showToast('Paste straight into the link field.', false);
+      urlInput.focus();
+    }
+  };
   titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') onSave(); });
+  titleInput.addEventListener('input', updateFolderHint);
+  noteInput.addEventListener('input', updateFolderHint);
 
   byId('dupSaveAnywayBtn').onclick = () => onSave(true);
   byId('dupDismissBtn').onclick = hideDup;

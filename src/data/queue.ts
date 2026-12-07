@@ -1,5 +1,5 @@
 import { isRevisitCandidate, shuffle } from '../search/filters';
-import type { Link } from './types';
+import type { Link, Plan } from './types';
 
 // Daily Queue: five saves a day (one focus, four up next), picked once per
 // local day and kept in IndexedDB meta, plus a streak of days with at least
@@ -7,10 +7,20 @@ import type { Link } from './types';
 
 export const QUEUE_META_KEY = 'queue';
 export const STREAK_META_KEY = 'queueStreak';
+export const ACTIVE_PLAN_META_KEY = 'queueActivePlan';
 export const QUEUE_SIZE = 5;
 
 export interface DailyQueue { day: string; ids: string[] }
 export interface Streak { last: string | null; count: number }
+export interface PlanFocus {
+  planId: string;
+  planTitle: string;
+  itemId: string;
+  stepIndex: number;
+  stepTotal: number;
+  stepText: string;
+  linkId: string;
+}
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** Local calendar day, e.g. "2026-10-16". */
@@ -101,4 +111,34 @@ export function whyNow(link: Link, now: number, minAgeDays: number): string {
       : 'You opened this ' + agoWords(link.openedAt, now) + '. Finish it off.';
   }
   return 'Saved ' + agoWords(link.createdAt, now) + (isRevisitCandidate(link, now, minAgeDays) ? ' and never opened' : '');
+}
+
+/**
+ * First unchecked step in the pinned plan that points at a live link, so the
+ * Daily Queue can lead with the user's active goal.
+ */
+export function nextPlanFocus(plan: Plan | undefined, links: Link[]): PlanFocus | null {
+  if (!plan || plan.deletedAt != null || !plan.items.length) return null;
+  const liveById = new Map(links.filter((l) => l.deletedAt == null).map((l) => [l.id, l]));
+  for (let i = 0; i < plan.items.length; i++) {
+    const it = plan.items[i]!;
+    if (it.done) continue;
+    const unfinished = it.linkIds.find((id) => {
+      const l = liveById.get(id);
+      return !!l && l.status !== 'done';
+    });
+    const anyLive = unfinished || it.linkIds.find((id) => liveById.has(id));
+    if (anyLive) {
+      return {
+        planId: plan.id,
+        planTitle: plan.title,
+        itemId: it.id,
+        stepIndex: i + 1,
+        stepTotal: plan.items.length,
+        stepText: it.text,
+        linkId: anyLive,
+      };
+    }
+  }
+  return null;
 }

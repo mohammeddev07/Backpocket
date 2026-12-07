@@ -23,7 +23,7 @@ export interface Folder {
 export type LinkStatus = 'unread' | 'done';
 
 export interface AiMeta {
-  source: 'server' | 'byok';
+  source: 'server' | 'byok' | 'rule' | 'local';
   model: string;
   at: Ms;
   output: unknown;
@@ -91,6 +91,10 @@ export interface Settings {
   /** AI features on/off (only matters when the user has AI access). */
   aiEnabled: boolean;
   aiNoticeSeen: boolean;
+  /** Post-sign-in BYOK setup sheet was dismissed by the user. */
+  aiOnboardingDismissed: boolean;
+  /** Prefer user's own Gemini key over the optional shared-key fallback. */
+  aiPreferByok: boolean;
   iosHelpShown: boolean;
   /** Opt-in "forgotten save" nudges (in-app, plus system notifications where supported). */
   remindersEnabled: boolean;
@@ -103,6 +107,8 @@ export const DEFAULT_SETTINGS: Settings = {
   localIconsOnly: false,
   aiEnabled: true,
   aiNoticeSeen: false,
+  aiOnboardingDismissed: false,
+  aiPreferByok: true,
   iosHelpShown: false,
   remindersEnabled: false,
   libraryLayout: 'list',

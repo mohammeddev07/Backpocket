@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { agoWords, buildQueue, currentStreak, dayKey, moveId, recordStreakDay, topUpQueue, whyNow } from './queue';
-import type { Link } from './types';
+import { agoWords, buildQueue, currentStreak, dayKey, moveId, nextPlanFocus, recordStreakDay, topUpQueue, whyNow } from './queue';
+import type { Link, Plan } from './types';
 
 const NOW = new Date(2026, 9, 16, 9, 0).getTime();
 const DAY = 86_400_000;
@@ -94,5 +94,20 @@ describe('whyNow', () => {
   it('nudges to finish what was opened', () => {
     expect(whyNow(link('a', { openedAt: NOW - 60_000 }), NOW, 7)).toBe('You opened this today. Mark it done when you finish.');
     expect(whyNow(link('a', { openedAt: NOW - 10 * DAY }), NOW, 7)).toBe('You opened this 10 days ago. Finish it off.');
+  });
+});
+
+describe('nextPlanFocus', () => {
+  it('picks the first unchecked plan step pointing at a live link', () => {
+    const plan: Plan = {
+      id: 'p1', folderId: 'f1', title: 'Learn cooking', summary: '', model: 'manual',
+      items: [
+        { id: 'i1', text: 'Done step', done: true, linkIds: ['a'] },
+        { id: 'i2', text: 'Knife skills', done: false, linkIds: ['b'] },
+      ],
+      createdAt: NOW, updatedAt: NOW, deletedAt: null,
+    };
+    const focus = nextPlanFocus(plan, [link('a'), link('b')]);
+    expect(focus).toMatchObject({ planId: 'p1', itemId: 'i2', stepIndex: 2, stepTotal: 2, linkId: 'b' });
   });
 });

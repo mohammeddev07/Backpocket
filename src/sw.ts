@@ -268,7 +268,15 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   if (event.action === 'later') return;
   const url = (event.notification.data as { url?: string } | null)?.url;
-  // ponytail: opens the saved link directly but doesn't mark it opened (the page
-  // owns writes + sync), so it can be picked again; message open clients if that matters.
-  event.waitUntil(self.clients.openWindow(url && /^https?:\/\//i.test(url) ? url : './'));
+  if (url && /^https?:\/\//i.test(url)) {
+    event.waitUntil(self.clients.openWindow(url));
+    return;
+  }
+  // Focus an existing Backpocket tab before opening a new one (e.g. weekly recap).
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
+      const existing = windows.find((w) => 'focus' in w);
+      return existing ? existing.focus() : self.clients.openWindow('./');
+    }),
+  );
 });

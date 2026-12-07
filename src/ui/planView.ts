@@ -1,35 +1,89 @@
 import { AI_CONFIG } from '@shared/config.ts';
+import { aiReady } from '../ai/access';
 import { aiCall, aiErrorMessage } from '../ai/client';
 import { showAiNoticeOnce } from '../ai/notice';
 import { uid } from '../data/ids';
+import { ACTIVE_PLAN_META_KEY } from '../data/queue';
 import { store } from '../data/store';
 import type { Folder, Link, Plan } from '../data/types';
-import { domainOf } from '../platform';
+import { displayTitle } from '../data/urlMeta';
 import { requireAi } from './aiUi';
+import { confirmDialog } from './confirmDialog';
 import { plural } from './dom';
 import { addHeaderExtra, addListOverride, fallbackCopy, openLink } from './list';
 import { addFolderMenuItems } from './nav';
 import { showToast } from './toast';
 import { go, renderMain, view } from './view';
 
-// Folder -> plan: an AI-made checklist saved to `plans`, shown in a Plan tab
-// of the folder view. Ticks sync like any other edit.
+// Folder -> plan: a checklist saved to `plans`, shown in a Plan tab of the
+// folder view. Works for free as a manual checklist, or upgraded with AI into
+// a synthesized step-by-step plan. Ticks sync like any other edit, and a plan
+// can be pinned to feed its next step straight into the Daily Queue.
 
 /** Folder whose Plan tab is open (null = Links tab). */
 let planTabFor: string | null = null;
 const generating = new Set<string>();
+let activePlanId: string | null = null;
+
+export function getActivePlanId(): string | null { return activePlanId; }
+
+export async function setActivePlanId(id: string | null): Promise<void> {
+  activePlanId = id;
+  await store.db.setMeta(ACTIVE_PLAN_META_KEY, id).catch(() => {});
+  renderMain();
+}
 
 const folderLinks = (folderId: string): Link[] =>
   store.liveLinks().filter((l) => l.folderId === folderId).sort((a, b) => b.createdAt - a.createdAt);
 const currentPlan = (folderId: string): Plan | undefined =>
   store.livePlans().filter((p) => p.folderId === folderId).sort((a, b) => b.updatedAt - a.updatedAt)[0];
 
+/** Free, deterministic checklist from the folder's saves (no AI key needed). */
+export function createManualPlan(folder: Folder): void {
+  const links = folderLinks(folder.id);
+  if (links.length < 2) { showToast('A checklist needs at least 2 links in the folder.', false); return; }
+  const unread = links.filter((l) => l.status !== 'done').reverse();
+  const source = (unread.length >= 2 ? unread : [...links].reverse()).slice(0, 15);
+  const existing = currentPlan(folder.id);
+  const now = Date.now();
+  if (existing) store.softDelete('plans', [existing.id]);
+  store.write('plans', [{
+    id: uid(),
+    folderId: folder.id,
+    title: folder.name + ' checklist',
+    summary: `Ordered from your ${plural(source.length, 'save')} in ${folder.name}. Tick off each step or add your own below.`,
+    model: 'manual',
+    items: source.map((l) => ({
+      id: uid(),
+      text: 'Go through ' + displayTitle(l).slice(0, 100),
+      done: l.status === 'done',
+      linkIds: [l.id],
+    })),
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+  }]);
+  if (view.mode !== 'folder' || view.folderId !== folder.id) go('folder', folder.id);
+  planTabFor = folder.id;
+  renderMain();
+  showToast('Checklist created', true);
+}
+
 export async function makePlan(folder: Folder, confirmReplace = true): Promise<void> {
-  if (!requireAi('make plans')) return;
+  if (!requireAi('make AI plans')) return;
   const links = folderLinks(folder.id);
   if (links.length < 2) { showToast('A plan needs at least 2 links in the folder.', false); return; }
   const existing = currentPlan(folder.id);
-  if (existing && confirmReplace && !confirm('Replace the current plan for "' + folder.name + '"? Ticked items will be lost.')) return;
+  if (existing && confirmReplace) {
+    const ok = await confirmDialog({
+      title: 'Replace this plan?',
+      message: 'Generating a new AI plan for "' + folder.name + '" will replace your current checklist.',
+      detail: 'Any ticked steps on the current plan will be lost.',
+      confirmLabel: 'Replace plan',
+      danger: true,
+    });
+    if (!ok) return;
+  }
   if (generating.has(folder.id)) return;
 
   showAiNoticeOnce();
@@ -48,12 +102,14 @@ export async function makePlan(folder: Folder, confirmReplace = true): Promise<v
     });
     if (!plan.items.length) throw new Error('The plan came back empty.');
     const now = Date.now();
+    const wasPinned = existing && activePlanId === existing.id;
     if (existing) store.softDelete('plans', [existing.id]);
-    store.write('plans', [{
+    const created = store.write('plans', [{
       id: uid(), folderId: folder.id, title: plan.title, summary: plan.summary, model,
       items: plan.items.map((it) => ({ id: uid(), text: it.text, done: false, linkIds: it.link_ids })),
       createdAt: now, updatedAt: now, deletedAt: null,
-    }]);
+    }])[0];
+    if (wasPinned && created) void setActivePlanId(created.id);
   } catch (e) {
     showToast('Couldn\'t make a plan - ' + aiErrorMessage(e), false, undefined, 5000);
   } finally {
@@ -68,7 +124,7 @@ function planAsText(plan: Plan): string {
     lines.push((it.done ? '☑ ' : '☐ ') + (i + 1) + '. ' + it.text);
     for (const id of it.linkIds) {
       const l = store.link(id);
-      if (l) lines.push('   - ' + (l.title || domainOf(l.url)) + ' - ' + l.url);
+      if (l) lines.push('   - ' + displayTitle(l) + ' - ' + l.url);
     }
   });
   return lines.join('\n').trim() + '\n';
@@ -90,10 +146,18 @@ async function sharePlan(plan: Plan): Promise<void> {
   copyText(text);
 }
 
-function toggleItem(plan: Plan, itemId: string, done: boolean): void {
-  const cur = store.plans.get(plan.id);
+export function togglePlanItem(planId: string, itemId: string, done: boolean): void {
+  const cur = store.plans.get(planId);
   if (!cur) return;
   store.write('plans', [{ ...cur, items: cur.items.map((it) => (it.id === itemId ? { ...it, done } : it)) }]);
+}
+
+function addPlanStep(plan: Plan, text: string): void {
+  const clean = text.trim().slice(0, 300);
+  if (!clean) return;
+  const cur = store.plans.get(plan.id);
+  if (!cur) return;
+  store.write('plans', [{ ...cur, items: [...cur.items, { id: uid(), text: clean, done: false, linkIds: [] }] }]);
 }
 
 function skeleton(): HTMLElement {
@@ -125,14 +189,24 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
     t.className = 'empty-title';
     t.textContent = 'Turn this folder into a plan';
     const p = document.createElement('p');
-    p.textContent = 'AI reads the links saved here and writes an ordered checklist, with each step pointing back to its saves.';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn-primary';
-    btn.style.marginTop = '14px';
-    btn.textContent = 'Make a plan';
-    btn.onclick = () => void makePlan(folder, false);
-    empty.append(t, p, btn);
+    p.textContent = aiReady()
+      ? 'Use AI to turn these saves into an ordered step-by-step plan, or start a free manual checklist right away.'
+      : 'Start a free manual checklist from these saves right now, or connect your free Gemini key to generate a smart step-by-step plan.';
+    const row = document.createElement('div');
+    row.className = 'empty-actions';
+    const aiBtn = document.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = aiReady() ? 'btn-primary empty-cta' : 'btn-ghost empty-cta';
+    aiBtn.textContent = aiReady() ? 'Make a plan with AI' : 'Generate with AI (free key)';
+    aiBtn.onclick = () => void makePlan(folder, false);
+    const manualBtn = document.createElement('button');
+    manualBtn.type = 'button';
+    manualBtn.className = aiReady() ? 'btn-ghost empty-cta' : 'btn-primary empty-cta';
+    manualBtn.textContent = 'Start free checklist';
+    manualBtn.onclick = () => createManualPlan(folder);
+    if (aiReady()) row.append(aiBtn, manualBtn);
+    else row.append(manualBtn, aiBtn);
+    empty.append(t, p, row);
     listEl.appendChild(empty);
     return;
   }
@@ -144,6 +218,9 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
   h.className = 'plan-title';
   h.id = 'planTitle';
   h.textContent = plan.title;
+  const sourceNote = document.createElement('p');
+  sourceNote.className = 'plan-source';
+  sourceNote.textContent = plan.model === 'manual' ? 'Manual checklist' : 'AI plan · ' + plan.model;
   const summary = document.createElement('p');
   summary.className = 'plan-summary';
   summary.textContent = plan.summary;
@@ -171,7 +248,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = it.done;
-    cb.onchange = () => toggleItem(plan, it.id, cb.checked);
+    cb.onchange = () => togglePlanItem(plan.id, it.id, cb.checked);
     const text = document.createElement('span');
     text.textContent = it.text;
     label.append(cb, text);
@@ -184,14 +261,34 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'plan-link-chip';
-      chip.textContent = (l.title || domainOf(l.url)).slice(0, 48);
-      chip.title = 'Open: ' + (l.title || l.url);
+      chip.textContent = displayTitle(l).slice(0, 48);
+      chip.title = 'Open: ' + displayTitle(l);
       chip.onclick = () => openLink(l);
       chips.appendChild(chip);
     }
     if (chips.children.length) li.appendChild(chips);
     ol.appendChild(li);
   }
+
+  // Lightweight inline "+ Add step" form (no modal needed)
+  const addForm = document.createElement('form');
+  addForm.className = 'plan-add-step';
+  const addInput = document.createElement('input');
+  addInput.type = 'text';
+  addInput.placeholder = 'Add a step…';
+  addInput.setAttribute('aria-label', 'Add a step');
+  addInput.autocomplete = 'off';
+  const addBtn = document.createElement('button');
+  addBtn.type = 'submit';
+  addBtn.className = 'btn-ghost';
+  addBtn.textContent = 'Add';
+  addForm.onsubmit = (e) => {
+    e.preventDefault();
+    if (!addInput.value.trim()) return;
+    addPlanStep(plan, addInput.value);
+    addInput.value = '';
+  };
+  addForm.append(addInput, addBtn);
 
   const actions = document.createElement('div');
   actions.className = 'plan-actions';
@@ -203,16 +300,29 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
     b.onclick = fn;
     actions.appendChild(b);
   };
-  act('Regenerate', () => void makePlan(folder, true));
+  const pinned = activePlanId === plan.id;
+  act(pinned ? 'Focused in Daily Queue' : 'Focus in Daily Queue', () => {
+    void setActivePlanId(pinned ? null : plan.id).then(() => {
+      showToast(pinned ? 'Unpinned from Daily Queue' : 'Next step will lead your Daily Queue', true);
+    });
+  }, pinned ? 'btn-primary' : 'btn-ghost');
+  act(plan.model === 'manual' ? 'Upgrade with AI' : 'Regenerate', () => void makePlan(folder, true));
   act('Copy as text', () => copyText(planAsText(plan)));
   act('Share', () => void sharePlan(plan));
-  act('Delete', () => {
-    if (!confirm('Delete this plan?')) return;
+  act('Delete', async () => {
+    const ok = await confirmDialog({
+      title: 'Delete this plan?',
+      message: 'The checklist will be removed. Your saved links stay untouched in the folder.',
+      confirmLabel: 'Delete plan',
+      danger: true,
+    });
+    if (!ok) return;
+    if (activePlanId === plan.id) void setActivePlanId(null);
     store.softDelete('plans', [plan.id]);
     showToast('Plan deleted', true, () => store.restore('plans', [plan.id]));
   }, 'btn-ghost danger');
 
-  section.append(h, summary, progress, meter, ol, actions);
+  section.append(h, sourceNote, summary, progress, meter, ol, addForm, actions);
   listEl.appendChild(section);
 }
 
@@ -228,27 +338,46 @@ function tabs(container: HTMLElement): void {
   seg.className = 'segmented header-tabs';
   seg.setAttribute('role', 'tablist');
   seg.setAttribute('aria-label', 'Folder view');
-  for (const [label, isPlan] of [['Links', false], ['Plan', true]] as const) {
+  const options: Array<[string, boolean]> = [['Links', false], ['Plan', true]];
+  options.forEach(([label, isPlan], idx) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.setAttribute('role', 'tab');
     const selected = (planTabFor === folder.id) === isPlan;
     b.setAttribute('aria-selected', String(selected));
-    b.setAttribute('aria-checked', String(selected));
+    b.tabIndex = selected ? 0 : -1;
     b.textContent = label;
     b.onclick = () => { planTabFor = isPlan ? folder.id : null; renderMain(); };
+    b.onkeydown = (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      const nextIdx = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1
+        : (idx + (e.key === 'ArrowRight' ? 1 : -1) + options.length) % options.length;
+      planTabFor = options[nextIdx][1] ? folder.id : null;
+      renderMain();
+      setTimeout(() => document.querySelector<HTMLElement>('.header-tabs [aria-selected="true"]')?.focus());
+    };
     seg.appendChild(b);
-  }
+  });
   container.prepend(seg);
 }
 
 export function initPlans(): void {
+  void store.db.getMeta<string | null>(ACTIVE_PLAN_META_KEY).then((id) => {
+    activePlanId = id ?? null;
+  }).catch(() => {});
   addFolderMenuItems((folder) => {
     if (folder.isSystem || folderLinks(folder.id).length < 2) return [];
     const has = !!currentPlan(folder.id);
     return [{
       label: has ? 'Open plan' : 'Make a plan',
       onClick: () => {
+        if (!has && !aiReady()) {
+          if (view.mode !== 'folder' || view.folderId !== folder.id) go('folder', folder.id);
+          planTabFor = folder.id;
+          renderMain();
+          return;
+        }
         if (!has) { void makePlan(folder, false); return; }
         if (view.mode !== 'folder' || view.folderId !== folder.id) go('folder', folder.id);
         planTabFor = folder.id;

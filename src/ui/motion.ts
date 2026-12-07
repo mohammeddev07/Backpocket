@@ -22,8 +22,9 @@ export function replay(el: Element, cls: string): void {
 }
 
 /**
- * Tosses a copy of `source` over to `target`, shrinking as it lands, and the
- * target gives a small catch. Decorative: whatever it marks is already saved.
+ * Tosses a copy of `source` along a gentle parabolic arc to `target`,
+ * shrinking as it lands, then triggers a pocket catch + subtle glow ring.
+ * Decorative: whatever it marks is already saved.
  */
 export function flyTo(source: Element, target: Element): void {
   const a = source.getBoundingClientRect();
@@ -36,11 +37,37 @@ export function flyTo(source: Element, target: Element): void {
   document.body.appendChild(ghost);
   const dx = b.left + b.width / 2 - (a.left + a.width / 2);
   const dy = b.top + b.height / 2 - (a.top + a.height / 2);
-  const landed = 'translate(' + dx + 'px, ' + dy + 'px) scale(' + (b.width / a.width) * 0.6 + ')';
+  const dist = Math.hypot(dx, dy);
+  const lift = Math.min(76, Math.max(24, dist * 0.2));
+  const tilt = dx >= 0 ? 7 : -7;
+  const mid = `translate(${dx * 0.45}px, ${dy * 0.38 - lift}px) scale(.72) rotate(${tilt}deg)`;
+  const endScale = Math.max(0.18, Math.min(0.45, (b.width / a.width) * 0.55));
+  const landed = `translate(${dx}px, ${dy}px) scale(${endScale}) rotate(${tilt * 1.4}deg)`;
   ghost.animate(
-    [{ transform: 'none', opacity: 1 }, { opacity: 1, offset: 0.7 }, { transform: landed, opacity: 0 }],
-    { duration: parseFloat(token('--dur-save')), easing: token('--ease') },
-  ).finished.catch(() => {}).then(() => { ghost.remove(); replay(target, 'is-catching'); });
+    [
+      { transform: 'translate(0, 0) scale(1) rotate(0deg)', opacity: 1, offset: 0 },
+      { transform: mid, opacity: 0.96, offset: 0.48 },
+      { transform: landed, opacity: 0, offset: 1 },
+    ],
+    { duration: parseFloat(token('--dur-save')) || 460, easing: token('--ease') || 'cubic-bezier(.32, .72, 0, 1)' },
+  ).finished.catch(() => {}).then(() => {
+    ghost.remove();
+    replay(target, 'is-catching');
+    catchRing(target);
+  });
+}
+
+/** A quick warm ripple where a saved link lands (logo, tab icon, or folder). */
+export function catchRing(at: Element): void {
+  const r = at.getBoundingClientRect();
+  if (reducedMotion() || !r.width) return;
+  const ring = document.createElement('span');
+  ring.className = 'catch-ring';
+  ring.setAttribute('aria-hidden', 'true');
+  ring.style.left = r.left + r.width / 2 + 'px';
+  ring.style.top = r.top + r.height / 2 + 'px';
+  document.body.appendChild(ring);
+  void settled(ring, false).then(() => ring.remove());
 }
 
 /** A small burst of confetti from the middle of `at`. Decorative, and it cleans up after itself. */

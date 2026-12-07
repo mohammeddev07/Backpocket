@@ -1,4 +1,5 @@
 import { parseQuery } from '../search/queryParse';
+import { openByokModal } from '../ui/aiUi';
 import { byId } from '../ui/dom';
 import { setExtraResults } from '../ui/list';
 import { showToast } from '../ui/toast';
@@ -50,8 +51,11 @@ export async function askSemantic(): Promise<void> {
     setExtraResults({ query: q, ids });
     renderMain();
   } catch (e) {
-    // Keyword results are already on screen; only rate limits are worth a word.
+    // Keyword results are already on screen; surface rate limits or a rejected key.
     if (e instanceof AiError && e.code === 'rate_limited') showToast(aiErrorMessage(e), false);
+    else if (e instanceof AiError && e.code === 'bad_key') {
+      showToast('Your Gemini key was rejected.', false, [{ label: 'Fix key', onClick: () => openByokModal() }], 8000);
+    }
   } finally {
     if (mine === seq) setAskState('idle');
   }
