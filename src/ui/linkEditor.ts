@@ -159,5 +159,5 @@ function renderAiTrace(link: Link): void {
     conf,
     relativeTime(meta.at),
   ].filter(Boolean);
-  summary.textContent = bits.join(' · ') + (out.reason ? ` — ${out.reason}` : '').replace(' — ', '. ');
+  summary.textContent = bits.join(' · ') + (out.reason ? `. ${out.reason}` : '');
 }

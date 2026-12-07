@@ -196,6 +196,7 @@ export function linkVisual(link: Link): HTMLElement {
   wrap.className = 'link-visual' + (/\/\/i\.ytimg\.com\/.*\/hqdefault\./.test(link.thumbnailUrl) ? ' is-letterboxed' : '');
   const img = document.createElement('img');
   img.alt = '';
+  img.draggable = false;
   img.loading = 'lazy';
   img.decoding = 'async';
   img.referrerPolicy = 'no-referrer';
@@ -208,10 +209,73 @@ export function linkVisual(link: Link): HTMLElement {
   return wrap;
 }
 
+function toggleLinkDoneWithToast(link: Link): void {
+  const next = link.status === 'done' ? 'unread' : 'done';
+  const prev = link.status;
+  if (next === 'done') {
+    view.justDoneIds.add(link.id);
+    setTimeout(() => view.justDoneIds.delete(link.id), 600);
+  }
+  setStatus([link.id], next);
+  showToast(next === 'done' ? 'Marked as done' : 'Marked as unread', true, () => setStatus([link.id], prev));
+}
+
+function bindRowTouchSwipe(li: HTMLLIElement, link: Link): void {
+  let x0 = 0, y0 = 0, dx = 0, locked: 'x' | 'y' | null = null;
+  li.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || view.selectMode || byId('linksList').classList.contains('is-grid')) return;
+    if ((e.target as Element).closest('button')) return;
+    x0 = e.clientX; y0 = e.clientY; dx = 0; locked = null;
+  });
+  li.addEventListener('pointermove', (e) => {
+    if (!x0) return;
+    const rawX = e.clientX - x0;
+    const rawY = e.clientY - y0;
+    if (!locked) {
+      if (Math.abs(rawX) < 10 && Math.abs(rawY) < 10) return;
+      locked = rawX > 10 && rawX > Math.abs(rawY) * 1.35 ? 'x' : 'y';
+    }
+    if (locked !== 'x') return;
+    dx = Math.max(0, Math.min(rawX, 140));
+    li.classList.add('is-swiping');
+    li.classList.toggle('is-swipe-armed', dx > Math.min(96, li.offsetWidth * 0.26));
+    li.style.transform = `translateX(${dx}px)`;
+  });
+  const finish = () => {
+    if (!x0) return;
+    const armed = locked === 'x' && dx > Math.min(96, li.offsetWidth * 0.26);
+    const moved = locked === 'x' && dx > 10;
+    x0 = 0; y0 = 0; dx = 0; locked = null;
+    li.classList.remove('is-swiping', 'is-swipe-armed');
+    li.style.transform = '';
+    if (moved) {
+      li.addEventListener('click', (ev) => { ev.stopPropagation(); ev.preventDefault(); }, { capture: true, once: true });
+    }
+    if (armed) toggleLinkDoneWithToast(link);
+  };
+  li.addEventListener('pointerup', finish);
+  li.addEventListener('pointercancel', () => { dx = 0; finish(); });
+}
+
 function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[] }): HTMLLIElement {
   const li = document.createElement('li');
   li.className = 'link-item' + (link.status === 'done' ? ' is-done' : '');
   li.dataset.id = link.id;
+  li.dataset.swipeLabel = link.status === 'done' ? 'Unread' : 'Done';
+
+  if (!view.selectMode) {
+    li.draggable = true;
+    li.addEventListener('dragstart', (e) => {
+      view.dragging = { kind: 'link', id: link.id };
+      e.dataTransfer?.setData('text/plain', link.url);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+      li.classList.add('is-dragging');
+    });
+    li.addEventListener('dragend', () => {
+      view.dragging = null;
+      li.classList.remove('is-dragging');
+    });
+  }
 
   let cb: HTMLInputElement | null = null;
   if (view.selectMode) {
@@ -242,6 +306,7 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   // a nested interactive "role=link" wrapped around other buttons.
   const a = document.createElement('a');
   a.className = 'link-title' + (link.title ? '' : ' is-url');
+  a.draggable = false;
   // Never an href that isn't a web link (old imports may hold javascript: ones).
   if (isWebUrl(link.url)) a.href = link.url;
   a.target = '_blank';
@@ -336,6 +401,43 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   }
   for (const d of cardDecorators) d(link, main);
 
+  const labelTitle = displayTitle(link);
+  const actionsWrap = document.createElement('div');
+  actionsWrap.className = 'link-actions';
+
+  if (!view.selectMode) {
+    const favBtn = document.createElement('button');
+    favBtn.type = 'button';
+    favBtn.className = 'link-action-btn is-fav' + (link.favorite ? ' is-active' : '');
+    favBtn.setAttribute('aria-pressed', String(!!link.favorite));
+    const favLabel = (link.favorite ? 'Remove ' : 'Add ') + labelTitle + (link.favorite ? ' from favorites' : ' to favorites');
+    favBtn.setAttribute('aria-label', favLabel);
+    favBtn.title = link.favorite ? 'Remove from favorites' : 'Add to favorites';
+    favBtn.appendChild(svgIcon('star'));
+    favBtn.onclick = (e) => {
+      e.stopPropagation();
+      if (!link.favorite) {
+        view.justFavoritedId = link.id;
+        setTimeout(() => { if (view.justFavoritedId === link.id) view.justFavoritedId = null; }, 600);
+      }
+      setFavorite([link.id], !link.favorite);
+    };
+
+    const doneBtn = document.createElement('button');
+    doneBtn.type = 'button';
+    doneBtn.className = 'link-action-btn is-check' + (link.status === 'done' ? ' is-active' : '');
+    doneBtn.setAttribute('aria-pressed', String(link.status === 'done'));
+    const doneLabel = 'Mark ' + labelTitle + (link.status === 'done' ? ' as unread' : ' as done');
+    doneBtn.setAttribute('aria-label', doneLabel);
+    doneBtn.title = link.status === 'done' ? 'Mark as unread' : 'Mark as done';
+    doneBtn.appendChild(svgIcon('check'));
+    doneBtn.onclick = (e) => {
+      e.stopPropagation();
+      toggleLinkDoneWithToast(link);
+    };
+    actionsWrap.append(favBtn, doneBtn);
+  }
+
   const kebab = document.createElement('button');
   kebab.type = 'button';
   kebab.className = 'link-kebab';
@@ -344,8 +446,10 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   kebab.setAttribute('aria-haspopup', 'menu');
   kebab.setAttribute('aria-expanded', 'false');
   kebab.onclick = (e) => { e.stopPropagation(); openMenu(kebab, linkMenu(link)); };
+  actionsWrap.appendChild(kebab);
 
-  li.append(linkVisual(link), main, kebab);
+  li.append(linkVisual(link), main, actionsWrap);
+  bindRowTouchSwipe(li, link);
   return li;
 }
 

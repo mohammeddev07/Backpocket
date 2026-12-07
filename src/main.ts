@@ -7,6 +7,7 @@ import { consumeSharePayload, firstSharedUrl } from './share/extractSharedUrl';
 import { initAi } from './ai';
 import { initAccount } from './ui/account';
 import { initBackupModal } from './ui/backupModal';
+import { initCommandPalette } from './ui/commandPalette';
 import { initConfirmDialog } from './ui/confirmDialog';
 import { byId } from './ui/dom';
 import { initFiltersSheet } from './ui/filtersSheet';
@@ -27,7 +28,7 @@ import { initNav } from './ui/nav';
 import { showToast } from './ui/toast';
 import { go, onNavigate, renderAll, scheduleRender, view } from './ui/view';
 
-const MODALS = ['folderModal', 'pickerModal', 'filtersSheet', 'linkModal', 'backupModal', 'settingsModal', 'accountModal', 'uploadModal', 'byokModal', 'saveSheet', 'confirmModal'];
+const MODALS = ['folderModal', 'pickerModal', 'filtersSheet', 'linkModal', 'backupModal', 'settingsModal', 'accountModal', 'uploadModal', 'byokModal', 'saveSheet', 'confirmModal', 'cmdModal'];
 
 async function boot(): Promise<void> {
   // Read the share params first, so they're cleared from the address bar
@@ -67,6 +68,7 @@ async function boot(): Promise<void> {
   initSettings();
   initBackupModal();
   initConfirmDialog();
+  initCommandPalette();
   initReminders();
   initRecap();
   initInstall();
