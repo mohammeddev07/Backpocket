@@ -419,13 +419,18 @@ function restoreFocus(listEl: HTMLElement, memo: FocusMemo): void {
 
 function renderQueue(listEl: HTMLElement): void {
   const first = currentUser()?.name?.trim().split(/\s+/)[0];
-  byId('folderTitle').textContent = first ? 'Hey ' + first + '!' : 'Hey there!';
-  const n = currentStreak(streak, today());
-  const pill = document.createElement('span');
-  pill.className = 'streak-pill' + (loaded && shownStreak >= 0 && n > shownStreak ? ' is-up' : '');
-  pill.append(svgIcon('flame'), streakText());
-  byId('folderCount').replaceChildren(pill);
-  if (loaded) shownStreak = n;
+  const firstVisit = !currentUser() && store.liveLinks().length === 0;
+  byId('folderTitle').textContent = firstVisit ? 'Backpocket' : first ? 'Hey ' + first + '!' : 'Hey there!';
+  if (firstVisit) {
+    byId('folderCount').textContent = 'Save what you find. A free, local-first bookmark manager.';
+  } else {
+    const n = currentStreak(streak, today());
+    const pill = document.createElement('span');
+    pill.className = 'streak-pill' + (loaded && shownStreak >= 0 && n > shownStreak ? ' is-up' : '');
+    pill.append(svgIcon('flame'), streakText());
+    byId('folderCount').replaceChildren(pill);
+    if (loaded) shownStreak = n;
+  }
 
   const memo = focusMemo(listEl);
   listEl.replaceChildren();
