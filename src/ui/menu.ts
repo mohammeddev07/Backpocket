@@ -7,12 +7,16 @@ export type MenuItem =
   | { label: string; onClick: () => void; danger?: boolean; separator?: false };
 
 let openMenuEl: HTMLElement | null = null;
+let openMenuAnchor: HTMLElement | null = null;
 let openMenuCloser: ((e: Event) => void) | null = null;
 
 export function closeMenu(): void {
   const menu = openMenuEl;
+  const anchor = openMenuAnchor;
+  openMenuEl = null;
+  openMenuAnchor = null;
+  if (anchor) anchor.setAttribute('aria-expanded', 'false');
   if (menu) {
-    openMenuEl = null;
     // Out of reach (pointer, keyboard, screen readers) at once; gone when its exit ends.
     menu.classList.add('is-closing');
     menu.inert = true;
@@ -26,6 +30,11 @@ export function closeMenu(): void {
 }
 
 export function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
+  // Clicking the same trigger while its menu is open toggles it closed.
+  if (openMenuAnchor === anchor && openMenuEl) {
+    closeMenu();
+    return;
+  }
   closeMenu();
   const menu = document.createElement('div');
   menu.className = 'dropdown-menu';
@@ -34,6 +43,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
     if (item.separator) {
       const sep = document.createElement('div');
       sep.className = 'menu-sep';
+      sep.setAttribute('role', 'separator');
       menu.appendChild(sep);
       return;
     }
@@ -49,18 +59,22 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
   const r = anchor.getBoundingClientRect();
   let left = r.right - menu.offsetWidth;
   if (left < 8) left = 8;
+  if (left + menu.offsetWidth > window.innerWidth - 8) left = Math.max(8, window.innerWidth - menu.offsetWidth - 8);
   let top = r.bottom + 4;
   if (top + menu.offsetHeight > window.innerHeight - 8) top = r.top - menu.offsetHeight - 4;
   if (top < 8) top = 8;
   menu.style.left = left + 'px';
   menu.style.top = top + 'px';
   openMenuEl = menu;
+  openMenuAnchor = anchor;
+  anchor.setAttribute('aria-haspopup', 'menu');
+  anchor.setAttribute('aria-expanded', 'true');
   const closer = (e: Event) => {
     if (e.type === 'keydown') {
-      if ((e as KeyboardEvent).key === 'Escape') { closeMenu(); anchor.focus(); }
+      if ((e as KeyboardEvent).key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); anchor.focus(); }
       return;
     }
-    if (!menu.contains(e.target as Node) && e.target !== anchor) closeMenu();
+    if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) closeMenu();
   };
   openMenuCloser = closer;
   setTimeout(() => {

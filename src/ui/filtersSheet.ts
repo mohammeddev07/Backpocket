@@ -59,8 +59,16 @@ function renderSheet(): void {
   segmented(byId('scopeSeg'), [['folder', 'This folder'], ['all', 'All folders']], f.scope, (scope) => update({ scope }));
   segmented<StatusFilter>(byId('statusSeg'), [['any', 'Any'], ['unread', 'Unread'], ['done', 'Done']], f.status, (status) => update({ status }));
   byId<HTMLSelectElement>('sortSelect').value = f.sort;
-  byId<HTMLInputElement>('dateStart').value = f.dateStart;
-  byId<HTMLInputElement>('dateEnd').value = f.dateEnd;
+  const dateStartEl = byId<HTMLInputElement>('dateStart');
+  const dateEndEl = byId<HTMLInputElement>('dateEnd');
+  dateStartEl.value = f.dateStart;
+  dateEndEl.value = f.dateEnd;
+  const invertedDates = !!(f.dateStart && f.dateEnd && f.dateStart > f.dateEnd);
+  const dateErr = byId('dateError');
+  dateErr.hidden = !invertedDates;
+  dateErr.textContent = invertedDates ? 'From date must be on or before To date.' : '';
+  dateStartEl.toggleAttribute('aria-invalid', invertedDates);
+  dateEndEl.toggleAttribute('aria-invalid', invertedDates);
 
   const pc = byId('platformChips');
   pc.replaceChildren(...PLATFORMS.map((p) => toggleChip(p, f.platform === p, () => update({ platform: f.platform === p ? null : p }), p)));
@@ -69,6 +77,8 @@ function renderSheet(): void {
   byId('tagGroup').hidden = tags.length === 0;
   byId('tagChips').replaceChildren(...tags.slice(0, 40).map((t) => toggleChip('#' + t, f.tags.includes(t),
     () => update({ tags: f.tags.includes(t) ? f.tags.filter((x) => x !== t) : [...f.tags, t] }))));
+
+  byId<HTMLButtonElement>('filtersResetBtn').disabled = activeFilterCount(f) === 0;
 
   const n = countFn();
   byId('filtersResultCount').textContent = n + ' ' + (n === 1 ? 'result' : 'results');
@@ -97,7 +107,11 @@ export function renderActiveFilters(): void {
   if (f.status !== 'any') chip(f.status === 'done' ? 'Done' : 'Unread', { status: 'any' });
   if (f.platform) chip(f.platform, { platform: null });
   for (const t of f.tags) chip('#' + t, { tags: f.tags.filter((x) => x !== t) });
-  if (f.dateStart || f.dateEnd) chip((f.dateStart || '…') + ' – ' + (f.dateEnd || '…'), { dateStart: '', dateEnd: '' });
+  if (f.dateStart || f.dateEnd) {
+    const label = f.dateStart && f.dateEnd ? f.dateStart + ' to ' + f.dateEnd
+      : f.dateStart ? 'From ' + f.dateStart : 'Until ' + f.dateEnd;
+    chip(label, { dateStart: '', dateEnd: '' });
+  }
   row.hidden = row.children.length === 0;
 
   // Sort has its own visible control in the toolbar, so it doesn't count here.

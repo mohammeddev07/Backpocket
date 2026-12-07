@@ -7,6 +7,7 @@ import { consumeSharePayload, firstSharedUrl } from './share/extractSharedUrl';
 import { initAi } from './ai';
 import { initAccount } from './ui/account';
 import { initBackupModal } from './ui/backupModal';
+import { initConfirmDialog } from './ui/confirmDialog';
 import { byId } from './ui/dom';
 import { initFiltersSheet } from './ui/filtersSheet';
 import { initFolderDialogs } from './ui/folderDialogs';
@@ -24,9 +25,9 @@ import { initReminders, maybeNudge } from './ui/reminders';
 import { initInstall, initSettings, initTheme } from './ui/settings';
 import { initNav } from './ui/nav';
 import { showToast } from './ui/toast';
-import { go, onNavigate, renderAll, scheduleRender } from './ui/view';
+import { go, onNavigate, renderAll, scheduleRender, view } from './ui/view';
 
-const MODALS = ['folderModal', 'pickerModal', 'filtersSheet', 'linkModal', 'backupModal', 'settingsModal', 'accountModal', 'uploadModal', 'byokModal', 'saveSheet'];
+const MODALS = ['folderModal', 'pickerModal', 'filtersSheet', 'linkModal', 'backupModal', 'settingsModal', 'accountModal', 'uploadModal', 'byokModal', 'saveSheet', 'confirmModal'];
 
 async function boot(): Promise<void> {
   // Read the share params first, so they're cleared from the address bar
@@ -65,6 +66,7 @@ async function boot(): Promise<void> {
   initSaveBox();
   initSettings();
   initBackupModal();
+  initConfirmDialog();
   initReminders();
   initRecap();
   initInstall();
@@ -98,10 +100,24 @@ function initDesktopShortcuts(): void {
 
   document.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || dialogOpen()) return;
+    if (e.key === 'Escape' && view.selectMode && !document.querySelector('.dropdown-menu:not(.is-closing)')) {
+      e.preventDefault();
+      view.selectMode = false;
+      view.selectedIds.clear();
+      renderAll();
+      return;
+    }
     if (e.key === 'n') { e.preventDefault(); openSaveSheet(); return; }
     if (e.key !== '/') return;
     const search = byId<HTMLInputElement>('searchInput');
-    if (search.offsetParent === null) return; // toolbar hidden (e.g. plan view)
+    if (search.offsetParent === null) {
+      if (view.mode !== 'queue') return;
+      e.preventDefault();
+      go('all');
+      search.focus();
+      search.select();
+      return;
+    }
     e.preventDefault();
     search.focus();
     search.select();

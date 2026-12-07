@@ -1,26 +1,46 @@
-// Dialog accessibility: focus trap, Escape-to-close, focus restoration.
+// Dialog accessibility: stacked focus trap, Escape-to-close, focus restoration.
 // Watches each backdrop's own 'show' class rather than wrapping every
 // open/close call site, so it covers every modal (and bottom sheet) uniformly.
+// Only the topmost open modal handles Escape and Tab trapping, so opening a
+// child sheet (e.g. Folder Picker from Save Sheet) never closes both at once.
 
 import { settled } from './motion';
 
 const closeHooks = new WeakMap<HTMLElement, () => void>();
+const modalStack: HTMLElement[] = [];
+
+function pushModal(backdrop: HTMLElement): void {
+  const idx = modalStack.indexOf(backdrop);
+  if (idx >= 0) modalStack.splice(idx, 1);
+  modalStack.push(backdrop);
+}
+
+function removeModal(backdrop: HTMLElement): void {
+  const idx = modalStack.indexOf(backdrop);
+  if (idx >= 0) modalStack.splice(idx, 1);
+}
+
+function isTopModal(backdrop: HTMLElement): boolean {
+  return modalStack[modalStack.length - 1] === backdrop;
+}
 
 export function setupModalA11y(modalBackdrop: HTMLElement): void {
-  const dialog = modalBackdrop.querySelector<HTMLElement>('[role="dialog"]');
+  const dialog = modalBackdrop.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
   if (!dialog) return;
   dialog.tabIndex = -1; // guarantees a focusable fallback even if empty
   let lastFocused: Element | null = null;
 
   function getFocusable(): HTMLElement[] {
     return Array.from(dialog!.querySelectorAll<HTMLElement>(
-      'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
     )).filter((el) => el.offsetParent !== null);
   }
 
   function onKeydown(e: KeyboardEvent) {
+    if (!isTopModal(modalBackdrop)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       closeModal(modalBackdrop);
       return;
     }
@@ -28,6 +48,7 @@ export function setupModalA11y(modalBackdrop: HTMLElement): void {
       const items = getFocusable();
       if (items.length === 0) return;
       const first = items[0], last = items[items.length - 1];
+      if (!dialog!.contains(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
       if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     }
@@ -37,20 +58,23 @@ export function setupModalA11y(modalBackdrop: HTMLElement): void {
     if (modalBackdrop.classList.contains('show')) {
       if (lastFocused) return; // already open (class list changed for another reason)
       lastFocused = document.activeElement;
+      pushModal(modalBackdrop);
       document.addEventListener('keydown', onKeydown, true);
       setTimeout(() => {
+        if (!isTopModal(modalBackdrop)) return;
         const auto = dialog.querySelector<HTMLElement>('[autofocus]');
         (auto && auto.offsetParent !== null ? auto : getFocusable()[0] || dialog).focus();
       }, 50);
     } else {
+      removeModal(modalBackdrop);
       document.removeEventListener('keydown', onKeydown, true);
       if (lastFocused instanceof HTMLElement && document.contains(lastFocused)) lastFocused.focus();
       lastFocused = null;
     }
   }).observe(modalBackdrop, { attributes: true, attributeFilter: ['class'] });
 
-  // Backdrop click closes.
-  modalBackdrop.addEventListener('click', (e) => { if (e.target === modalBackdrop) closeModal(modalBackdrop); });
+  // Backdrop click closes only if this modal is currently on top.
+  modalBackdrop.addEventListener('click', (e) => { if (e.target === modalBackdrop && isTopModal(modalBackdrop)) closeModal(modalBackdrop); });
 }
 
 export function openModal(backdrop: HTMLElement): void {

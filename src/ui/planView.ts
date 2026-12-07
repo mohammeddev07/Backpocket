@@ -6,6 +6,7 @@ import { store } from '../data/store';
 import type { Folder, Link, Plan } from '../data/types';
 import { domainOf } from '../platform';
 import { requireAi } from './aiUi';
+import { confirmDialog } from './confirmDialog';
 import { plural } from './dom';
 import { addHeaderExtra, addListOverride, fallbackCopy, openLink } from './list';
 import { addFolderMenuItems } from './nav';
@@ -29,7 +30,16 @@ export async function makePlan(folder: Folder, confirmReplace = true): Promise<v
   const links = folderLinks(folder.id);
   if (links.length < 2) { showToast('A plan needs at least 2 links in the folder.', false); return; }
   const existing = currentPlan(folder.id);
-  if (existing && confirmReplace && !confirm('Replace the current plan for "' + folder.name + '"? Ticked items will be lost.')) return;
+  if (existing && confirmReplace) {
+    const ok = await confirmDialog({
+      title: 'Replace this plan?',
+      message: 'Generating a new plan for "' + folder.name + '" will replace your current checklist.',
+      detail: 'Any ticked steps on the current plan will be lost.',
+      confirmLabel: 'Replace plan',
+      danger: true,
+    });
+    if (!ok) return;
+  }
   if (generating.has(folder.id)) return;
 
   showAiNoticeOnce();
@@ -128,8 +138,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
     p.textContent = 'AI reads the links saved here and writes an ordered checklist, with each step pointing back to its saves.';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'btn-primary';
-    btn.style.marginTop = '14px';
+    btn.className = 'btn-primary empty-cta';
     btn.textContent = 'Make a plan';
     btn.onclick = () => void makePlan(folder, false);
     empty.append(t, p, btn);
@@ -206,8 +215,14 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
   act('Regenerate', () => void makePlan(folder, true));
   act('Copy as text', () => copyText(planAsText(plan)));
   act('Share', () => void sharePlan(plan));
-  act('Delete', () => {
-    if (!confirm('Delete this plan?')) return;
+  act('Delete', async () => {
+    const ok = await confirmDialog({
+      title: 'Delete this plan?',
+      message: 'The checklist will be removed. Your saved links stay untouched in the folder.',
+      confirmLabel: 'Delete plan',
+      danger: true,
+    });
+    if (!ok) return;
     store.softDelete('plans', [plan.id]);
     showToast('Plan deleted', true, () => store.restore('plans', [plan.id]));
   }, 'btn-ghost danger');
@@ -228,17 +243,27 @@ function tabs(container: HTMLElement): void {
   seg.className = 'segmented header-tabs';
   seg.setAttribute('role', 'tablist');
   seg.setAttribute('aria-label', 'Folder view');
-  for (const [label, isPlan] of [['Links', false], ['Plan', true]] as const) {
+  const options: Array<[string, boolean]> = [['Links', false], ['Plan', true]];
+  options.forEach(([label, isPlan], idx) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.setAttribute('role', 'tab');
     const selected = (planTabFor === folder.id) === isPlan;
     b.setAttribute('aria-selected', String(selected));
-    b.setAttribute('aria-checked', String(selected));
+    b.tabIndex = selected ? 0 : -1;
     b.textContent = label;
     b.onclick = () => { planTabFor = isPlan ? folder.id : null; renderMain(); };
+    b.onkeydown = (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      const nextIdx = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1
+        : (idx + (e.key === 'ArrowRight' ? 1 : -1) + options.length) % options.length;
+      planTabFor = options[nextIdx][1] ? folder.id : null;
+      renderMain();
+      setTimeout(() => document.querySelector<HTMLElement>('.header-tabs [aria-selected="true"]')?.focus());
+    };
     seg.appendChild(b);
-  }
+  });
   container.prepend(seg);
 }
 

@@ -5,6 +5,7 @@ import {
 import { inboxId } from '../actions';
 import { store } from '../data/store';
 import type { Kind } from '../data/types';
+import { confirmDialog } from './confirmDialog';
 import { byId, plural } from './dom';
 import { closeModal, onModalClose, openModal } from './modal';
 import { showToast } from './toast';
@@ -27,10 +28,12 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 export function exportBackup(): void {
   downloadFile('backpocket-backup-' + today() + '.json', JSON.stringify(buildBackup(store.snapshot()), null, 2), 'application/json');
+  showToast('Backup downloaded (.json)', true);
 }
 
 function exportBookmarks(): void {
   downloadFile('backpocket-bookmarks-' + today() + '.html', buildBookmarksHtml(store.snapshot()), 'text/html');
+  showToast('Bookmarks exported (.html)', true);
 }
 
 /** Where imports land: loose links go to the Inbox, folders to the top level. */
@@ -118,10 +121,18 @@ export function initBackupModal(): void {
     showToast('Merged ' + result.addedLinks + ' links, ' + result.addedFolders + ' folders' +
       (result.skippedDup ? ' (' + result.skippedDup + ' duplicates skipped)' : ''), true);
   };
-  byId('importReplaceBtn').onclick = () => {
+  byId('importReplaceBtn').onclick = async () => {
     if (!pendingImport) return;
-    if (!confirm('Replace your entire library with this backup? This cannot be undone.')) return;
-    writeAll(replaceImport(store.snapshot(), pendingImport, importTarget()));
+    const incoming = pendingImport;
+    const ok = await confirmDialog({
+      title: 'Replace your entire library?',
+      message: 'Every folder, link and plan currently in Backpocket will be overwritten with this backup.',
+      detail: 'This cannot be undone. Consider downloading a backup first if you want to keep what you have.',
+      confirmLabel: 'Replace library',
+      danger: true,
+    });
+    if (!ok) return;
+    writeAll(replaceImport(store.snapshot(), incoming, importTarget()));
     closeModal(backupModal);
     go('all');
     showToast('Library replaced from backup', true);

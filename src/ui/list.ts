@@ -13,6 +13,7 @@ import { openMoveLinks } from './folderDialogs';
 import { relativeTime, fullDate } from './format';
 import { openLinkEditor, setEditorDeleteHandler } from './linkEditor';
 import { openMenu, type MenuItem } from './menu';
+import { replay } from './motion';
 import { folderMenuItems } from './nav';
 import { showToast } from './toast';
 import { clearFilters, go, renderMain, setRenderer, view } from './view';
@@ -105,20 +106,57 @@ function exitSelectMode(): void {
   view.selectMode = false;
   view.selectedIds.clear();
 }
-function updateBulkBar(): void {
-  const bar = byId('bulkBar');
-  bar.hidden = !(view.selectMode && view.selectedIds.size > 0);
-  byId('bulkCount').textContent = view.selectedIds.size + ' selected';
+
+function allSelectedDone(): boolean {
+  if (view.selectedIds.size === 0) return false;
+  for (const id of view.selectedIds) {
+    if (store.link(id)?.status !== 'done') return false;
+  }
+  return true;
 }
 
-function linkMenu(link: Link): MenuItem[] {
+function updateBulkBar(): void {
+  const bar = byId('bulkBar');
+  const show = view.selectMode && !byId('listToolbar').hidden;
+  bar.hidden = !show;
+  if (!show) return;
+  const count = view.selectedIds.size;
+  byId('bulkCount').textContent = count ? count + ' selected' : 'Select links';
+  const visible = visibleLinks();
+  const allSelected = visible.length > 0 && visible.every((l) => view.selectedIds.has(l.id));
+  const selectAllBtn = byId<HTMLButtonElement>('bulkSelectAllBtn');
+  selectAllBtn.hidden = visible.length === 0;
+  selectAllBtn.textContent = allSelected ? 'Deselect all' : 'Select all';
+  const none = count === 0;
+  byId<HTMLButtonElement>('bulkMoveBtn').disabled = none;
+  const doneBtn = byId<HTMLButtonElement>('bulkDoneBtn');
+  doneBtn.disabled = none;
+  doneBtn.textContent = allSelectedDone() ? 'Mark unread' : 'Mark done';
+  byId<HTMLButtonElement>('bulkDeleteBtn').disabled = none;
+}
+
+export function linkMenu(link: Link, extraBeforeDelete: MenuItem[] = []): MenuItem[] {
   return [
     { label: 'Open', onClick: () => openLink(link) },
     { label: 'Edit…', onClick: () => openLinkEditor(link) },
-    { label: link.status === 'done' ? 'Mark as unread' : 'Mark as done', onClick: () => setStatus([link.id], link.status === 'done' ? 'unread' : 'done') },
-    { label: link.favorite ? 'Remove from favorites' : 'Add to favorites', onClick: () => setFavorite([link.id], !link.favorite) },
+    { label: link.status === 'done' ? 'Mark as unread' : 'Mark as done', onClick: () => {
+      const next = link.status === 'done' ? 'unread' : 'done';
+      if (next === 'done') {
+        view.justDoneIds.add(link.id);
+        setTimeout(() => view.justDoneIds.delete(link.id), 600);
+      }
+      setStatus([link.id], next);
+    } },
+    { label: link.favorite ? 'Remove from favorites' : 'Add to favorites', onClick: () => {
+      if (!link.favorite) {
+        view.justFavoritedId = link.id;
+        setTimeout(() => { if (view.justFavoritedId === link.id) view.justFavoritedId = null; }, 600);
+      }
+      setFavorite([link.id], !link.favorite);
+    } },
     { label: 'Copy link', onClick: () => copyLinkUrl(link) },
     { label: 'Move to…', onClick: () => void openMoveLinks([link.id]) },
+    ...extraBeforeDelete,
     ...linkMenuExtras.flatMap((fn) => fn(link)),
     { separator: true },
     { label: 'Delete', danger: true, onClick: () => deleteLinksWithUndo([link.id]) },
@@ -212,12 +250,20 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   });
   main.appendChild(a);
 
+  const noteText = (link.note || '').trim();
+  if (noteText && noteText !== (link.title || '').trim()) {
+    const note = document.createElement('p');
+    note.className = 'link-note';
+    note.textContent = noteText;
+    main.appendChild(note);
+  }
+
   const meta = document.createElement('div');
   meta.className = 'link-meta';
   const bits: Node[] = [];
   if (link.favorite) {
     const star = document.createElement('span');
-    star.className = 'link-fav';
+    star.className = 'link-fav' + (view.justFavoritedId === link.id ? ' is-pop' : '');
     star.append(svgIcon('star'));
     star.title = 'Favorite';
     const label = document.createElement('span');
@@ -254,7 +300,7 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   bits.push(date);
   if (link.status === 'done') {
     const done = document.createElement('span');
-    done.className = 'link-done';
+    done.className = 'link-done' + (view.justDoneIds.has(link.id) ? ' is-pop' : '');
     done.append(svgIcon('check'), document.createTextNode('Done'));
     bits.push(done);
   }
@@ -267,9 +313,19 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
     const tags = document.createElement('div');
     tags.className = 'link-tags';
     for (const t of link.tags) {
-      const chip = document.createElement('span');
-      chip.className = 'tag-chip';
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      const active = view.filters.tags.includes(t);
+      chip.className = 'tag-chip is-interactive' + (active ? ' active' : '');
       chip.textContent = '#' + t;
+      chip.setAttribute('aria-pressed', String(active));
+      chip.setAttribute('aria-label', (active ? 'Remove filter for tag ' : 'Filter by tag ') + t);
+      chip.onclick = (e) => {
+        e.stopPropagation();
+        const next = active ? view.filters.tags.filter((x) => x !== t) : [...view.filters.tags, t];
+        view.filters = { ...view.filters, tags: next };
+        renderMain();
+      };
       tags.appendChild(chip);
     }
     main.appendChild(tags);
@@ -281,6 +337,8 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   kebab.className = 'link-kebab';
   kebab.appendChild(svgIcon('dots'));
   kebab.setAttribute('aria-label', 'More actions for ' + (link.title || domainOf(link.url)));
+  kebab.setAttribute('aria-haspopup', 'menu');
+  kebab.setAttribute('aria-expanded', 'false');
   kebab.onclick = (e) => { e.stopPropagation(); openMenu(kebab, linkMenu(link)); };
 
   li.append(linkVisual(link), main, kebab);
@@ -348,6 +406,9 @@ function renderHeader(folders: Folder[]): void {
     kebab.type = 'button';
     kebab.className = 'icon-btn';
     kebab.setAttribute('aria-label', 'Folder actions for ' + folder.name);
+    kebab.setAttribute('aria-haspopup', 'menu');
+    kebab.setAttribute('aria-expanded', 'false');
+    kebab.title = 'Folder actions';
     kebab.appendChild(svgIcon('dots'));
     const items = folderMenuItems(folder);
     if (items.length) { kebab.onclick = () => openMenu(kebab, folderMenuItems(folder!)); actions.appendChild(kebab); }
@@ -368,12 +429,22 @@ function renderHeader(folders: Folder[]): void {
 function render(): void {
   const folders = store.liveFolders();
   renderHeader(folders);
+  if (view.navAnimating) replay(byId('folderTitle'), 'is-entering');
   const searchInput = byId<HTMLInputElement>('searchInput');
   if (document.activeElement !== searchInput) searchInput.value = view.query;
+  byId('searchClearBtn').hidden = !view.query.length;
   byId<HTMLSelectElement>('sortSelect').value = view.filters.sort;
   const selectBtn = byId('selectToggleBtn');
   selectBtn.setAttribute('aria-pressed', String(view.selectMode));
   selectBtn.setAttribute('aria-label', view.selectMode ? 'Done selecting' : 'Select links');
+  selectBtn.title = view.selectMode ? 'Done selecting (Esc)' : 'Select multiple links';
+
+  const offlineEl = byId('offlineBanner');
+  const showOffline = !navigator.onLine && view.mode !== 'queue';
+  offlineEl.hidden = !showOffline;
+  if (showOffline && !offlineEl.childNodes.length) {
+    offlineEl.append(svgIcon('cloud'), 'You\'re offline. You can browse and organize saves; opening web links needs a connection.');
+  }
   renderActiveFilters();
   if (view.related) {
     const row = byId('activeFilters');
@@ -432,7 +503,8 @@ function render(): void {
     } else if (!filtered && view.mode === 'folder') {
       const isInbox = view.folderId === inboxId();
       listEl.appendChild(emptyState(EMPTY_ILLUSTRATION, isInbox ? 'Inbox zero' : 'Nothing here yet',
-        isInbox ? 'Links saved without a folder land here.' : 'Tap + to save a link into this folder.'));
+        isInbox ? 'Links saved without a folder land here. Everything you save is already sorted.' : 'Save a link into this folder to start collecting it here.',
+        ghostButton(isInbox ? 'Save a link' : 'Save a link here', () => byId('tabAddBtn').click())));
     } else {
       listEl.appendChild(emptyState(NO_MATCH_ILLUSTRATION, 'No matches', 'Nothing fits your search and filters.',
         ghostButton('Clear search and filters', () => { clearFilters(); renderMain(); })));
@@ -449,8 +521,13 @@ function render(): void {
   const frag = document.createDocumentFragment();
   for (const link of links) {
     const row = buildLinkRow(link, { showFolder, folders });
-    if (previouslyShown.has(link.id)) row.style.animation = 'none';
-    else row.style.animationDelay = (Math.min(entering++, 8) * 0.02) + 's';
+    if (link.id === view.justSavedId) {
+      row.classList.add('is-just-saved');
+    } else if (previouslyShown.has(link.id)) {
+      row.style.animation = 'none';
+    } else {
+      row.style.animationDelay = (Math.min(entering++, 6) * 0.022) + 's';
+    }
     view.shownLinkIds.add(link.id);
     frag.appendChild(row);
   }
@@ -472,19 +549,42 @@ export function initList(): void {
 
   const searchInput = byId<HTMLInputElement>('searchInput');
   searchInput.addEventListener('input', () => { view.query = searchInput.value; setExtraResults(null); renderMain(); });
+  byId('searchClearBtn').onclick = () => {
+    searchInput.value = '';
+    view.query = '';
+    setExtraResults(null);
+    searchInput.dispatchEvent(new Event('input'));
+    searchInput.focus();
+  };
+  window.addEventListener('online', renderMain);
+  window.addEventListener('offline', renderMain);
 
   byId('selectToggleBtn').onclick = () => {
     view.selectMode = !view.selectMode;
     view.selectedIds.clear();
     renderMain();
   };
+  byId('bulkSelectAllBtn').onclick = () => {
+    const visible = visibleLinks();
+    const allSelected = visible.length > 0 && visible.every((l) => view.selectedIds.has(l.id));
+    if (allSelected) view.selectedIds.clear();
+    else visible.forEach((l) => view.selectedIds.add(l.id));
+    renderMain();
+  };
   byId('bulkCancelBtn').onclick = () => { exitSelectMode(); renderMain(); };
   byId('bulkDeleteBtn').onclick = () => deleteLinksWithUndo([...view.selectedIds]);
   byId('bulkDoneBtn').onclick = () => {
     const ids = [...view.selectedIds];
-    setStatus(ids, 'done');
+    if (!ids.length) return;
+    const nextStatus = allSelectedDone() ? 'unread' : 'done';
+    const prevStatus = nextStatus === 'done' ? 'unread' : 'done';
+    if (nextStatus === 'done') {
+      ids.forEach((id) => view.justDoneIds.add(id));
+      setTimeout(() => ids.forEach((id) => view.justDoneIds.delete(id)), 600);
+    }
+    setStatus(ids, nextStatus);
     exitSelectMode();
-    showToast('Marked ' + plural(ids.length, 'link') + ' as done', true, () => setStatus(ids, 'unread'));
+    showToast('Marked ' + plural(ids.length, 'link') + ' as ' + nextStatus, true, () => setStatus(ids, prevStatus));
   };
   byId('bulkMoveBtn').onclick = () => {
     if (view.selectedIds.size === 0) return;

@@ -14,6 +14,14 @@ export const view = {
   saveTargetId: '',
   /** Link rows in the last render, so re-renders only animate new ones. */
   shownLinkIds: new Set<string>(),
+  /** Most recently saved link/folder, for landing highlight & card entrance. */
+  justSavedId: null as string | null,
+  justSavedFolderId: null as string | null,
+  /** Recently toggled status/favorite IDs for micro-feedback pops. */
+  justDoneIds: new Set<string>(),
+  justFavoritedId: null as string | null,
+  /** True right after a view switch, so view entrance plays once (never on search typing). */
+  navAnimating: false,
   /** A modal/inline edit is open that a background re-render would disturb. */
   editing: false,
   /** "More like this": the list shows these saves (nearest first) instead of the view. */
@@ -53,12 +61,18 @@ export function onNavigate(fn: () => void): void { navigateHook = fn; }
 
 /** Switch view: All saves, a folder, or Revisit. Resets search and filters. */
 export function go(mode: ViewMode, folderId = ''): void {
+  const changed = view.mode !== mode || (mode === 'folder' && view.folderId !== folderId);
   view.mode = mode;
   if (mode === 'folder') view.folderId = folderId;
   view.shuffleSeed = 0;
   view.selectMode = false;
   view.selectedIds.clear();
+  view.navAnimating = changed;
   clearFilters();
   navigateHook();
   renderAll();
+  view.navAnimating = false;
+  if (changed && typeof window !== 'undefined' && window.scrollY > 0) {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }
 }
