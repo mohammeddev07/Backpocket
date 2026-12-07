@@ -327,32 +327,42 @@
 
     <section class="app-overview" id="appOverview" aria-labelledby="overviewTitle">
       <div class="overview-head">
+        <p class="overview-eyebrow">Local-first · Private · Offline-ready</p>
         <h2 class="overview-title" id="overviewTitle">Save what you find, and actually come back to it</h2>
-        <p class="overview-lead">Backpocket is a free, local-first bookmark manager and link saver for Instagram, TikTok, YouTube, X and the rest of the web. Keep everything tidy in nested folders, work through five picks in your Daily Queue, and use it offline without needing an account.</p>
+        <p class="overview-lead">Backpocket is a free bookmark manager and link saver for Instagram, TikTok, YouTube, X and the rest of the web. Keep everything tidy in nested folders, work through five picks in your Daily Queue, and use it offline without needing an account.</p>
       </div>
       <ul class="overview-grid">
-        <li class="overview-card">
-          <h3>Save in one tap</h3>
-          <p>Install Backpocket from Chrome on Android to join the share sheet, add the free Apple Shortcut on iPhone, or use the desktop bookmarklet.</p>
+        <li class="overview-card is-featured">
+          <span class="overview-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-link"/></svg></span>
+          <div class="overview-card-body">
+            <h3>Save in one tap from anywhere</h3>
+            <p>Install Backpocket from Chrome on Android to join the share sheet, add the free Apple Shortcut on iPhone, use the desktop bookmarklet, or simply paste any link right onto the page.</p>
+          </div>
+          <div class="overview-actions">
+            <button type="button" class="btn-island" id="overviewSaveBtn">
+              <span>Save your first link</span>
+              <span class="btn-island-disc" aria-hidden="true"><svg class="icon"><use href="#i-plus"/></svg></span>
+            </button>
+            <a class="btn-ghost" href="./iphone">iPhone share sheet</a>
+            <a class="btn-ghost" href="./privacy">Privacy policy</a>
+          </div>
         </li>
         <li class="overview-card">
-          <h3>Daily Queue and reminders</h3>
-          <p>Turn saved links into five picks a day with a catch streak, revisit forgotten saves, and opt in to gentle nudges or weekly recaps.</p>
+          <span class="overview-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-flame"/></svg></span>
+          <h3>Daily Queue and gentle nudges</h3>
+          <p>Turn saved links into five focused picks a day with a catch streak, revisit forgotten saves, and opt in to friendly nudges or weekly recaps.</p>
         </li>
         <li class="overview-card">
+          <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-folder"/></svg></span>
           <h3>Folders, search and optional AI</h3>
-          <p>Organize with colour-coded folders, tags, instant search and duplicate warnings. Sign in if you want sync or optional Gemini AI sorting and plans.</p>
+          <p>Organize with colour-coded nested folders, tags, instant natural-language search and checklists. Connect a free Gemini key anytime for AI sorting and plans.</p>
         </li>
         <li class="overview-card">
+          <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span>
           <h3>Private by default</h3>
           <p>Without an account, your saves live only in this browser on your device. Export a JSON backup or browser bookmarks HTML file anytime.</p>
         </li>
       </ul>
-      <div class="overview-actions">
-        <button type="button" class="btn-primary" id="overviewSaveBtn">Save your first link</button>
-        <a class="btn-ghost" href="./iphone">Add to iPhone share sheet</a>
-        <a class="btn-ghost" href="./privacy">Privacy policy</a>
-      </div>
     </section>
 
     <footer class="app-footer">
@@ -387,6 +397,11 @@
     <button type="button" class="tab" id="tabRevisit">
       <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg></span>
       <span class="tab-label">Revisit</span>
+    </button>
+    <button type="button" class="tab tab-command" id="tabCommand" title="Quick jump (Cmd+K)">
+      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span>
+      <span class="tab-label">Quick jump</span>
+      <kbd class="side-cmd-kbd" id="sideCmdKbd">⌘K</kbd>
     </button>
     <button type="button" class="tab tab-settings" id="tabSettings">
       <span class="avatar" id="sideAvatar" aria-hidden="true"><svg class="icon"><use href="#i-user"/></svg></span>
@@ -743,13 +758,13 @@
       <h3 class="settings-group-title" id="settingsShortcutsTitle">Keyboard shortcuts</h3>
       <div class="settings-group">
         <dl class="shortcuts-grid">
+          <div class="shortcut-row"><dt>Quick jump anywhere</dt><dd><kbd>⌘</kbd> <kbd>K</kbd></dd></div>
           <div class="shortcut-row"><dt>Save a link</dt><dd><kbd>N</kbd></dd></div>
           <div class="shortcut-row"><dt>Search saves</dt><dd><kbd>/</kbd></dd></div>
           <div class="shortcut-row"><dt>Move in Daily Queue</dt><dd><kbd>J</kbd> <kbd>K</kbd></dd></div>
           <div class="shortcut-row"><dt>Reorder Daily Queue</dt><dd><kbd>Shift</kbd> <kbd>J</kbd> <kbd>K</kbd></dd></div>
           <div class="shortcut-row"><dt>Mark queue item done</dt><dd><kbd>D</kbd></dd></div>
           <div class="shortcut-row"><dt>Undo queue done</dt><dd><kbd>U</kbd></dd></div>
-          <div class="shortcut-row"><dt>Quick-save copied URL</dt><dd><kbd>Paste</kbd></dd></div>
           <div class="shortcut-row"><dt>Close dialog or select mode</dt><dd><kbd>Esc</kbd></dd></div>
         </dl>
       </div>
@@ -856,6 +871,23 @@
         <button type="submit" class="btn-primary" id="byokSaveBtn">Test &amp; save key</button>
       </div>
     </form>
+  </div>
+</div>
+
+<div class="modal-backdrop cmd-backdrop" id="cmdModal">
+  <div class="modal cmd-modal" role="dialog" aria-modal="true" aria-label="Quick jump">
+    <div class="cmd-head">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input type="text" id="cmdInput" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="cmdList" aria-label="Quick jump to folders, views, saves, or commands" placeholder="Jump to a folder, view, save, or action…" autocomplete="off" spellcheck="false" />
+      <kbd class="cmd-esc-kbd" aria-hidden="true">Esc</kbd>
+    </div>
+    <div class="cmd-list" id="cmdList" role="listbox" aria-label="Quick jump results"></div>
+    <p class="cmd-empty" id="cmdEmpty" role="status" hidden>No matching folders, saves, or commands.</p>
+    <div class="cmd-foot" aria-hidden="true">
+      <span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
+      <span><kbd>Enter</kbd> select</span>
+      <span><kbd>Esc</kbd> close</span>
+    </div>
   </div>
 </div>
 
