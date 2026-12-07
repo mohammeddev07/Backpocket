@@ -1,11 +1,14 @@
+import { markOpened } from '../actions';
 import { store } from '../data/store';
 import type { Link } from '../data/types';
+import { isWebUrl } from '../data/urls';
 import { allTags } from '../search/filters';
 import { domainOf } from '../platform';
 import { byId } from './dom';
 import { pickFolder, setPickerButton } from './folderPicker';
 import { closeModal, onModalClose, openModal } from './modal';
 import { createTagInput, type TagInput } from './tagInput';
+import { showToast } from './toast';
 import { view } from './view';
 
 // Edit a saved link: title, note, tags, folder and done status.
@@ -17,10 +20,24 @@ let onDelete: (ids: string[]) => void = () => {};
 
 export function setEditorDeleteHandler(fn: (ids: string[]) => void): void { onDelete = fn; }
 
+function shortUrlDisplay(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const path = (u.pathname === '/' ? '' : u.pathname) + u.search;
+    const combined = u.hostname.replace(/^www\./, '') + path;
+    return combined.length > 56 ? combined.slice(0, 53) + '…' : combined;
+  } catch {
+    return domainOf(raw);
+  }
+}
+
 export function openLinkEditor(link: Link, focus: 'title' | 'note' | 'tags' = 'title'): void {
   editingId = link.id;
   folderId = link.folderId;
-  byId('editUrl').textContent = domainOf(link.url);
+  const urlEl = byId('editUrl');
+  urlEl.textContent = shortUrlDisplay(link.url);
+  urlEl.title = link.url;
+  byId('editOpenUrlBtn').hidden = !isWebUrl(link.url);
   byId<HTMLInputElement>('editTitle').value = link.title || '';
   byId<HTMLTextAreaElement>('editNote').value = link.note || '';
   tagInput.set(link.tags);
@@ -52,6 +69,7 @@ function save(): void {
       folderId,
       status: byId<HTMLInputElement>('editDone').checked ? 'done' : 'unread',
     }]);
+    showToast('Saved changes', true);
   }
   closeModal(byId('linkModal'));
 }
@@ -65,6 +83,19 @@ export function initLinkEditor(): void {
   byId('editCancelBtn').onclick = () => closeModal(modal);
   byId('editSaveBtn').onclick = save;
   byId('editTitle').addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') save(); });
+  byId('editCopyUrlBtn').onclick = () => {
+    const link = editingId ? store.link(editingId) : undefined;
+    if (!link) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(link.url).then(() => showToast('Link copied', true)).catch(() => showToast('Copy failed', false));
+    }
+  };
+  byId('editOpenUrlBtn').onclick = () => {
+    const link = editingId ? store.link(editingId) : undefined;
+    if (!link || !isWebUrl(link.url)) return;
+    window.open(link.url, '_blank', 'noopener,noreferrer');
+    markOpened(link.id);
+  };
   byId('editDeleteBtn').onclick = () => {
     const id = editingId;
     closeModal(modal);

@@ -10,6 +10,7 @@ import {
 } from '../data/sync';
 import { isIos, isStandalone } from '../platform';
 import { openBackupModal } from './backupModal';
+import { confirmDialog } from './confirmDialog';
 import { byId, plural, svgIcon } from './dom';
 import { relativeTime } from './format';
 import { closeModal, onModalClose, openModal } from './modal';
@@ -56,6 +57,7 @@ function renderStatus(s: SyncState = syncState()): void {
     el.append(' · ', b);
   };
   el.dataset.status = s.status;
+  byId('storageDot').dataset.status = s.status;
   switch (s.status) {
     case 'local': text('Stored on this browser'); break;
     case 'signed-out': text('Signed out · changes stay on this device'); break;
@@ -108,6 +110,7 @@ function renderAccount(u: AuthUser | null): void {
     actions.appendChild(b);
   };
   // Settings "your data" notice: only claim local-only storage when it's true.
+  byId('dataNoticeIcon').replaceChildren(svgIcon(u ? 'cloud' : 'device'));
   byId('dataNoticeTitle').textContent = u ? 'Where your data lives' : 'Your data stays on your device';
   byId('dataNoticeText').textContent = u
     ? 'Your saves are kept in this browser and, because you\'re signed in, synced to your Backpocket account so they show up on your other devices. You can sign out and remove them from this device, or delete your account and its cloud copy, below.'
@@ -188,9 +191,18 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
       // This device mirrors a different account. Its data lives in that
       // account's cloud; only unsynced edits would be lost.
       const pending = (await store.db.outboxAll()).length;
-      if (pending && !confirm('This device has ' + plural(pending, 'unsynced change') + ' from another account. Switch to ' + (u.email || 'this account') + ' anyway? Those changes will be lost (Backup & import can save a copy first).')) {
-        await signOut();
-        return;
+      if (pending) {
+        const ok = await confirmDialog({
+          title: 'Switch accounts?',
+          message: 'This device has ' + plural(pending, 'unsynced change') + ' from another account. Switching to ' + (u.email || 'this account') + ' will discard those changes.',
+          detail: 'You can use Backup & import to save a copy first.',
+          confirmLabel: 'Switch account',
+          danger: true,
+        });
+        if (!ok) {
+          await signOut();
+          return;
+        }
       }
       await adoptAccount(u.id, account);
       go('all');
@@ -250,10 +262,15 @@ async function onUser(u: AuthUser | null): Promise<void> {
 async function doSignOut(removeLocal: boolean): Promise<void> {
   if (removeLocal) {
     const pending = (await store.db.outboxAll()).length;
-    const msg = pending
-      ? plural(pending, 'change') + ' haven\'t synced yet and will be lost. Sign out and remove everything from this device?'
-      : 'Sign out and remove your saves from this device? They stay in your account.';
-    if (!confirm(msg)) return;
+    const ok = await confirmDialog({
+      title: 'Sign out and remove from this device?',
+      message: pending
+        ? plural(pending, 'change') + ' have not synced yet and will be lost if you remove local data.'
+        : 'Your saves will be removed from this browser, while staying safely in your cloud account.',
+      confirmLabel: 'Sign out & remove',
+      danger: true,
+    });
+    if (!ok) return;
   }
   await signOut();
   if (removeLocal) {
@@ -269,8 +286,22 @@ async function doSignOut(removeLocal: boolean): Promise<void> {
 async function deleteAccount(): Promise<void> {
   const u = currentUser();
   if (!u) return;
-  if (!confirm('Delete your Backpocket account and everything stored in the cloud? This can\'t be undone.')) return;
-  if (!confirm('Last check: permanently delete the account ' + (u.email || '') + ' and all its cloud data?')) return;
+  const firstOk = await confirmDialog({
+    title: 'Delete your Backpocket account?',
+    message: 'This permanently deletes your account and everything stored in the cloud.',
+    detail: 'This cannot be undone.',
+    confirmLabel: 'Continue',
+    danger: true,
+  });
+  if (!firstOk) return;
+  const finalOk = await confirmDialog({
+    title: 'Final check',
+    message: 'Permanently delete ' + (u.email || 'your account') + ' and all of its cloud data?',
+    detail: 'After deletion, you can choose whether to keep a local copy on this device.',
+    confirmLabel: 'Delete account permanently',
+    danger: true,
+  });
+  if (!finalOk) return;
   try {
     const token = await accessToken();
     const res = await fetch(functionUrl('delete-account'), {
@@ -283,7 +314,13 @@ async function deleteAccount(): Promise<void> {
     showToast('Couldn\'t delete the account - ' + ((e as Error)?.message || 'try again'), false, undefined, 6000);
     return;
   }
-  const keep = confirm('Your account is deleted. Keep a copy of your saves on this device (without an account)?');
+  const keep = await confirmDialog({
+    title: 'Account deleted',
+    message: 'Would you like to keep a local copy of your saves on this device without an account?',
+    confirmLabel: 'Keep local copy',
+    cancelLabel: 'Clear this device',
+    danger: false,
+  });
   await unlinkAccount();
   if (!keep) await store.replaceAll(freshInboxSnapshot());
   await signOut().catch(() => {});

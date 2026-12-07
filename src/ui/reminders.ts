@@ -201,7 +201,9 @@ const STATUS: Record<Mode, string> = {
 };
 
 function renderStatus(mode: Mode): void {
-  byId('remindersStatus').textContent = store.settings.remindersEnabled ? STATUS[mode] : '';
+  const el = byId('remindersStatus');
+  el.textContent = store.settings.remindersEnabled ? STATUS[mode] : '';
+  el.dataset.mode = store.settings.remindersEnabled ? mode : '';
 }
 
 export function initReminders(): void {

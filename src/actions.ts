@@ -172,15 +172,33 @@ export function moveFolder(id: string, parentId: string | null): void {
   updateFolder(id, { parentId });
 }
 
-/** Soft-deletes a folder, its subfolders and every link inside them. */
-export function deleteFolderRecursive(id: string): string[] {
-  const ids = [id, ...descendantIds(store.liveFolders(), id)];
-  const linkIds = store.liveLinks().filter((l) => ids.includes(l.folderId)).map((l) => l.id);
-  const planIds = store.livePlans().filter((p) => ids.includes(p.folderId)).map((p) => p.id);
+export interface DeletedFolderTree {
+  folderIds: string[];
+  linkIds: string[];
+  planIds: string[];
+}
+
+/** Soft-deletes a folder, its subfolders and every link inside them, returning IDs for Undo. */
+export function deleteFolderTree(id: string): DeletedFolderTree {
+  const folderIds = [id, ...descendantIds(store.liveFolders(), id)];
+  const linkIds = store.liveLinks().filter((l) => folderIds.includes(l.folderId)).map((l) => l.id);
+  const planIds = store.livePlans().filter((p) => folderIds.includes(p.folderId)).map((p) => p.id);
   store.softDelete('links', linkIds);
   store.softDelete('plans', planIds);
-  store.softDelete('folders', ids);
-  return ids;
+  store.softDelete('folders', folderIds);
+  return { folderIds, linkIds, planIds };
+}
+
+/** Restores a soft-deleted folder tree (folders first so links always resolve cleanly). */
+export function restoreFolderTree(deleted: DeletedFolderTree): void {
+  store.restore('folders', deleted.folderIds);
+  store.restore('links', deleted.linkIds);
+  store.restore('plans', deleted.planIds);
+}
+
+/** Soft-deletes a folder, its subfolders and every link inside them. */
+export function deleteFolderRecursive(id: string): string[] {
+  return deleteFolderTree(id).folderIds;
 }
 
 function renumber(list: Folder[]): void {

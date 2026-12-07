@@ -9,6 +9,7 @@ import { byId, plural, svgIcon } from './dom';
 import { openFolderModal } from './folderDialogs';
 import { addRenderHook } from './list';
 import { openMenu } from './menu';
+import { replay } from './motion';
 import { folderMenuItems } from './nav';
 import { go, view } from './view';
 
@@ -44,9 +45,13 @@ function renderChips(): void {
   }));
 }
 
-function folderCard(folder: Folder, count: number): HTMLLIElement {
+function folderCard(folder: Folder, count: number, idx: number): HTMLLIElement {
   const li = document.createElement('li');
-  li.className = 'folder-card';
+  li.className = 'folder-card'
+    + (view.navAnimating ? ' is-entering' : '')
+    + (view.justSavedFolderId === folder.id ? ' is-just-saved' : '');
+  li.dataset.folderId = folder.id;
+  if (view.navAnimating) li.style.setProperty('--i', String(Math.min(idx, 6)));
   const open = document.createElement('button');
   open.type = 'button';
   open.className = 'folder-card-btn';
@@ -64,6 +69,8 @@ function folderCard(folder: Folder, count: number): HTMLLIElement {
   kebab.type = 'button';
   kebab.className = 'folder-card-kebab';
   kebab.setAttribute('aria-label', 'Folder actions for ' + folder.name);
+  kebab.setAttribute('aria-haspopup', 'menu');
+  kebab.setAttribute('aria-expanded', 'false');
   kebab.appendChild(svgIcon('dots'));
   kebab.onclick = () => openMenu(kebab, folderMenuItems(folder));
   li.append(open, kebab);
@@ -84,6 +91,7 @@ function newFolderCard(parentId: string | null): HTMLLIElement {
 
 function renderFolders(): void {
   const section = byId('folderSection');
+  const linksHeading = byId('linksSectionTitle');
   const inUserFolder = view.mode === 'folder' && !store.folder(view.folderId)?.isSystem;
   const parentId = inUserFolder ? view.folderId : null;
   const browsing = !view.query.trim() && !view.related && !view.selectMode && !byId('listToolbar').hidden;
@@ -91,18 +99,25 @@ function renderFolders(): void {
   const kids = childrenOf(folders, parentId).filter((f) => !f.isSystem);
   // Library always offers "New folder"; a folder only shows its grid when it has subfolders.
   section.hidden = !browsing || !(view.mode === 'all' || (inUserFolder && kids.length));
+  const hasLinks = !!byId('linksList').querySelector('.link-item');
+  linksHeading.hidden = section.hidden || !hasLinks;
   if (section.hidden) return;
   byId('folderSectionTitle').textContent = inUserFolder ? 'Folders' : 'My folders';
 
   const direct = new Map<string, number>();
   for (const l of store.liveLinks()) direct.set(l.folderId, (direct.get(l.folderId) || 0) + 1);
   const total = (id: string) => [id, ...descendantIds(folders, id)].reduce((n, x) => n + (direct.get(x) || 0), 0);
-  byId('folderGrid').replaceChildren(...kids.map((f) => folderCard(f, total(f.id))), newFolderCard(parentId));
+  byId('folderGrid').replaceChildren(...kids.map((f, i) => folderCard(f, total(f.id), i)), newFolderCard(parentId));
 }
 
 function renderLayoutToggle(): void {
   const grid = store.settings.libraryLayout === 'grid';
-  byId('layoutToggleBtn').setAttribute('aria-pressed', String(grid));
+  const btn = byId('layoutToggleBtn');
+  btn.setAttribute('aria-pressed', String(grid));
+  const label = grid ? 'Switch to list view' : 'Switch to grid view';
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+  btn.replaceChildren(svgIcon(grid ? 'list' : 'grid'));
   // Plan and Daily Queue replace the list with their own layout.
   byId('linksList').classList.toggle('is-grid', grid && !byId('listToolbar').hidden);
 }
@@ -111,5 +126,6 @@ export function initLibrary(): void {
   addRenderHook(() => { renderChips(); renderFolders(); renderLayoutToggle(); });
   byId('layoutToggleBtn').onclick = () => {
     store.setSettings({ libraryLayout: store.settings.libraryLayout === 'grid' ? 'list' : 'grid' });
+    replay(byId('linksList'), 'is-layout-switching');
   };
 }

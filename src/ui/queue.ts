@@ -11,10 +11,11 @@ import { domainOf } from '../platform';
 import { onAccountChange } from './account';
 import { byId, svgIcon } from './dom';
 import { relativeTime } from './format';
-import { addListOverride, linkVisual, openLink } from './list';
+import { addListOverride, linkMenu, linkVisual, openLink } from './list';
+import { openMenu } from './menu';
 import { confetti, reducedMotion, settled, token } from './motion';
 import { hideToast, showToast } from './toast';
-import { renderMain, view } from './view';
+import { go, renderMain, view } from './view';
 
 // Daily Queue tab: today's five as one focus card and what's up next, a
 // progress strip and the catch streak. Picks and streak logic live in
@@ -191,7 +192,7 @@ function itemShell<K extends 'article' | 'li'>(tag: K, link: Link, cls: string):
 }
 
 /** Touch: swipe the focus card right to mark it done; short swipes spring back. */
-function swipeToDone(card: HTMLElement, link: Link): void {
+function swipeToDone(card: HTMLElement, wrap: HTMLElement, hint: HTMLElement, link: Link): void {
   let x0 = 0, dx = 0, tracking = false;
   card.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'touch' || busy) return;
@@ -200,12 +201,20 @@ function swipeToDone(card: HTMLElement, link: Link): void {
   card.addEventListener('pointermove', (e) => {
     if (!tracking) return;
     dx = Math.max(0, e.clientX - x0);
-    if (dx > 8) { card.classList.add('is-swiping'); card.style.transform = 'translateX(' + dx + 'px)'; }
+    if (dx > 8) {
+      card.classList.add('is-swiping');
+      card.style.transform = 'translateX(' + dx + 'px)';
+      const armed = dx > card.offsetWidth * 0.35;
+      wrap.classList.add('is-swiping');
+      wrap.classList.toggle('is-armed', armed);
+      hint.textContent = armed ? 'Release for Done' : 'Swipe to mark done';
+    }
   });
   const end = () => {
     if (!tracking) return;
     tracking = false;
     card.classList.remove('is-swiping');
+    wrap.classList.remove('is-swiping', 'is-armed');
     // A swipe that started on a button shouldn't also press it.
     if (dx > 8) card.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); }, { capture: true, once: true });
     // Far enough: carry on off-screen from where the finger let go. Otherwise spring back.
@@ -229,7 +238,16 @@ function cursorGlow(card: HTMLElement): void {
   });
 }
 
-function focusCard(link: Link): HTMLElement {
+function focusCard(link: Link, remainingCount: number): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'queue-swipe-wrap';
+  const bg = document.createElement('div');
+  bg.className = 'queue-swipe-bg';
+  bg.setAttribute('aria-hidden', 'true');
+  const hint = document.createElement('span');
+  hint.textContent = 'Swipe to mark done';
+  bg.append(svgIcon('check'), hint);
+
   const card = itemShell('article', link, 'queue-focus');
   const started = openedToday(link);
   card.setAttribute('aria-labelledby', 'queueFocusTitle');
@@ -247,6 +265,38 @@ function focusCard(link: Link): HTMLElement {
 
   const body = document.createElement('div');
   body.className = 'queue-body';
+
+  const bodyHead = document.createElement('div');
+  bodyHead.className = 'queue-body-head';
+  const kickerBtn = document.createElement('button');
+  kickerBtn.type = 'button';
+  kickerBtn.className = 'queue-kicker';
+  kickerBtn.setAttribute('aria-label', 'Go to folder ' + pathLabel(store.liveFolders(), link.folderId));
+  kickerBtn.onclick = () => go('folder', link.folderId);
+  const dot = document.createElement('span');
+  dot.className = 'queue-dot';
+  const c = folderColor(link);
+  if (c) dot.style.setProperty('--c', c);
+  const kickerLabel = document.createElement('span');
+  kickerLabel.textContent = pathLabel(store.liveFolders(), link.folderId);
+  kickerBtn.append(dot, kickerLabel);
+
+  const kebab = document.createElement('button');
+  kebab.type = 'button';
+  kebab.className = 'icon-btn small queue-focus-kebab';
+  kebab.setAttribute('aria-label', 'More actions for ' + titleOf(link));
+  kebab.setAttribute('aria-haspopup', 'menu');
+  kebab.setAttribute('aria-expanded', 'false');
+  kebab.title = 'More actions';
+  kebab.appendChild(svgIcon('dots'));
+  kebab.onclick = () => {
+    const extra = remainingCount > 1 && queue
+      ? [{ label: 'Send to back of queue', onClick: () => moveCard(link.id, queue!.ids[queue!.ids.length - 1]) }]
+      : [];
+    openMenu(kebab, linkMenu(link, extra));
+  };
+  bodyHead.append(kickerBtn, kebab);
+
   const h = document.createElement('h3');
   h.className = 'queue-title';
   h.id = 'queueFocusTitle';
@@ -254,7 +304,7 @@ function focusCard(link: Link): HTMLElement {
   const why = document.createElement('p');
   why.className = 'queue-why';
   why.textContent = whyNow(link, Date.now(), APP_CONFIG.revisitMinAgeDays);
-  body.append(folderLine(link, 'queue-kicker'), h, why);
+  body.append(bodyHead, h, why);
   const desc = (link.note || link.sharedText || '').trim();
   if (desc && desc !== link.title) {
     const p = document.createElement('p');
@@ -285,9 +335,10 @@ function focusCard(link: Link): HTMLElement {
   if (started) actions.append(done, open); else actions.append(open, done);
   body.appendChild(actions);
   card.append(media, body);
-  swipeToDone(card, link);
+  swipeToDone(card, wrap, hint, link);
   cursorGlow(card);
-  return card;
+  wrap.append(bg, card);
+  return wrap;
 }
 
 function nextCard(link: Link, i: number): HTMLLIElement {
@@ -347,7 +398,7 @@ function strip(done: number, total: number): HTMLElement {
   return wrap;
 }
 
-function restingState(title: string, text: string, cls = ''): HTMLElement {
+function restingState(title: string, text: string, cls = '', cta?: { label: string; onClick: () => void }): HTMLElement {
   const box = document.createElement('div');
   box.className = 'empty queue-rest ' + cls;
   const art = document.createElement('div');
@@ -360,6 +411,14 @@ function restingState(title: string, text: string, cls = ''): HTMLElement {
   const p = document.createElement('p');
   p.textContent = text;
   box.append(art, t, p);
+  if (cta) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-ghost';
+    btn.textContent = cta.label;
+    btn.onclick = cta.onClick;
+    box.appendChild(btn);
+  }
   return box;
 }
 
@@ -460,17 +519,17 @@ function renderQueue(listEl: HTMLElement): void {
 
   if (!items.length) {
     section.appendChild(store.liveLinks().length
-      ? restingState('All caught up', 'You\'ve finished every save. New ones show up here.')
+      ? restingState('All caught up', 'You\'ve finished every save. New ones show up here.', '', { label: 'Browse Library', onClick: () => go('all') })
       : restingState('Nothing to catch up on yet', 'Save a link and it shows up here.'));
   } else if (!left.length) {
     const days = currentStreak(streak, today());
     const just = shownDone?.day === today() && shownDone.n < items.length;
     const streakLine = days > 1 ? 'Your streak is now ' + days + ' days. ' : days ? 'That starts your streak. ' : '';
-    const rest = restingState('That\'s today\'s five', streakLine + 'New picks tomorrow.', 'queue-complete' + (just ? ' is-new' : ''));
+    const rest = restingState('That\'s today\'s five', streakLine + 'New picks tomorrow.', 'queue-complete' + (just ? ' is-new' : ''), { label: 'Browse Library', onClick: () => go('all') });
     section.appendChild(rest);
     if (just) confetti(rest.querySelector('.empty-illustration')!);
   } else {
-    section.appendChild(focusCard(left[0]));
+    section.appendChild(focusCard(left[0], left.length));
     if (left.length > 1) {
       section.appendChild(sectionTitle('Up next', 'h3'));
       const ul = document.createElement('ul');

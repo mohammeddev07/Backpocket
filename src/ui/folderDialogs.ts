@@ -1,12 +1,16 @@
-import { createFolder, deleteFolderRecursive, inboxId, moveFolder, moveLinks, updateFolder } from '../actions';
+import { createFolder, deleteFolderTree, inboxId, moveFolder, moveLinks, restoreFolderTree, updateFolder } from '../actions';
 import { FOLDER_COLORS as COLORS } from '../data/migrate';
 import { store } from '../data/store';
 import { descendantIds } from '../data/tree';
-import { byId, plural } from './dom';
+import { confirmDialog } from './confirmDialog';
+import { byId, plural, svgIcon } from './dom';
 import { pickFolder, setPickerButton, setPickerCreateHook } from './folderPicker';
 import { closeModal, onModalClose, openModal } from './modal';
+import { replay } from './motion';
 import { showToast } from './toast';
 import { go, view } from './view';
+
+const COLOR_NAMES = ['Emerald', 'Blue', 'Violet', 'Red', 'Amber', 'Slate'];
 
 let editingFolderId: string | null = null;
 let selectedColor = COLORS[0];
@@ -14,16 +18,36 @@ let parentId: string | null = null;
 let onCreated: ((id: string | undefined) => void) | null = null;
 let navigateOnCreate = true;
 
+function clearNameError(): void {
+  const err = byId('folderNameError');
+  err.hidden = true;
+  byId('folderName').removeAttribute('aria-invalid');
+}
+
+function showNameError(msg: string): void {
+  const err = byId('folderNameError');
+  const input = byId<HTMLInputElement>('folderName');
+  err.textContent = msg;
+  err.hidden = false;
+  input.setAttribute('aria-invalid', 'true');
+  replay(input, 'is-shaking');
+  input.focus();
+}
+
 function renderColorPicker(): void {
   const colorPicker = byId('colorPicker');
   colorPicker.replaceChildren();
   COLORS.forEach((c, i) => {
     const sw = document.createElement('button');
     sw.type = 'button';
-    sw.className = 'color-swatch' + (c === selectedColor ? ' selected' : '');
+    const isSelected = c === selectedColor;
+    sw.className = 'color-swatch' + (isSelected ? ' selected' : '');
     sw.style.background = c;
-    sw.setAttribute('aria-label', 'Color ' + (i + 1) + ' of ' + COLORS.length);
-    sw.setAttribute('aria-pressed', String(c === selectedColor));
+    const colorName = COLOR_NAMES[i] || 'Color ' + (i + 1);
+    sw.setAttribute('aria-label', colorName);
+    sw.title = colorName;
+    sw.setAttribute('aria-pressed', String(isSelected));
+    if (isSelected) sw.appendChild(svgIcon('check'));
     sw.onclick = () => { selectedColor = c; renderColorPicker(); };
     colorPicker.appendChild(sw);
   });
@@ -43,6 +67,7 @@ export function openFolderModal(folderId?: string, opts: {
   byId('folderParentBtn').hidden = isSystem;
   const nameInput = byId<HTMLInputElement>('folderName');
   nameInput.disabled = isSystem;
+  clearNameError();
 
   if (f) {
     nameInput.value = f.name;
@@ -66,7 +91,8 @@ export function openFolderModal(folderId?: string, opts: {
 function submitFolderModal(): void {
   const nameInput = byId<HTMLInputElement>('folderName');
   const name = nameInput.value.trim();
-  if (!name) { nameInput.focus(); return; }
+  if (!name) { showNameError('Give your folder a name.'); return; }
+  clearNameError();
   if (editingFolderId) {
     updateFolder(editingFolderId, { name, color: selectedColor, parentId });
     closeModal(byId('folderModal'));
@@ -81,7 +107,7 @@ function submitFolderModal(): void {
   else if (navigateOnCreate) go('folder', created.id);
 }
 
-export function confirmDeleteFolder(folderId: string): void {
+export async function confirmDeleteFolder(folderId: string): Promise<void> {
   const folder = store.folder(folderId);
   if (!folder || folder.isSystem) return;
   const sub = descendantIds(store.liveFolders(), folderId);
@@ -91,13 +117,22 @@ export function confirmDeleteFolder(folderId: string): void {
     const parts: string[] = [];
     if (totalLinks > 0) parts.push(plural(totalLinks, 'link'));
     if (sub.length > 0) parts.push(plural(sub.length, 'subfolder'));
-    const ok = confirm('Delete "' + folder.name + '" and everything inside it (' + parts.join(' and ') + ')? This can\'t be undone.');
+    const ok = await confirmDialog({
+      title: 'Delete "' + folder.name + '"?',
+      message: 'This will remove the folder along with ' + parts.join(' and ') + ' inside it.',
+      detail: 'You can undo right after deleting if you change your mind.',
+      confirmLabel: 'Delete folder',
+      danger: true,
+    });
     if (!ok) return;
   }
-  const removed = deleteFolderRecursive(folderId);
-  if (removed.includes(view.saveTargetId)) view.saveTargetId = inboxId();
-  if (view.mode === 'folder' && removed.includes(view.folderId)) go('all');
-  showToast('Deleted "' + folder.name + '"', true);
+  const deleted = deleteFolderTree(folderId);
+  if (deleted.folderIds.includes(view.saveTargetId)) view.saveTargetId = inboxId();
+  if (view.mode === 'folder' && deleted.folderIds.includes(view.folderId)) go('all');
+  showToast('Deleted "' + folder.name + '"', true, () => {
+    restoreFolderTree(deleted);
+    showToast('Restored "' + folder.name + '"', true);
+  });
 }
 
 // ---- Move (links and folders) via the folder picker ----
@@ -129,17 +164,20 @@ export function initFolderDialogs(): void {
   const folderModal = byId('folderModal');
   onModalClose(folderModal, () => {
     editingFolderId = null;
+    clearNameError();
     const cb = onCreated;
     onCreated = null;
     cb?.(undefined);
   });
   byId('cancelFolderBtn').onclick = () => closeModal(folderModal);
   byId('createFolderBtn').onclick = submitFolderModal;
-  byId('folderName').addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') submitFolderModal(); });
+  const nameInput = byId<HTMLInputElement>('folderName');
+  nameInput.addEventListener('input', clearNameError);
+  nameInput.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') submitFolderModal(); });
   byId('deleteFolderBtn').onclick = () => {
     const id = editingFolderId;
     closeModal(folderModal);
-    if (id) confirmDeleteFolder(id);
+    if (id) void confirmDeleteFolder(id);
   };
   byId('folderParentBtn').onclick = async () => {
     const target = await pickFolder({
