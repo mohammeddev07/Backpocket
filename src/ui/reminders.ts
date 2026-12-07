@@ -1,3 +1,4 @@
+import { setStatus } from '../actions';
 import { aiReady, aiSettled } from '../ai/access';
 import { aiCall } from '../ai/client';
 import { revisitPickIds } from '../ai/related';
@@ -10,11 +11,13 @@ import { store } from '../data/store';
 import { pathLabel } from '../data/tree';
 import type { Link } from '../data/types';
 import { domainOf } from '../platform';
-import { byId } from './dom';
+import { byId, plural } from './dom';
 import { linkVisual, openLink } from './list';
+import { closeModal } from './modal';
+import { showToast } from './toast';
 
 // "Forgotten save" reminders. Two delivery paths, no server:
-// - in-app: a nudge toast when Backpocket is opened (every browser);
+// - in-app: a nudge banner when Backpocket is opened (every browser);
 // - background: Periodic Background Sync wakes the service worker about once
 //   a day (Chromium, installed app only; see src/sw.ts). iPhone web apps
 //   can't do this without a push server, so they get the in-app nudge only.
@@ -28,6 +31,8 @@ type Mode = 'background' | 'in-app' | 'blocked';
 type SyncRegistration = ServiceWorkerRegistration & {
   periodicSync?: { register(tag: string, o: { minInterval: number }): Promise<void>; unregister(tag: string): Promise<void> };
 };
+
+let lastMode: Mode = 'in-app';
 
 async function registration(): Promise<SyncRegistration | undefined> {
   if (!('serviceWorker' in navigator)) return undefined;
@@ -86,62 +91,164 @@ async function ensurePrepared(): Promise<void> {
 
 // ---- In-app reminder banner ----
 let bannerTimer: ReturnType<typeof setTimeout> | undefined;
+const BANNER_MS = 12_000;
+
+function resetProgressBar(ms: number): void {
+  const bar = byId('nudgeProgressBar');
+  bar.style.animation = 'none';
+  void bar.getBoundingClientRect();
+  bar.style.animation = '';
+  bar.style.setProperty('--nudge-ms', ms + 'ms');
+}
 
 function hideNudge(): void {
   const el = byId('nudgeBanner');
   clearTimeout(bannerTimer);
-  el.classList.remove('show');
+  el.classList.remove('show', 'is-dragging', 'is-paused');
   el.style.transform = '';
+  el.style.opacity = '';
   setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 400);
 }
 
 /** Auto-hides, but never while the pointer or keyboard focus is on it (time to read and act). */
 function armNudgeTimer(ms: number): void {
   clearTimeout(bannerTimer);
+  byId('nudgeBanner').classList.remove('is-paused');
+  resetProgressBar(ms);
   bannerTimer = setTimeout(hideNudge, ms);
 }
 
-function showNudge(link: Link, copy: { title: string; body: string }): void {
+function pauseNudgeTimer(): void {
+  clearTimeout(bannerTimer);
+  byId('nudgeBanner').classList.add('is-paused');
+}
+
+export function showNudge(link: Link | null, copy: { title: string; body: string }, isPreview = false): void {
   const el = byId('nudgeBanner');
+  byId('nudgeWhen').textContent = isPreview ? 'preview' : 'now';
   byId('nudgeTitle').textContent = copy.title;
   byId('nudgeBody').textContent = copy.body;
-  byId('nudgeThumb').replaceChildren(linkVisual(link));
-  byId('nudgeOpenBtn').onclick = () => { openLink(link); hideNudge(); };
+
+  const ctx = byId('nudgeContext');
+  const thumb = byId('nudgeThumb');
+  const openBtn = byId<HTMLButtonElement>('nudgeOpenBtn');
+  const doneBtn = byId<HTMLButtonElement>('nudgeDoneBtn');
+
+  if (link) {
+    const folder = store.folder(link.folderId);
+    const folderName = pathLabel(store.liveFolders(), link.folderId);
+    ctx.replaceChildren();
+    const dot = document.createElement('span');
+    dot.className = 'nudge-dot';
+    if (folder && !folder.isSystem) dot.style.background = folder.color;
+    ctx.append(dot, document.createTextNode(folderName + ' · ' + domainOf(link.url)));
+    ctx.hidden = false;
+
+    thumb.replaceChildren(linkVisual(link));
+    thumb.hidden = false;
+    openBtn.hidden = false;
+    openBtn.onclick = () => { openLink(link); hideNudge(); };
+    doneBtn.hidden = isPreview && !store.link(link.id);
+    doneBtn.onclick = () => {
+      setStatus([link.id], 'done');
+      hideNudge();
+      showToast('Marked as done', true, () => setStatus([link.id], 'unread'));
+    };
+  } else {
+    ctx.hidden = true;
+    thumb.replaceChildren();
+    thumb.hidden = true;
+    openBtn.hidden = true;
+    doneBtn.hidden = true;
+  }
+
   el.hidden = false;
-  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('show')));
-  armNudgeTimer(12_000);
+  el.style.transform = '';
+  el.style.opacity = '';
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    el.classList.add('show');
+    armNudgeTimer(BANNER_MS);
+  }));
   // The banner itself isn't a live region (it holds buttons), so announce it separately.
   const announce = byId('nudgeAnnounce');
   announce.textContent = '';
   setTimeout(() => { announce.textContent = 'Reminder: ' + copy.title + ' ' + copy.body; }, 100);
 }
 
+/** Shows a safe in-app preview without advancing cooldown or nudge history. */
+export function previewNudge(): void {
+  const now = Date.now();
+  const links = store.liveLinks();
+  const candidate = pickForgotten(links, now, MIN_AGE())
+    ?? links.find((l) => l.status !== 'done')
+    ?? links[0]
+    ?? null;
+  if (candidate) {
+    const fakeAgeLink = now - candidate.createdAt < MIN_AGE() * 86_400_000
+      ? { ...candidate, createdAt: now - (MIN_AGE() + 2) * 86_400_000 }
+      : candidate;
+    showNudge(candidate, nudgeCopy(fakeAgeLink, now), true);
+  } else {
+    showNudge(null, {
+      title: 'Your order is getting cold',
+      body: 'Once you save links and leave one unopened for ' + MIN_AGE() + ' days, friendly nudges like this will bring it back.',
+    }, true);
+  }
+}
+
 function initNudgeBanner(): void {
   const el = byId('nudgeBanner');
   byId('nudgeLaterBtn').onclick = hideNudge;
   byId('nudgeCloseBtn').onclick = hideNudge;
-  el.addEventListener('mouseenter', () => clearTimeout(bannerTimer));
-  el.addEventListener('focusin', () => clearTimeout(bannerTimer));
-  el.addEventListener('mouseleave', () => armNudgeTimer(5000));
-  el.addEventListener('focusout', () => armNudgeTimer(5000));
-  el.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideNudge(); });
-  // Swipe it up (or sideways on desktop) to dismiss, like a system banner.
+  el.addEventListener('mouseenter', pauseNudgeTimer);
+  el.addEventListener('focusin', pauseNudgeTimer);
+  el.addEventListener('mouseleave', () => { if (el.classList.contains('show')) armNudgeTimer(5000); });
+  el.addEventListener('focusout', (e) => {
+    if (!el.contains(e.relatedTarget as Node | null) && el.classList.contains('show')) armNudgeTimer(5000);
+  });
+  // Global Escape dismisses the banner whenever no modal is open on top.
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && el.classList.contains('show') && !document.querySelector('.modal-backdrop.show')) {
+      e.preventDefault();
+      hideNudge();
+    }
+  });
+
+  // Swipe up (mobile) or right (desktop) to dismiss cleanly, like a system notification.
   let start: { x: number; y: number } | null = null;
+  const isDesktop = () => window.matchMedia('(min-width: 768px) and (min-height: 520px)').matches;
   el.addEventListener('pointerdown', (e) => {
     if ((e.target as Element).closest('button')) return;
     start = { x: e.clientX, y: e.clientY };
+    pauseNudgeTimer();
+    el.classList.add('is-dragging');
     el.setPointerCapture(e.pointerId);
   });
   el.addEventListener('pointermove', (e) => {
     if (!start) return;
-    const dy = Math.min(0, e.clientY - start.y);
-    el.style.transform = `translate(var(--nudge-x), ${dy}px)`;
+    if (isDesktop()) {
+      const dx = Math.max(0, e.clientX - start.x);
+      el.style.transform = `translate(${dx}px, 0)`;
+      el.style.opacity = String(Math.max(0.25, 1 - dx / 220));
+    } else {
+      const dy = Math.min(0, e.clientY - start.y);
+      el.style.transform = `translate(var(--nudge-x), ${dy}px)`;
+      el.style.opacity = String(Math.max(0.25, 1 + dy / 140));
+    }
   });
   const end = (e: PointerEvent) => {
     if (!start) return;
+    const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
     start = null;
-    if (dy < -40) hideNudge(); else el.style.transform = '';
+    el.classList.remove('is-dragging');
+    if ((isDesktop() && dx > 68) || (!isDesktop() && dy < -40)) {
+      hideNudge();
+    } else {
+      el.style.transform = '';
+      el.style.opacity = '';
+      if (el.classList.contains('show')) armNudgeTimer(5000);
+    }
   };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
@@ -194,16 +301,38 @@ async function setBackground(on: boolean, prompt: boolean): Promise<Mode> {
   }
 }
 
-const STATUS: Record<Mode, string> = {
-  background: 'On. Expect about one nudge a day, even when Backpocket is closed. Your device decides the exact timing.',
-  'in-app': 'On. Nudges appear when you open Backpocket. Notifications while it\'s closed need the installed app in Chrome on Android or a computer.',
-  blocked: 'On, inside the app only. Notifications are blocked for this site in your browser settings.',
+const MODE_LABEL: Record<Mode, string> = {
+  background: 'Background + in-app',
+  'in-app': 'In-app only',
+  blocked: 'Blocked in browser',
 };
 
-function renderStatus(mode: Mode): void {
-  const el = byId('remindersStatus');
-  el.textContent = store.settings.remindersEnabled ? STATUS[mode] : '';
-  el.dataset.mode = store.settings.remindersEnabled ? mode : '';
+const STATUS: Record<Mode, string> = {
+  background: 'Expect about one nudge a day, even when Backpocket is closed. Your device decides the exact timing.',
+  'in-app': 'Nudges appear when you open Backpocket. Background alerts need the installed app in Chrome on Android or desktop.',
+  blocked: 'In-app nudges still work, but system notifications are blocked for this site in your browser settings.',
+};
+
+function renderStatus(mode: Mode = lastMode): void {
+  lastMode = mode;
+  const on = store.settings.remindersEnabled;
+  const meta = byId('remindersMeta');
+  const previewBtn = byId('remindersPreviewBtn');
+  meta.hidden = !on;
+  previewBtn.hidden = !on;
+  meta.dataset.mode = on ? mode : '';
+  if (!on) return;
+
+  const badge = byId('remindersModeBadge');
+  badge.textContent = MODE_LABEL[mode];
+  badge.dataset.mode = mode;
+
+  const now = Date.now();
+  const readyCount = store.liveLinks().filter((l) => isNudgeable(l, now, MIN_AGE())).length;
+  byId('remindersPoolNote').textContent = readyCount > 0
+    ? plural(readyCount, 'forgotten save') + ' ready'
+    : 'No saves older than ' + MIN_AGE() + ' days yet';
+  byId('remindersStatus').textContent = STATUS[mode];
 }
 
 export function initReminders(): void {
@@ -216,6 +345,11 @@ export function initReminders(): void {
     renderStatus(await setBackground(toggle.checked, true));
     if (toggle.checked) void ensurePrepared();
   });
+  byId('remindersPreviewBtn').onclick = () => {
+    closeModal(byId('settingsModal'));
+    setTimeout(() => previewNudge(), 180);
+  };
+  store.subscribe(() => { if (store.settings.remindersEnabled) renderStatus(lastMode); });
   // Re-arm background sync on load (no prompt), and nudge when returning to the app.
   void setBackground(store.settings.remindersEnabled, false).then(renderStatus);
   document.addEventListener('visibilitychange', () => void maybeNudge());

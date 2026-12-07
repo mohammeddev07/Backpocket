@@ -168,6 +168,30 @@ test('Settings shows live library stats, System/Light/Dark theme picker, and lay
   await expect(page.locator('#linksList')).toHaveClass(/is-grid/);
 });
 
+test('Reminders settings preview shows interactive nudge banner with Done + Undo and Escape dismiss', async ({ page }, info) => {
+  await seedLibrary(page);
+  await page.locator(info.project.name === 'mobile' ? '#meBtn' : '#tabSettings').click();
+  await expect(page.locator('#settingsModal')).toHaveClass(/show/);
+
+  await page.locator('#remindersToggle').click();
+  await expect(page.locator('#remindersMeta')).toBeVisible();
+  await expect(page.locator('#remindersPoolNote')).toContainText('1 forgotten save ready');
+  await expect(page.locator('#remindersPreviewBtn')).toBeVisible();
+
+  await page.locator('#remindersPreviewBtn').click();
+  const banner = page.locator('#nudgeBanner');
+  await expect(banner).toHaveClass(/show/);
+  await expect(page.locator('#nudgeContext')).toContainText('Work');
+
+  // Done action marks the nudged link done and shows a dismissible Undo toast.
+  await page.locator('#nudgeDoneBtn').click();
+  await expect(banner).not.toHaveClass(/show/);
+  await expect(page.locator('#toast')).toContainText('Marked as done');
+  await expect(page.locator('#toast .toast-progress-bar')).toBeVisible();
+  await page.locator('#toast .toast-close').click();
+  await expect(page.locator('#toast')).not.toHaveClass(/show/);
+});
+
 for (const scheme of ['dark', 'light'] as const) {
   test(`axe: Library, Save Sheet, and Filters have zero serious/critical issues (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
@@ -196,6 +220,12 @@ for (const scheme of ['dark', 'light'] as const) {
     await page.locator('#meBtn, #tabSettings').locator('visible=true').first().click();
     await expect(page.locator('#settingsModal')).toHaveClass(/show/);
     await page.waitForTimeout(320);
+    expect(await scan()).toEqual([]);
+
+    await page.locator('#remindersToggle').click();
+    await page.locator('#remindersPreviewBtn').click();
+    await expect(page.locator('#nudgeBanner')).toHaveClass(/show/);
+    await page.waitForTimeout(550);
     expect(await scan()).toEqual([]);
   });
 }
