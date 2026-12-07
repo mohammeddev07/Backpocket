@@ -621,7 +621,21 @@
           <span class="settings-text"><span class="settings-label">Forgotten save nudges</span><span class="settings-desc">A friendly nudge about links you saved but never opened, at most once a day.</span></span>
           <input type="checkbox" class="switch" role="switch" id="remindersToggle" />
         </label>
-        <p class="settings-item settings-desc settings-status-note" id="remindersStatus" aria-live="polite"></p>
+        <div class="settings-item settings-status-note reminders-meta" id="remindersMeta" hidden>
+          <div class="reminders-meta-head">
+            <span class="reminders-badge" id="remindersModeBadge"></span>
+            <span class="reminders-pool" id="remindersPoolNote"></span>
+          </div>
+          <p class="settings-desc" id="remindersStatus" aria-live="polite"></p>
+        </div>
+        <button type="button" class="row-btn has-sub" id="remindersPreviewBtn" hidden>
+          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-play"/></svg></span>
+          <span class="settings-text">
+            <span class="settings-label">Preview a reminder</span>
+            <span class="settings-desc">See how an in-app nudge looks right now.</span>
+          </span>
+          <svg class="icon row-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
       </div>
     </section>
 
@@ -853,20 +867,23 @@
   <div class="nudge-head">
     <span class="nudge-logo" aria-hidden="true"><svg class="brand-mark"><use href="#brand-mark"/></svg></span>
     <span class="nudge-app">Backpocket</span>
-    <span class="nudge-when">now</span>
+    <span class="nudge-when" id="nudgeWhen">now</span>
     <button type="button" class="nudge-close" id="nudgeCloseBtn" aria-label="Dismiss reminder"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
   <div class="nudge-main">
     <div class="nudge-text">
+      <p class="nudge-context" id="nudgeContext" hidden></p>
       <p class="nudge-title" id="nudgeTitle"></p>
       <p class="nudge-body" id="nudgeBody"></p>
     </div>
     <div class="nudge-thumb" id="nudgeThumb" aria-hidden="true"></div>
   </div>
   <div class="nudge-actions">
-    <button type="button" class="nudge-open" id="nudgeOpenBtn">Open it</button>
+    <button type="button" class="nudge-open" id="nudgeOpenBtn"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg><span>Open it</span></button>
+    <button type="button" class="btn-ghost with-icon nudge-done" id="nudgeDoneBtn"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Done</span></button>
     <button type="button" class="btn-ghost nudge-later" id="nudgeLaterBtn">Later</button>
   </div>
+  <div class="nudge-progress" aria-hidden="true"><span class="nudge-progress-bar" id="nudgeProgressBar"></span></div>
 </section>
 </body>
 </html>
