@@ -45,3 +45,25 @@ describe('deleteFolderTree and restoreFolderTree', () => {
     expect(store.livePlans().map((p) => p.id)).toEqual(['plan-1']);
   });
 });
+
+describe('createLink prefetchedOembed', () => {
+  it('uses prefetched oEmbed title and thumbnail immediately without overwriting user title', () => {
+    const auto = createLink({
+      url: 'https://www.youtube.com/watch?v=abc123',
+      folderId: INBOX,
+      prefetchedOembed: { title: 'Video Title', thumbnailUrl: 'https://i.ytimg.com/vi/abc123/hqdefault.jpg' },
+    });
+    expect(auto.title).toBe('Video Title');
+    expect(auto.titleSource).toBe('oembed');
+    expect(auto.thumbnailUrl).toBe('https://i.ytimg.com/vi/abc123/hqdefault.jpg');
+
+    const manual = createLink({
+      url: 'https://www.youtube.com/watch?v=xyz789',
+      folderId: INBOX,
+      title: 'My Custom Name',
+      prefetchedOembed: { title: 'Video Title', thumbnailUrl: 'https://i.ytimg.com/vi/xyz789/hqdefault.jpg' },
+    });
+    expect(manual.title).toBe('My Custom Name');
+    expect(manual.titleSource).toBe('user');
+  });
+});

@@ -131,6 +131,10 @@ export default {
       const action = body.action as AiAction;
       if (!ACTIONS.includes(action)) throw new HttpError(400, 'bad_action', 'Unknown action.');
 
+      if ((Deno.env.get('AI_SHARED_ENABLED') || '').trim().toLowerCase() === 'false') {
+        throw new HttpError(403, 'shared_disabled', 'Shared AI is turned off. Add your own free Gemini key in Settings.');
+      }
+
       const email = (ctx.userClaims.email || '').trim().toLowerCase();
       const { data: listed, error: listError } = email
         ? await ctx.supabaseAdmin.from('ai_allowlist').select('email').eq('email', email).maybeSingle()

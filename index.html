@@ -426,6 +426,7 @@
     <textarea id="noteInput" rows="3" placeholder="Add your thoughts or why you are saving this…"></textarea>
     <p class="field-label" id="saveTargetLabel">Save to folder</p>
     <button type="button" class="picker-btn block" id="saveTargetBtn" aria-labelledby="saveTargetLabel saveTargetBtn" aria-haspopup="dialog"></button>
+    <button type="button" class="save-hint-pill" id="saveFolderHint" hidden></button>
     <p class="field-label" id="tagsLabel">Tags</p>
     <div id="tagsInput"></div>
     <div class="save-sheet-foot">
@@ -525,6 +526,11 @@
     <details class="caption-details" id="editCaptionWrap" hidden>
       <summary>Shared caption</summary>
       <p id="editCaption"></p>
+    </details>
+    <details class="caption-details ai-trace-details" id="editAiWrap" hidden>
+      <summary>AI details</summary>
+      <p id="editAiSummary"></p>
+      <button type="button" class="text-btn ai-trace-action" id="editResortBtn" hidden>Re-sort with AI</button>
     </details>
     <div class="modal-actions">
       <button class="btn-ghost danger" id="editDeleteBtn">Delete</button>
@@ -650,18 +656,35 @@
       </div>
     </section>
 
-    <section id="settingsAi" hidden aria-labelledby="settingsAiTitle">
+    <section id="settingsAi" aria-labelledby="settingsAiTitle">
       <h3 class="settings-group-title" id="settingsAiTitle">AI</h3>
       <div class="settings-group">
-        <p class="settings-item settings-desc settings-status-note" id="aiStatusText"></p>
+        <div class="settings-item ai-status-row">
+          <span class="status-dot" id="aiStatusDot" aria-hidden="true"></span>
+          <span class="settings-text">
+            <span class="settings-label" id="aiStatusTitle">AI is off</span>
+            <span class="settings-desc" id="aiStatusText"></span>
+            <span class="settings-desc ai-usage-meta" id="aiUsageMeta" hidden></span>
+          </span>
+        </div>
         <label class="settings-item" id="aiToggleRow">
           <span class="settings-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span>
           <span class="settings-text"><span class="settings-label">AI sorting, search and plans</span><span class="settings-desc">Auto-file Inbox saves, search by meaning, and build folder plans.</span></span>
           <input type="checkbox" class="switch" role="switch" id="aiEnabledToggle" />
         </label>
-        <p class="settings-item settings-desc" id="aiPrivacyNote"></p>
+        <p class="settings-item settings-desc ai-test-result" id="aiTestResult" role="status" aria-live="polite" hidden></p>
         <div class="settings-rows" id="aiActions"></div>
-        <button type="button" class="row-btn" id="aiRecheckBtn">Check access again</button>
+        <details class="settings-item ai-data-details" id="aiDataDetails">
+          <summary>What gets sent to Google Gemini</summary>
+          <p id="aiPrivacyNote"></p>
+          <ul class="ai-data-list">
+            <li><strong>Sort on save:</strong> link URL, title, shared caption, your note, and your folder names.</li>
+            <li><strong>Search by meaning:</strong> your search text (embeddings store titles, notes, tags and folder paths).</li>
+            <li><strong>Folder plans:</strong> titles, notes, captions and URLs of saves in that folder.</li>
+            <li><strong>Your key:</strong> saved only in this browser and sent straight to Google, never through Backpocket's server.</li>
+          </ul>
+        </details>
+        <button type="button" class="row-btn ai-subtle-btn" id="aiRecheckBtn" hidden>Check shared access</button>
       </div>
     </section>
 
@@ -766,8 +789,8 @@
 
 <div class="modal-backdrop" id="accountModal">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="accountTitle">
-    <h2 id="accountTitle">Sync &amp; AI</h2>
-    <p class="save-hint" id="accountIntro">Sign in to keep your saves in sync across your devices and to use AI sorting, search and plans. Without an account everything still works on this device.</p>
+    <h2 id="accountTitle">Sync across devices</h2>
+    <p class="save-hint" id="accountIntro">Sign in with Google to keep your saves, folders and plans in sync across devices. Without an account everything still works locally, including your own free Gemini key.</p>
     <p class="install-hint" id="iosAuthHint" hidden></p>
     <p class="field-error" id="accountError" role="alert" hidden></p>
     <button type="button" class="btn-google" id="googleSignInBtn">
@@ -794,21 +817,29 @@
 
 <div class="modal-backdrop" id="byokModal">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="byokTitle">
-    <h2 id="byokTitle">Use your own Gemini key</h2>
-    <p class="save-hint">Your account isn't on the shared AI list, but you can use AI with your own free key from Google.</p>
+    <h2 id="byokTitle">Connect your free Gemini key</h2>
+    <p class="save-hint" id="byokIntro">Unlock AI sorting, search by meaning and folder plans with Google's free tier. Works with or without a Backpocket account.</p>
     <ol class="steps">
-      <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio → API keys</a> and sign in.</li>
-      <li>Create a key (the free tier is fine) and copy it.</li>
-      <li>Paste it below.</li>
+      <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> and sign in with Google.</li>
+      <li>Click <strong>Create API key</strong> (free tier is plenty) and copy it.</li>
+      <li>Paste it below to test and turn AI on.</li>
     </ol>
     <form id="byokForm">
       <label for="byokInput">Gemini API key</label>
-      <input type="password" id="byokInput" autocomplete="off" spellcheck="false" placeholder="AIza…" />
-      <p class="install-hint">The key is stored only on this device, in this browser. AI calls go straight from here to Google - never through Backpocket's server, and never using anyone else's quota.</p>
+      <div class="url-input-wrap byok-input-wrap">
+        <input type="password" id="byokInput" autocomplete="off" spellcheck="false" placeholder="AIza…" aria-describedby="byokError" />
+        <button type="button" class="byok-inline-btn" id="byokRevealBtn" aria-label="Show key">Show</button>
+        <button type="button" class="byok-inline-btn" id="byokPasteBtn" hidden aria-label="Paste key from clipboard">Paste</button>
+      </div>
+      <details class="ai-data-details modal-data-details">
+        <summary>What gets sent to Google Gemini</summary>
+        <p>AI features send the link, its caption and your note straight from this browser to Google Gemini. Your key is stored only on this device and never touches Backpocket's server.</p>
+      </details>
       <p class="field-error" id="byokError" role="alert" hidden></p>
+      <p class="byok-ok" id="byokSuccess" role="status" aria-live="polite" hidden></p>
       <div class="modal-actions">
-        <button type="button" class="btn-ghost" id="byokCancelBtn">Cancel</button>
-        <button type="submit" class="btn-primary" id="byokSaveBtn">Save key</button>
+        <button type="button" class="btn-ghost" id="byokCancelBtn">Not now</button>
+        <button type="submit" class="btn-primary" id="byokSaveBtn">Test &amp; save key</button>
       </div>
     </form>
   </div>

@@ -5,14 +5,14 @@ import type {
 import { accessToken } from '../cloud/auth';
 import { functionUrl } from '../cloud/supabase';
 import { SUPABASE_ANON_KEY } from '../config';
-import { aiMode, markNotAllowlisted } from './access';
+import { aiMode, byokErrorReason, markByokInvalid, markNotAllowlisted } from './access';
 import { byokCall } from './byok';
 
-// One entry point for AI calls. Allowlisted accounts go through the Edge
-// Function (project key, server-side limits); bring-your-own-key users call
-// Gemini straight from the browser. Callers don't need to know which.
+// One entry point for AI calls. Bring-your-own-key users call Gemini straight
+// from the browser; allowlisted accounts without a key can fall back to the
+// Edge Function. Callers don't need to know which.
 
-export type AiErrorCode = 'unavailable' | 'rate_limited' | 'not_allowlisted' | 'bad_key' | 'timeout' | 'offline' | 'failed';
+export type AiErrorCode = 'unavailable' | 'rate_limited' | 'not_allowlisted' | 'shared_disabled' | 'bad_key' | 'timeout' | 'offline' | 'failed';
 
 export class AiError extends Error {
   constructor(public code: AiErrorCode, message: string, public retryAfter?: number) {
@@ -58,19 +58,31 @@ export async function serverCall<A extends AiAction>(action: A, payload: ActionI
     const retry = Number(res.headers.get('Retry-After')) || body.retry_after_seconds || 30;
     throw new AiError('rate_limited', body.message || 'Slow down - try again in ' + retry + 's.', retry);
   }
-  if (res.status === 403 && body.code === 'not_allowlisted') throw new AiError('not_allowlisted', body.message || 'Not allowlisted.');
+  if (res.status === 403 && (body.code === 'not_allowlisted' || body.code === 'shared_disabled')) {
+    throw new AiError(body.code, body.message || 'Not allowlisted.');
+  }
   if (res.status === 504 || body.code === 'timeout') throw new AiError('timeout', 'AI took too long.');
   throw new AiError('failed', body.message || 'AI request failed (' + res.status + ').');
 }
 
 export async function aiCall<A extends Exclude<AiAction, 'status'>>(action: A, payload: ActionIO[A]['in']): Promise<ActionIO[A]['out']> {
   const mode = aiMode();
-  if (mode === 'byok') return byokCall(action, payload);
-  if (mode !== 'server') throw new AiError('unavailable', 'AI isn\'t available for this account.');
+  if (mode === 'byok-error') {
+    throw new AiError('bad_key', byokErrorReason() || 'Your Gemini key was rejected. Check it in Settings.');
+  }
+  if (mode === 'byok') {
+    try {
+      return await byokCall(action, payload);
+    } catch (e) {
+      if (e instanceof AiError && e.code === 'bad_key') markByokInvalid(e.message);
+      throw e;
+    }
+  }
+  if (mode !== 'server') throw new AiError('unavailable', 'Add your free Gemini key in Settings to use AI.');
   try {
     return await serverCall(action, payload);
   } catch (e) {
-    if (e instanceof AiError && e.code === 'not_allowlisted') markNotAllowlisted();
+    if (e instanceof AiError && (e.code === 'not_allowlisted' || e.code === 'shared_disabled')) markNotAllowlisted();
     throw e;
   }
 }

@@ -1,13 +1,18 @@
 import { markOpened, setStatus } from '../actions';
+import { aiSettled, onAiModeChange } from '../ai/access';
 import { revisitPickIds } from '../ai/related';
 import { currentUser } from '../cloud/auth';
 import { APP_CONFIG } from '../config';
-import { buildQueue, currentStreak, dayKey, moveId, QUEUE_META_KEY, recordStreakDay, STREAK_META_KEY, topUpQueue, whyNow, type DailyQueue, type Streak } from '../data/queue';
+import {
+  ACTIVE_PLAN_META_KEY, buildQueue, currentStreak, dayKey, moveId, nextPlanFocus, QUEUE_META_KEY, recordStreakDay,
+  STREAK_META_KEY, topUpQueue, whyNow, type DailyQueue, type PlanFocus, type Streak,
+} from '../data/queue';
+import { getActivePlanId, togglePlanItem } from './planView';
 import { store } from '../data/store';
 import { pathLabel } from '../data/tree';
 import type { Link } from '../data/types';
+import { displayTitle } from '../data/urlMeta';
 import { isWebUrl } from '../data/urls';
-import { domainOf } from '../platform';
 import { onAccountChange } from './account';
 import { byId, svgIcon } from './dom';
 import { relativeTime } from './format';
@@ -24,6 +29,16 @@ import { go, renderMain, view } from './view';
 let queue: DailyQueue | null = null;
 let streak: Streak | undefined;
 let loaded = false;
+let smartAttemptedDay: string | null = null;
+let userReorderedToday = false;
+let initialActivePlanId: string | null = null;
+
+function activePlanFocus(): PlanFocus | null {
+  const pid = getActivePlanId() ?? initialActivePlanId;
+  if (!pid) return null;
+  const plan = store.plans.get(pid);
+  return nextPlanFocus(plan, store.liveLinks());
+}
 
 // Render memory, so only real changes animate: entering the tab staggers the
 // cards once, a newly done item fills its segment, a streak bump pulses.
@@ -45,23 +60,37 @@ const isVideo = (l: Link) => VIDEO.has(l.platform) || (l.platform === 'Facebook'
 const openedToday = (l: Link) => l.openedAt != null && dayKey(l.openedAt) === today();
 const folderColor = (l: Link) => store.liveFolders().find((f) => f.id === l.folderId)?.color;
 
+/** Upgrades today's queue with smart picks once AI settles, if the user hasn't started or reordered yet. */
+function maybeUpgradeSmart(day: string): void {
+  if (smartAttemptedDay === day || userReorderedToday || !queue || queue.day !== day) return;
+  if (queue.ids.some((id) => store.link(id)?.status === 'done')) return;
+  smartAttemptedDay = day;
+  const snapshot = queue;
+  void aiSettled().then(() => revisitPickIds(APP_CONFIG.revisitMinAgeDays)).then((ids) => {
+    if (!ids.length || userReorderedToday || !queue || queue.day !== day) return;
+    if (queue.ids.some((id) => store.link(id)?.status === 'done')) return;
+    if (queue !== snapshot && queue.ids.join() !== snapshot.ids.join()) return;
+    queue = { day, ids: buildQueue(store.liveLinks(), Date.now(), APP_CONFIG.revisitMinAgeDays, ids) };
+    void saveMeta(QUEUE_META_KEY, queue);
+    if (view.mode === 'queue') renderMain();
+  });
+}
+
 /** Today's five, picked on the first look each day. Smart picks upgrade it once, before anything is done or moved. */
 function ensureToday(): DailyQueue {
   const day = today();
   if (queue && queue.day === day) {
     const ids = topUpQueue(queue.ids, store.liveLinks(), Date.now(), APP_CONFIG.revisitMinAgeDays);
     if (ids.join() !== queue.ids.join()) { queue = { day, ids }; void saveMeta(QUEUE_META_KEY, queue); }
+    maybeUpgradeSmart(day);
     return queue;
   }
+  userReorderedToday = false;
+  smartAttemptedDay = null;
   const picked: DailyQueue = { day, ids: buildQueue(store.liveLinks(), Date.now(), APP_CONFIG.revisitMinAgeDays) };
   queue = picked;
   void saveMeta(QUEUE_META_KEY, picked);
-  void revisitPickIds(APP_CONFIG.revisitMinAgeDays).then((ids) => {
-    if (!ids.length || queue !== picked || picked.ids.some((id) => store.link(id)?.status === 'done')) return;
-    queue = { day, ids: buildQueue(store.liveLinks(), Date.now(), APP_CONFIG.revisitMinAgeDays, ids) };
-    void saveMeta(QUEUE_META_KEY, queue);
-    if (view.mode === 'queue') renderMain();
-  });
+  maybeUpgradeSmart(day);
   return picked;
 }
 
@@ -98,7 +127,7 @@ function transition(update: () => void): Promise<void> {
   });
 }
 
-async function markDone(link: Link, card: HTMLElement): Promise<void> {
+async function markDone(link: Link, card: HTMLElement, planStep?: PlanFocus | null): Promise<void> {
   if (busy) return;
   busy = true;
   // Keyboard and swipe users carry on with the next card (a mouse click shows no ring there).
@@ -113,6 +142,7 @@ async function markDone(link: Link, card: HTMLElement): Promise<void> {
     focusId = link.id;
     void transition(() => {
       setStatus([link.id], 'unread');
+      if (planStep) togglePlanItem(planStep.planId, planStep.itemId, false);
       // Undo shouldn't leave a streak day behind (a no-op if today already counted before this one).
       streak = before;
       void saveMeta(STREAK_META_KEY, before ?? null);
@@ -121,6 +151,7 @@ async function markDone(link: Link, card: HTMLElement): Promise<void> {
   undoLast = { fn: undo, until: Date.now() + UNDO_MS };
   await transition(() => {
     setStatus([link.id], 'done');
+    if (planStep) togglePlanItem(planStep.planId, planStep.itemId, true);
     streak = recordStreakDay(streak, today());
     void saveMeta(STREAK_META_KEY, streak);
     busy = false; // keys work again as soon as the next card is in place, not after the glide
@@ -128,7 +159,10 @@ async function markDone(link: Link, card: HTMLElement): Promise<void> {
   if (undoLast?.fn !== undo) return; // already undone
   const ids = queue?.ids ?? [];
   const done = ids.filter((id) => store.link(id)?.status === 'done').length;
-  showToast('Done. ' + done + ' of ' + ids.length + ' today', true, [{ label: 'Undo', onClick: undo }], UNDO_MS);
+  const msg = planStep
+    ? `Step ${planStep.stepIndex} of ${planStep.stepTotal} done`
+    : 'Done. ' + done + ' of ' + ids.length + ' today';
+  showToast(msg, true, [{ label: 'Undo', onClick: undo }], UNDO_MS);
 }
 
 function startLink(link: Link): void {
@@ -143,13 +177,14 @@ function moveCard(id: string, targetId: string): void {
   if (!queue) return;
   const ids = moveId(queue.ids, id, targetId);
   if (ids === queue.ids) return;
+  userReorderedToday = true;
   queue = { day: queue.day, ids };
   void saveMeta(QUEUE_META_KEY, queue);
   focusId = id;
   void transition(renderMain);
 }
 
-function titleOf(link: Link): string { return link.title || domainOf(link.url); }
+function titleOf(link: Link): string { return displayTitle(link); }
 
 function button(cls: string, part: string, onClick: () => void): HTMLButtonElement {
   const b = document.createElement('button');
@@ -238,7 +273,7 @@ function cursorGlow(card: HTMLElement): void {
   });
 }
 
-function focusCard(link: Link, remainingCount: number): HTMLElement {
+function focusCard(link: Link, remainingCount: number, planStep?: PlanFocus | null): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'queue-swipe-wrap';
   const bg = document.createElement('div');
@@ -303,7 +338,9 @@ function focusCard(link: Link, remainingCount: number): HTMLElement {
   h.textContent = titleOf(link);
   const why = document.createElement('p');
   why.className = 'queue-why';
-  why.textContent = whyNow(link, Date.now(), APP_CONFIG.revisitMinAgeDays);
+  why.textContent = planStep
+    ? `${planStep.planTitle} · Step ${planStep.stepIndex} of ${planStep.stepTotal}: ${planStep.stepText}`
+    : whyNow(link, Date.now(), APP_CONFIG.revisitMinAgeDays);
   body.append(bodyHead, h, why);
   const desc = (link.note || link.sharedText || '').trim();
   if (desc && desc !== link.title) {
@@ -326,7 +363,7 @@ function focusCard(link: Link, remainingCount: number): HTMLElement {
 
   const actions = document.createElement('div');
   actions.className = 'queue-actions';
-  const done = button(started ? 'queue-start with-icon' : 'btn-ghost with-icon queue-done', 'done', () => void markDone(link, card));
+  const done = button(started ? 'queue-start with-icon' : 'btn-ghost with-icon queue-done', 'done', () => void markDone(link, card, planStep));
   done.append('Done', svgIcon('check'));
   done.setAttribute('aria-keyshortcuts', 'D');
   const open = button(started ? 'btn-ghost queue-done' : 'queue-start', 'start', () => startLink(link));
@@ -512,8 +549,13 @@ function renderQueue(listEl: HTMLElement): void {
   entering = false;
 
   const items = ensureToday().ids.map((id) => store.link(id)).filter((l): l is Link => !!l);
-  const left = items.filter((l) => l.status !== 'done');
-  const done = items.length - left.length;
+  const planFocus = activePlanFocus();
+  const planLink = planFocus ? store.link(planFocus.linkId) : undefined;
+  let left = items.filter((l) => l.status !== 'done');
+  if (planFocus && planLink && planLink.status !== 'done') {
+    left = [planLink, ...left.filter((l) => l.id !== planLink.id)];
+  }
+  const done = items.filter((l) => l.status === 'done').length;
   if (items.length) head.appendChild(strip(done, items.length));
   if (!navigator.onLine) section.appendChild(offlineNote());
 
@@ -529,7 +571,8 @@ function renderQueue(listEl: HTMLElement): void {
     section.appendChild(rest);
     if (just) confetti(rest.querySelector('.empty-illustration')!);
   } else {
-    section.appendChild(focusCard(left[0], left.length));
+    const focusPlan = planFocus && left[0].id === planFocus.linkId ? planFocus : null;
+    section.appendChild(focusCard(left[0], left.length, focusPlan));
     if (left.length > 1) {
       section.appendChild(sectionTitle('Up next', 'h3'));
       const ul = document.createElement('ul');
@@ -579,13 +622,24 @@ export function initQueue(): void {
     return true;
   });
   onAccountChange(() => { if (view.mode === 'queue') renderMain(); });
+  onAiModeChange((m) => {
+    if (m === 'byok' || m === 'server') {
+      smartAttemptedDay = null;
+      if (loaded) maybeUpgradeSmart(today());
+    }
+  });
   document.addEventListener('keydown', onKey);
   const rerender = () => { if (view.mode === 'queue') renderMain(); };
   window.addEventListener('online', rerender);
   window.addEventListener('offline', rerender);
-  void Promise.all([store.db.getMeta<DailyQueue>(QUEUE_META_KEY), store.db.getMeta<Streak>(STREAK_META_KEY)]).then(([q, s]) => {
+  void Promise.all([
+    store.db.getMeta<DailyQueue>(QUEUE_META_KEY),
+    store.db.getMeta<Streak>(STREAK_META_KEY),
+    store.db.getMeta<string | null>(ACTIVE_PLAN_META_KEY),
+  ]).then(([q, s, ap]) => {
     queue = q ?? null;
     streak = s;
+    initialActivePlanId = ap ?? null;
     loaded = true;
     if (view.mode === 'queue') renderMain();
   });

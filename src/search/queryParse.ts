@@ -1,4 +1,4 @@
-import type { SearchFilters } from '@shared/schemas.ts';
+export interface ParsedSearchFilters { platform?: string; after?: string; before?: string }
 
 // Pulls simple filters out of a natural-language query without an LLM:
 // platform names ("tiktok", "yt") and relative dates ("last week",
@@ -17,11 +17,11 @@ function addDays(d: Date, n: number): Date { const x = new Date(d); x.setDate(x.
 /** Monday-based week start. */
 function startOfWeek(d: Date): Date { const s = startOfDay(d); return addDays(s, -((s.getDay() + 6) % 7)); }
 
-export interface ParsedQuery { text: string; filters: SearchFilters }
+export interface ParsedQuery { text: string; filters: ParsedSearchFilters }
 
 export function parseQuery(input: string, now = new Date()): ParsedQuery {
   let text = ' ' + input.trim() + ' ';
-  const filters: SearchFilters = {};
+  const filters: ParsedSearchFilters = {};
 
   for (const [re, platform] of PLATFORM_WORDS) {
     if (re.test(text)) { filters.platform = platform; text = text.replace(re, ' '); break; }

@@ -1,6 +1,8 @@
 import { createLink, findDuplicate, inboxId } from '../actions';
 import { APP_CONFIG } from '../config';
-import { fetchOembed, supportsOembed } from '../data/oembed';
+import { fetchOembed, supportsOembed, type EmbedInfo } from '../data/oembed';
+import { getAutoRules, suggestFolderLocally } from '../data/rules';
+import { inferTitleFromUrl } from '../data/urlMeta';
 import { store } from '../data/store';
 import { pathLabel } from '../data/tree';
 import type { Link } from '../data/types';
@@ -38,6 +40,8 @@ let tagInput: TagInput;
 let urlErrorEl: HTMLElement;
 /** Caption that came with a share, saved as sharedText. */
 let pendingSharedText: string | null = null;
+/** Cached oEmbed from preview, reused on Save so we never fetch twice. */
+let previewOembed: { url: string; info: EmbedInfo } | null = null;
 /** The user chose the target folder themselves (vs. the default for the view). */
 let targetChosen = false;
 let dupFor: string | null = null;
@@ -69,10 +73,44 @@ function resetSaveForm(): void {
   titleInput.placeholder = 'Give it a name (optional)';
   tagInput.set([]);
   pendingSharedText = null;
+  previewOembed = null;
   clearError();
   hideDup();
+  byId('saveFolderHint').hidden = true;
   updatePasteButton();
   renderPreview();
+}
+
+function updateFolderHint(): void {
+  const hintBtn = byId<HTMLButtonElement>('saveFolderHint');
+  const parsed = normalizeUrlInput(urlInput.value);
+  if (!parsed.url || targetChosen || view.saveTargetId !== inboxId()) {
+    hintBtn.hidden = true;
+    return;
+  }
+  const match = suggestFolderLocally(
+    {
+      url: parsed.url,
+      title: titleInput.value.trim() || previewOembed?.info.title || null,
+      note: noteInput.value.trim() || null,
+      caption: pendingSharedText,
+      tags: tagInput.get(),
+    },
+    store.liveFolders(),
+    store.liveLinks(),
+    getAutoRules(),
+  );
+  if (!match) { hintBtn.hidden = true; return; }
+  const label = pathLabel(store.liveFolders(), match.folderId);
+  hintBtn.textContent = (match.source === 'rule' ? 'Rule: ' : 'Looks like ') + label + ' · Tap to file there';
+  hintBtn.title = match.reason;
+  hintBtn.hidden = false;
+  hintBtn.onclick = () => {
+    view.saveTargetId = match.folderId;
+    targetChosen = true;
+    renderTarget();
+    hintBtn.hidden = true;
+  };
 }
 
 // ---- Preview: the link's thumbnail (YouTube/TikTok oEmbed) or its local tile ----
@@ -95,6 +133,10 @@ function renderPreview(): void {
   // A stand-in row just for drawing the tile; it is never stored.
   const stub = { id: 'preview', url, platform, title: titleInput.value.trim() || null } as Link;
   box.replaceChildren(fallbackTile(stub));
+  const slugTitle = inferTitleFromUrl(url);
+  titleInput.placeholder = slugTitle || 'Give it a name (optional)';
+  if (previewOembed && previewOembed.url !== url) previewOembed = null;
+  updateFolderHint();
   if (!supportsOembed(platform) || store.settings.localIconsOnly || !navigator.onLine) return;
   box.classList.add('is-loading');
   source.textContent = 'Loading preview from ' + sourceName + '…';
@@ -103,7 +145,9 @@ function renderPreview(): void {
     box.classList.remove('is-loading');
     source.textContent = 'Saving link from ' + sourceName;
     if (!info) return;
+    previewOembed = { url, info };
     if (info.title) titleInput.placeholder = info.title;
+    updateFolderHint();
     if (!info.thumbnailUrl) return;
     const wrap = document.createElement('div');
     wrap.className = 'link-visual';
@@ -154,6 +198,7 @@ function doSave(url: string): void {
     note: noteInput.value.trim() || null,
     tags: tagInput.get(),
     sharedText: pendingSharedText,
+    prefetchedOembed: previewOembed?.url === url ? previewOembed.info : null,
   });
   const explicitFolder = folderId !== inboxId();
   view.justSavedId = link.id;
@@ -298,6 +343,8 @@ export function initSaveBox(): void {
     }
   };
   titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') onSave(); });
+  titleInput.addEventListener('input', updateFolderHint);
+  noteInput.addEventListener('input', updateFolderHint);
 
   byId('dupSaveAnywayBtn').onclick = () => onSave(true);
   byId('dupDismissBtn').onclick = hideDup;
