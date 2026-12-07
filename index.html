@@ -3,22 +3,91 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Backpocket - save what you find</title>
-<meta name="description" content="Save links from Instagram, TikTok, YouTube and the web in one tap. Backpocket keeps them tidy, nudges you to come back to them, and works offline. Free.">
+<title>Backpocket - Free Bookmark Manager &amp; Link Saver</title>
+<meta name="description" content="Backpocket is a free, local-first bookmark manager. Save links from Instagram, TikTok, YouTube and the web in one tap, sort into folders, and revisit offline.">
+<meta name="application-name" content="Backpocket">
+<meta name="google-site-verification" content="Lh4bKd_3A2vQ4j1OPdw-kwqtMOxNJuyoTf4xH31TTGo">
 <link rel="canonical" href="https://backpocketapp.pages.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Backpocket">
-<meta property="og:title" content="Backpocket - save what you find">
-<meta property="og:description" content="Save links from Instagram, TikTok, YouTube and the web in one tap. Backpocket keeps them tidy and nudges you to come back to them.">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="Backpocket - Free Bookmark Manager &amp; Link Saver">
+<meta property="og:description" content="Save links from Instagram, TikTok, YouTube and the web in one tap. Backpocket keeps them tidy, nudges you to come back to them, and works offline.">
 <meta property="og:url" content="https://backpocketapp.pages.dev/">
-<meta property="og:image" content="https://backpocketapp.pages.dev/icons/icon-512.png">
-<meta property="og:image:alt" content="The Backpocket logo: a link card tucked into a stitched pocket">
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="Backpocket - save what you find">
-<meta name="twitter:description" content="Save links from Instagram, TikTok, YouTube and the web in one tap. Backpocket keeps them tidy and nudges you to come back to them.">
-<meta name="twitter:image" content="https://backpocketapp.pages.dev/icons/icon-512.png">
+<meta property="og:image" content="https://backpocketapp.pages.dev/og-image.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="750">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:alt" content="Backpocket bookmark manager showing folders, tags, and saved link cards">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Backpocket - Free Bookmark Manager &amp; Link Saver">
+<meta name="twitter:description" content="Save links from Instagram, TikTok, YouTube and the web in one tap. Backpocket keeps them tidy, nudges you to come back to them, and works offline.">
+<meta name="twitter:image" content="https://backpocketapp.pages.dev/og-image.jpg">
+<meta name="twitter:image:alt" content="Backpocket bookmark manager showing folders, tags, and saved link cards">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"Organization","name":"Backpocket","url":"https://backpocketapp.pages.dev/","logo":"https://backpocketapp.pages.dev/icons/icon-512.png"}
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://backpocketapp.pages.dev/#organization",
+      "name": "Backpocket",
+      "url": "https://backpocketapp.pages.dev/",
+      "logo": {
+        "@type": "ImageObject",
+        "url": "https://backpocketapp.pages.dev/icons/icon-512.png",
+        "width": 512,
+        "height": 512
+      },
+      "email": "mailto:backpocketapp.support@gmail.com",
+      "sameAs": [
+        "https://github.com/mohammeddev07/Backpocket"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://backpocketapp.pages.dev/#website",
+      "name": "Backpocket",
+      "alternateName": ["Backpocket App", "Backpocket Bookmark Manager"],
+      "url": "https://backpocketapp.pages.dev/",
+      "description": "Free, local-first bookmark manager and link saver for Instagram, TikTok, YouTube, X and the web.",
+      "inLanguage": "en",
+      "publisher": { "@id": "https://backpocketapp.pages.dev/#organization" }
+    },
+    {
+      "@type": "WebApplication",
+      "@id": "https://backpocketapp.pages.dev/#app",
+      "name": "Backpocket",
+      "alternateName": "Backpocket Bookmark Manager",
+      "url": "https://backpocketapp.pages.dev/",
+      "applicationCategory": "ProductivityApplication",
+      "applicationSubCategory": "Bookmark Manager",
+      "operatingSystem": "Web, Android, iOS, macOS, Windows",
+      "browserRequirements": "Requires JavaScript and browser storage",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "description": "Save links from Instagram, TikTok, YouTube, X and the web in one tap. Organize with nested folders, tags, Daily Queue reminders, offline PWA support, and optional cross-device sync and AI.",
+      "image": "https://backpocketapp.pages.dev/icons/icon-512.png",
+      "screenshot": "https://backpocketapp.pages.dev/og-image.jpg",
+      "softwareVersion": "2.0.0",
+      "featureList": [
+        "One-tap link saving from Android share sheet, iPhone Shortcut, and desktop bookmarklet",
+        "Daily Queue of five saves a day with catch streaks and Revisit view",
+        "Nested colour-coded folders, tags, instant search, and duplicate detection",
+        "Local-first IndexedDB storage with offline PWA support and JSON or HTML backups",
+        "Optional Google sign-in for cloud sync and optional Gemini AI sorting, search by meaning, and folder plans"
+      ],
+      "publisher": { "@id": "https://backpocketapp.pages.dev/#organization" },
+      "sameAs": [
+        "https://github.com/mohammeddev07/Backpocket"
+      ]
+    }
+  ]
+}
 </script>
 <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
@@ -185,8 +254,8 @@
     <div class="topbar">
       <div class="topbar-text">
         <p class="crumb" id="crumb"></p>
-        <h1 class="folder-title" id="folderTitle"></h1>
-        <p class="folder-count" id="folderCount"></p>
+        <h1 class="folder-title" id="folderTitle">Backpocket</h1>
+        <p class="folder-count" id="folderCount">Save what you find. A free, local-first bookmark manager.</p>
       </div>
       <div class="header-actions" id="headerActions"></div>
     </div>
@@ -238,6 +307,44 @@
       <ul class="folder-grid" id="folderGrid"></ul>
     </section>
     <ul class="links" id="linksList"></ul>
+
+    <section class="app-overview" id="appOverview" aria-labelledby="overviewTitle">
+      <div class="overview-head">
+        <h2 class="overview-title" id="overviewTitle">Save what you find, and actually come back to it</h2>
+        <p class="overview-lead">Backpocket is a free, local-first bookmark manager and link saver for Instagram, TikTok, YouTube, X and the rest of the web. Keep everything tidy in nested folders, work through five picks in your Daily Queue, and use it offline without needing an account.</p>
+      </div>
+      <ul class="overview-grid">
+        <li class="overview-card">
+          <h3>Save in one tap</h3>
+          <p>Install Backpocket from Chrome on Android to join the share sheet, add the free Apple Shortcut on iPhone, or use the desktop bookmarklet.</p>
+        </li>
+        <li class="overview-card">
+          <h3>Daily Queue and reminders</h3>
+          <p>Turn saved links into five picks a day with a catch streak, revisit forgotten saves, and opt in to gentle nudges or weekly recaps.</p>
+        </li>
+        <li class="overview-card">
+          <h3>Folders, search and optional AI</h3>
+          <p>Organize with colour-coded folders, tags, instant search and duplicate warnings. Sign in if you want sync or optional Gemini AI sorting and plans.</p>
+        </li>
+        <li class="overview-card">
+          <h3>Private by default</h3>
+          <p>Without an account, your saves live only in this browser on your device. Export a JSON backup or browser bookmarks HTML file anytime.</p>
+        </li>
+      </ul>
+      <div class="overview-actions">
+        <button type="button" class="btn-primary" id="overviewSaveBtn">Save your first link</button>
+        <a class="btn-ghost" href="./iphone">Add to iPhone share sheet</a>
+        <a class="btn-ghost" href="./privacy">Privacy policy</a>
+      </div>
+    </section>
+
+    <footer class="app-footer">
+      <span class="app-footer-brand">Backpocket</span>
+      <nav class="app-footer-links" aria-label="About Backpocket">
+        <a href="./iphone">iPhone share sheet</a>
+        <a href="./privacy">Privacy policy</a>
+      </nav>
+    </footer>
   </main>
 
   <nav class="tabbar" aria-label="Main">
@@ -449,7 +556,7 @@
       <h3 class="settings-group-title" id="settingsShareTitle">Save from other apps</h3>
       <div class="settings-group">
         <p class="settings-item settings-desc">Android: install the app from Chrome and use the share sheet. iPhone: add a Shortcut. Computer: use the bookmarklet.</p>
-        <a class="row-btn" href="iphone.html">Add to iPhone share sheet</a>
+        <a class="row-btn" href="./iphone">Add to iPhone share sheet</a>
         <p class="settings-item settings-desc bookmarklet-row">Drag this to your bookmarks bar, then click it on any page:
           <a class="bookmarklet" id="bookmarkletLink" href="#">Save to Backpocket</a>
         </p>
@@ -490,7 +597,7 @@
         <button type="button" class="row-btn" id="backupBtn" data-leaves-settings><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V6M6 11l6-6 6 6M5 21h14"/></svg>Backup &amp; import</button>
         <button type="button" class="row-btn" id="installBtn" hidden><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 8v6m0 0-2.2-2.2M12 14l2.2-2.2"/></svg>Install app</button>
         <p class="settings-item settings-desc" id="installHint" hidden></p>
-        <a class="row-btn" href="privacy.html"><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg>Privacy policy</a>
+        <a class="row-btn" href="./privacy"><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg>Privacy policy</a>
       </div>
     </section>
   </div>
@@ -563,14 +670,16 @@
       <li>Create a key (the free tier is fine) and copy it.</li>
       <li>Paste it below.</li>
     </ol>
-    <label for="byokInput">Gemini API key</label>
-    <input type="password" id="byokInput" autocomplete="off" spellcheck="false" placeholder="AIza…" />
-    <p class="install-hint">The key is stored only on this device, in this browser. AI calls go straight from here to Google - never through Backpocket's server, and never using anyone else's quota.</p>
-    <p class="field-error" id="byokError" role="alert" hidden></p>
-    <div class="modal-actions">
-      <button class="btn-ghost" id="byokCancelBtn">Cancel</button>
-      <button class="btn-primary" id="byokSaveBtn">Save key</button>
-    </div>
+    <form id="byokForm">
+      <label for="byokInput">Gemini API key</label>
+      <input type="password" id="byokInput" autocomplete="off" spellcheck="false" placeholder="AIza…" />
+      <p class="install-hint">The key is stored only on this device, in this browser. AI calls go straight from here to Google - never through Backpocket's server, and never using anyone else's quota.</p>
+      <p class="field-error" id="byokError" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="byokCancelBtn">Cancel</button>
+        <button type="submit" class="btn-primary" id="byokSaveBtn">Save key</button>
+      </div>
+    </form>
   </div>
 </div>
 

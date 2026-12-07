@@ -6,6 +6,57 @@
 <title>Add to iPhone share sheet - Backpocket</title>
 <meta name="description" content="Save links to Backpocket from Instagram, TikTok, YouTube and any other iPhone app. Set up a free Apple Shortcut in about 2 minutes, step by step.">
 <link rel="canonical" href="https://backpocketapp.pages.dev/iphone">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Backpocket">
+<meta property="og:title" content="Add to iPhone share sheet - Backpocket">
+<meta property="og:description" content="Save links to Backpocket from Instagram, TikTok, YouTube and any other iPhone app with a free Apple Shortcut.">
+<meta property="og:url" content="https://backpocketapp.pages.dev/iphone">
+<meta property="og:image" content="https://backpocketapp.pages.dev/og-image.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="750">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Add to iPhone share sheet - Backpocket">
+<meta name="twitter:description" content="Save links to Backpocket from Instagram, TikTok, YouTube and any other iPhone app with a free Apple Shortcut.">
+<meta name="twitter:image" content="https://backpocketapp.pages.dev/og-image.jpg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "https://backpocketapp.pages.dev/iphone#webpage",
+      "url": "https://backpocketapp.pages.dev/iphone",
+      "name": "Add to iPhone share sheet - Backpocket",
+      "description": "Save links to Backpocket from Instagram, TikTok, YouTube and any other iPhone app using a free Apple Shortcut.",
+      "inLanguage": "en",
+      "isPartOf": { "@id": "https://backpocketapp.pages.dev/#website" }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        { "@type": "ListItem", "position": 1, "name": "Backpocket", "item": "https://backpocketapp.pages.dev/" },
+        { "@type": "ListItem", "position": 2, "name": "Add to iPhone share sheet", "item": "https://backpocketapp.pages.dev/iphone" }
+      ]
+    },
+    {
+      "@type": "HowTo",
+      "name": "Add Backpocket to your iPhone share sheet",
+      "description": "Set up a free Apple Shortcut in about 2 minutes so you can share links to Backpocket from Instagram, TikTok, YouTube or any other iPhone app.",
+      "totalTime": "PT2M",
+      "step": [
+        { "@type": "HowToStep", "position": 1, "name": "Create the shortcut", "text": "Open the Shortcuts app, tap +, tap the i button in the bottom bar, and turn on Show in Share Sheet." },
+        { "@type": "HowToStep", "position": 2, "name": "Choose what it receives", "text": "Make sure URLs and Text are enabled in the Receive block, and leave If there's no input on Continue." },
+        { "@type": "HowToStep", "position": 3, "name": "Find the link", "text": "Add Get URLs from Input so it reads Get URLs from Shortcut Input." },
+        { "@type": "HowToStep", "position": 4, "name": "Handle shares with no link", "text": "Add an If block for when URLs does not have any value, with a Text block containing Shortcut Input." },
+        { "@type": "HowToStep", "position": 5, "name": "Handle shares with a link", "text": "Under Otherwise, add a Text block containing the URLs variable." },
+        { "@type": "HowToStep", "position": 6, "name": "Encode the result", "text": "Below End If, add URL Encode with its input set to If Result." },
+        { "@type": "HowToStep", "position": 7, "name": "Open Backpocket", "text": "Add Open URLs with https://backpocketapp.pages.dev/?url= followed immediately by the URL Encoded Text variable." },
+        { "@type": "HowToStep", "position": 8, "name": "Name it", "text": "Rename the shortcut to Backpocket and choose an icon." }
+      ]
+    }
+  ]
+}
+</script>
 <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#f6f5f3" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#090a0c" media="(prefers-color-scheme: dark)">
@@ -77,6 +128,11 @@
 
   <h2>Good to know</h2>
   <p>The Shortcut opens Backpocket in <strong>Safari</strong>. iPhone keeps a home-screen app's storage separate from Safari's, so sign in to Backpocket in Safari too. Links saved from the share sheet then sync to the same account as your home-screen app.</p>
+
+  <p class="doc-links">
+    <a class="btn-primary" href="./">Open Backpocket</a>
+    <a class="btn-ghost" href="./privacy">Privacy policy</a>
+  </p>
 </main>
 <script>
   document.getElementById('copyShortcutUrl').onclick = function () {

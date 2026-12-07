@@ -18,6 +18,23 @@ export default defineConfig({
     rolldownOptions: { input: ['index.html', 'privacy.html', 'iphone.html', '404.html'] },
   },
   plugins: [
+    {
+      // Cloudflare Pages and GitHub Pages both serve /iphone and /privacy
+      // without .html; mirror that in local dev and preview servers.
+      name: 'clean-static-urls',
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url) req.url = req.url.replace(/^((?:\/Backpocket)?\/(?:iphone|privacy))(\?.*)?$/, '$1.html$2');
+          next();
+        });
+      },
+      configurePreviewServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url) req.url = req.url.replace(/^((?:\/Backpocket)?\/(?:iphone|privacy))(\?.*)?$/, '$1.html$2');
+          next();
+        });
+      },
+    },
     VitePWA({
       // Hand-written worker (src/sw.ts -> dist/sw.js, same URL as v1 so existing
       // registrations update in place). The plugin only injects the list of

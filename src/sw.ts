@@ -157,10 +157,15 @@ self.addEventListener('fetch', (event) => {
   // deploy got the previous release's page - and its manifest - so installing
   // right then produced an app without the new share_target.
   if (req.mode === 'navigate' || url.pathname.endsWith('.webmanifest')) {
+    const htmlFallback = req.mode === 'navigate' && !url.pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(url.pathname)
+      ? url.origin + url.pathname + '.html'
+      : null;
     event.respondWith(
       fetch(req)
         .then(putInCache)
-        .catch(() => caches.match(cacheKey).then((cached) => cached || caches.match('./index.html'))
+        .catch(() => caches.match(cacheKey)
+          .then((cached) => cached || (htmlFallback ? caches.match(htmlFallback) : undefined))
+          .then((cached) => cached || caches.match('./index.html'))
           .then((r) => r || Response.error())),
     );
     return;

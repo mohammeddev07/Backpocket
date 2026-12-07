@@ -106,9 +106,8 @@ export function initAiUi(): void {
     store.setSettings({ aiEnabled: (e.target as HTMLInputElement).checked });
     renderMain();
   });
-  byId('byokSaveBtn').onclick = () => void saveByok();
+  byId<HTMLFormElement>('byokForm').onsubmit = (e) => { e.preventDefault(); void saveByok(); };
   byId('byokCancelBtn').onclick = () => closeModal(byId('byokModal'));
-  byId('byokInput').addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') void saveByok(); });
   byId('aiRecheckBtn').onclick = () => void refreshAiAccess(currentUser(), true);
   onAiModeChange(() => { renderAiSettings(); renderMain(); });
   store.subscribe((c) => { if (c.kind === 'settings') renderAiSettings(); });

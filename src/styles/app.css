@@ -1430,3 +1430,85 @@ button:active { transition-duration: var(--dur-press); }
 }
 .doc-copy button { flex: none; min-height: 44px; }
 a.row-btn { text-decoration: none; }
+
+/* ---------- First-visit product overview & app footer ---------- */
+.app-overview {
+  margin-top: var(--space-6);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line-soft);
+}
+.overview-head { max-width: 64ch; }
+.overview-title {
+  margin: 0 0 var(--space-2);
+  font: 700 20px/1.3 var(--font-sans);
+  letter-spacing: -.015em;
+  color: var(--ink);
+  text-wrap: balance;
+}
+.overview-lead {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--ink-soft);
+  text-wrap: pretty;
+}
+.overview-grid {
+  list-style: none;
+  margin: var(--space-5) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.overview-card {
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--paper-raised);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--shadow-card);
+}
+.overview-card h3 {
+  margin: 0 0 6px;
+  font: 600 15px/1.35 var(--font-sans);
+  letter-spacing: -.01em;
+  color: var(--ink);
+}
+.overview-card p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+  text-wrap: pretty;
+}
+.overview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: var(--space-5);
+}
+.overview-actions a { text-decoration: none; }
+.app-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: var(--space-6);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line-soft);
+  font-size: 12.5px;
+  color: var(--ink-faint);
+}
+.app-footer-brand { font-weight: 600; color: var(--ink-soft); }
+.app-footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+.app-footer-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--ink-faint);
+  text-decoration: none;
+}
+.app-footer-links a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+@media (pointer: coarse) {
+  .app-footer-links a { min-height: 44px; }
+}

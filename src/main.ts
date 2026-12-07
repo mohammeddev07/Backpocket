@@ -73,6 +73,7 @@ async function boot(): Promise<void> {
   onNavigate(resetSaveTarget);
   initDesktopShortcuts();
   initLogoEgg();
+  document.getElementById('overviewSaveBtn')?.addEventListener('click', () => openSaveSheet());
 
   go('queue');
   renderAll();

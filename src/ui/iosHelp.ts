@@ -30,7 +30,7 @@ export function initIosHelp(openedFromShare: boolean): void {
     setTimeout(() => {
       store.setSettings({ iosHelpShown: true });
       showToast(isStandalone() ? 'Save links from other iPhone apps?' : 'Save links from Instagram, TikTok and more?', false,
-        [{ label: 'Show me', onClick: () => location.assign(import.meta.env.BASE_URL + 'iphone.html') }], 9000);
+        [{ label: 'Show me', onClick: () => location.assign(import.meta.env.BASE_URL + 'iphone') }], 9000);
     }, 2500);
   }
 }

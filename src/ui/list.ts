@@ -460,6 +460,8 @@ function render(): void {
 }
 
 function runRenderHooks(): void {
+  const overview = document.getElementById('appOverview');
+  if (overview) overview.hidden = !(view.mode === 'queue' && store.liveLinks().length === 0);
   for (const fn of renderHooks) fn();
 }
 
