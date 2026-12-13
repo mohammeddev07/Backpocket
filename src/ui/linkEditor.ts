@@ -87,6 +87,10 @@ export function initLinkEditor(): void {
   byId('editCancelBtn').onclick = () => closeModal(modal);
   byId('editSaveBtn').onclick = save;
   byId('editTitle').addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') save(); });
+  byId('editNote').addEventListener('keydown', (e) => {
+    const ke = e as KeyboardEvent;
+    if (ke.key === 'Enter' && (ke.metaKey || ke.ctrlKey)) { ke.preventDefault(); save(); }
+  });
   byId('editCopyUrlBtn').onclick = () => {
     const link = editingId ? store.link(editingId) : undefined;
     if (!link) return;

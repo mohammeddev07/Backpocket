@@ -344,6 +344,9 @@ export function initSaveBox(): void {
   };
   titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') onSave(); });
   titleInput.addEventListener('input', updateFolderHint);
+  noteInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSave(); }
+  });
   noteInput.addEventListener('input', updateFolderHint);
 
   byId('dupSaveAnywayBtn').onclick = () => onSave(true);
