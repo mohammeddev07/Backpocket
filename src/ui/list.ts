@@ -9,6 +9,7 @@ import { isWebUrl } from '../data/urls';
 import { domainOf, faviconFor, platformIconSvg } from '../platform';
 import { describeParsedQuery, selectLinks, viewLinks, type ListQuery } from '../search/filters';
 import { byId, plural, svgIcon } from './dom';
+import { confirmDialog } from './confirmDialog';
 import { renderActiveFilters, setResultCounter } from './filtersSheet';
 import { openMoveLinks } from './folderDialogs';
 import { relativeTime, fullDate } from './format';
@@ -776,7 +777,20 @@ export function initList(): void {
     renderMain();
   };
   byId('bulkCancelBtn').onclick = () => { exitSelectMode(); renderMain(); };
-  byId('bulkDeleteBtn').onclick = () => deleteLinksWithUndo([...view.selectedIds]);
+  byId('bulkDeleteBtn').onclick = async () => {
+    const ids = [...view.selectedIds];
+    if (!ids.length) return;
+    if (ids.length >= 2) {
+      const ok = await confirmDialog({
+        title: 'Delete ' + ids.length + ' links?',
+        message: 'They will be removed from your library. You can undo right after.',
+        confirmLabel: 'Delete ' + ids.length + ' links',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    deleteLinksWithUndo(ids);
+  };
   byId('bulkDoneBtn').onclick = () => {
     const ids = [...view.selectedIds];
     if (!ids.length) return;

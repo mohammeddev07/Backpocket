@@ -45,6 +45,7 @@ export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
   if (resolver) settle(false);
 
   byId('confirmTitle').textContent = opts.title;
+  byId('confirmIcon').hidden = !opts.danger;
   byId('confirmMessage').textContent = opts.message;
   const detail = byId('confirmDetail');
   detail.hidden = !opts.detail;

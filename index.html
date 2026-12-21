@@ -397,7 +397,7 @@
       <span class="tab-label"><span class="tab-label-long">Daily </span>Queue</span>
     </button>
     <button type="button" class="tab-add" id="tabAddBtn" aria-label="Save a link" title="Save a link (N)">
-      <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span class="tab-add-label" aria-hidden="true">Save a link</span>
+      <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span class="tab-add-label" aria-hidden="true">Save a link</span><kbd class="side-add-kbd" aria-hidden="true">N</kbd>
     </button>
     <button type="button" class="tab" id="tabLibrary">
       <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span>
@@ -767,7 +767,7 @@
       <h3 class="settings-group-title" id="settingsShortcutsTitle">Keyboard shortcuts</h3>
       <div class="settings-group">
         <dl class="shortcuts-grid">
-          <div class="shortcut-row"><dt>Quick jump anywhere</dt><dd><kbd>⌘</kbd> <kbd>K</kbd></dd></div>
+          <div class="shortcut-row"><dt>Quick jump anywhere</dt><dd id="settingsCmdKbd"><kbd>⌘</kbd> <kbd>K</kbd></dd></div>
           <div class="shortcut-row"><dt>Save a link</dt><dd><kbd>N</kbd></dd></div>
           <div class="shortcut-row"><dt>Search saves</dt><dd><kbd>/</kbd></dd></div>
           <div class="shortcut-row"><dt>Move in Daily Queue</dt><dd><kbd>J</kbd> <kbd>K</kbd></dd></div>
@@ -815,7 +815,10 @@
 
 <div class="modal-backdrop confirm-backdrop" id="confirmModal">
   <div class="modal confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
-    <h2 id="confirmTitle">Are you sure?</h2>
+    <div class="confirm-head">
+      <span class="confirm-icon" id="confirmIcon" aria-hidden="true" hidden><svg class="icon"><use href="#i-alert"/></svg></span>
+      <h2 id="confirmTitle">Are you sure?</h2>
+    </div>
     <p class="save-hint confirm-message" id="confirmMessage"></p>
     <p class="confirm-detail" id="confirmDetail" hidden></p>
     <div class="modal-actions confirm-actions">
