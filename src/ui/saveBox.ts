@@ -150,7 +150,7 @@ function renderPreview(): void {
     updateFolderHint();
     if (!info.thumbnailUrl) return;
     const wrap = document.createElement('div');
-    wrap.className = 'link-visual';
+    wrap.className = 'link-visual is-skel-reveal';
     const img = document.createElement('img');
     img.alt = '';
     img.referrerPolicy = 'no-referrer';
@@ -344,6 +344,9 @@ export function initSaveBox(): void {
   };
   titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') onSave(); });
   titleInput.addEventListener('input', updateFolderHint);
+  noteInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSave(); }
+  });
   noteInput.addEventListener('input', updateFolderHint);
 
   byId('dupSaveAnywayBtn').onclick = () => onSave(true);

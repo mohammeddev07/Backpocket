@@ -1,5 +1,5 @@
 import { inboxId } from '../actions';
-import { COLORS, THEME_KEY } from '../data/migrate';
+import { COLORS } from '../data/migrate';
 import { store } from '../data/store';
 import { flattenTree, pathLabel } from '../data/tree';
 import { displayTitle } from '../data/urlMeta';
@@ -10,7 +10,7 @@ import { openFolderModal } from './folderDialogs';
 import { openLink } from './list';
 import { closeModal, openModal } from './modal';
 import { openSaveSheet } from './saveBox';
-import { applyTheme, openSettings } from './settings';
+import { openSettings, toggleTheme } from './settings';
 import { go } from './view';
 
 // Quick Jump command palette (Cmd+K / Ctrl+K): jump to any view, folder,
@@ -36,10 +36,7 @@ function isMac(): boolean {
 }
 
 function toggleThemeQuick(): void {
-  const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-  store.setSettings({ theme: next });
-  try { localStorage.setItem(THEME_KEY, next); } catch { /* ignore */ }
-  applyTheme(next);
+  toggleTheme();
 }
 
 function buildEntries(rawQuery: string): CommandEntry[] {
@@ -253,8 +250,11 @@ export function openCommandPalette(): void {
 export function initCommandPalette(): void {
   const modal = byId('cmdModal');
   const input = byId<HTMLInputElement>('cmdInput');
+  const mac = isMac();
   const kbdHint = document.getElementById('sideCmdKbd');
-  if (kbdHint) kbdHint.textContent = isMac() ? '⌘K' : 'Ctrl K';
+  if (kbdHint) kbdHint.textContent = mac ? '⌘K' : 'Ctrl K';
+  const settingsKbd = document.getElementById('settingsCmdKbd');
+  if (settingsKbd && !mac) settingsKbd.innerHTML = '<kbd>Ctrl</kbd> <kbd>K</kbd>';
 
   document.getElementById('tabCommand')?.addEventListener('click', openCommandPalette);
 

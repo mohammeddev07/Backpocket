@@ -4,6 +4,7 @@ import { childrenOf } from '../data/tree';
 import type { Folder } from '../data/types';
 import { byId } from './dom';
 import { confirmDeleteFolder, openFolderModal, openMoveFolder } from './folderDialogs';
+import { setOdometerValue } from './interactions';
 import { type MenuItem } from './menu';
 import { closeModal } from './modal';
 import { replay } from './motion';
@@ -47,11 +48,11 @@ function renderTabbar(): void {
   const badge = byId('tabInboxBadge');
   badge.hidden = !n;
   const label = n > 99 ? '99+' : String(n);
-  if (badge.textContent && badge.textContent !== label) {
+  if (badge.dataset.odoValue && badge.dataset.odoValue !== label) {
     // A brief bump says the count changed (restart the animation if it's mid-way).
     replay(badge, 'is-bump');
   }
-  badge.textContent = label;
+  setOdometerValue(badge, label);
   // The name starts with what's on screen ("6 Inbox") so voice control users can say it.
   byId('tabInbox').setAttribute('aria-label', n ? label + ' Inbox ' + (n === 1 ? 'link' : 'links') : 'Inbox');
 }

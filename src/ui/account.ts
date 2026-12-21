@@ -15,6 +15,7 @@ import { openBackupModal } from './backupModal';
 import { confirmDialog } from './confirmDialog';
 import { byId, plural, svgIcon } from './dom';
 import { relativeTime } from './format';
+import { runButtonProgress } from './interactions';
 import { closeModal, onModalClose, openModal } from './modal';
 import { showToast } from './toast';
 import { go } from './view';
@@ -230,10 +231,11 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
       const ok = await askUpload(countLive(local), merge.addedLinks, merge.skippedDuplicates);
       if (!ok) { stopSync('pending-link'); return; }
       const btn = byId<HTMLButtonElement>('uploadConfirmBtn');
-      btn.disabled = true;
-      btn.textContent = 'Uploading…';
       try {
-        await adoptAccount(u.id, account, merge);
+        await runButtonProgress(btn, () => adoptAccount(u.id, account, merge), {
+          workingLabel: 'Uploading…',
+          doneLabel: 'Uploaded',
+        });
         closeModal(byId('uploadModal'));
         go('all');
         showToast('Uploaded ' + plural(merge.addedLinks, 'link') +
@@ -244,9 +246,6 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
         err.textContent = 'Upload failed - nothing was changed on this device. ' + ((e as Error)?.message || '');
         err.hidden = false;
         stopSync('pending-link', 'Upload failed - your saves are still on this device');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Upload';
       }
       return;
     }
