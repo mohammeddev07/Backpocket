@@ -16,6 +16,7 @@ import { isWebUrl } from '../data/urls';
 import { onAccountChange } from './account';
 import { byId, svgIcon } from './dom';
 import { relativeTime } from './format';
+import { computeVelocityTilt, handoffFromSkeleton, initCarouselDepth } from './interactions';
 import { addListOverride, linkMenu, linkVisual, openLink } from './list';
 import { openMenu } from './menu';
 import { confetti, reducedMotion, settled, token } from './motion';
@@ -226,19 +227,29 @@ function itemShell<K extends 'article' | 'li'>(tag: K, link: Link, cls: string):
   return el;
 }
 
-/** Touch: swipe the focus card right to mark it done; short swipes spring back. */
+/** Drag/swipe the focus card right to mark it done; tilts with drag velocity and springs back on short swipes. */
 function swipeToDone(card: HTMLElement, wrap: HTMLElement, hint: HTMLElement, link: Link): void {
-  let x0 = 0, dx = 0, tracking = false;
+  let x0 = 0, dx = 0, lastX = 0, lastT = 0, smoothVx = 0, tracking = false;
   card.addEventListener('pointerdown', (e) => {
-    if (e.pointerType !== 'touch' || busy) return;
-    x0 = e.clientX; dx = 0; tracking = true;
+    if ((e.pointerType !== 'touch' && e.pointerType !== 'mouse') || e.button !== 0 || busy) return;
+    if (e.pointerType === 'mouse' && (e.target as Element).closest('button, a')) return;
+    x0 = lastX = e.clientX;
+    lastT = e.timeStamp || performance.now();
+    dx = 0; smoothVx = 0; tracking = true;
   });
   card.addEventListener('pointermove', (e) => {
     if (!tracking) return;
+    const now = e.timeStamp || performance.now();
+    const dt = Math.max(8, now - lastT);
+    const vx = (e.clientX - lastX) / dt;
+    smoothVx = smoothVx * 0.55 + vx * 0.45;
+    lastX = e.clientX;
+    lastT = now;
     dx = Math.max(0, e.clientX - x0);
     if (dx > 8) {
       card.classList.add('is-swiping');
-      card.style.transform = 'translateX(' + dx + 'px)';
+      const tilt = computeVelocityTilt(smoothVx, 9);
+      card.style.transform = `translateX(${dx}px) rotate(${tilt}deg)`;
       const armed = dx > card.offsetWidth * 0.35;
       wrap.classList.add('is-swiping');
       wrap.classList.toggle('is-armed', armed);
@@ -528,6 +539,7 @@ function renderQueue(listEl: HTMLElement): void {
     if (loaded) shownStreak = n;
   }
 
+  const prevSkeleton = listEl.querySelector<HTMLElement>('.queue-skeleton');
   const memo = focusMemo(listEl);
   listEl.replaceChildren();
   const section = document.createElement('section');
@@ -579,11 +591,13 @@ function renderQueue(listEl: HTMLElement): void {
       ul.className = 'queue-next';
       ul.append(...left.slice(1).map(nextCard));
       section.appendChild(ul);
+      initCarouselDepth(ul);
     }
     section.appendChild(keysHint());
   }
   shownDone = { day: today(), n: done };
   restoreFocus(listEl, memo);
+  handoffFromSkeleton(section, prevSkeleton);
 }
 
 // ---- Keyboard: J/K move, Enter opens, D done, U undo, Shift+J/K reorder ----

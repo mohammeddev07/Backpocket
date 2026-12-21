@@ -3,7 +3,8 @@ import { APP_CONFIG } from '../config';
 import { COLORS } from '../data/migrate';
 import { store } from '../data/store';
 import { childrenOf, descendantIds } from '../data/tree';
-import type { Folder } from '../data/types';
+import type { Folder, Link } from '../data/types';
+import { platformIconSvg } from '../platform';
 import { isRevisitCandidate } from '../search/filters';
 import { byId, plural, svgIcon } from './dom';
 import { openFolderModal } from './folderDialogs';
@@ -46,7 +47,7 @@ function renderChips(): void {
   }));
 }
 
-function folderCard(folder: Folder, count: number, subCount: number, idx: number): HTMLLIElement {
+function folderCard(folder: Folder, count: number, subCount: number, idx: number, sampleLinks: Link[]): HTMLLIElement {
   const li = document.createElement('li');
   li.className = 'folder-card'
     + (view.navAnimating ? ' is-entering' : '')
@@ -115,7 +116,23 @@ function folderCard(folder: Folder, count: number, subCount: number, idx: number
   const n = document.createElement('span');
   n.className = 'folder-card-count';
   n.textContent = plural(count, 'save') + (subCount > 0 ? ' · ' + plural(subCount, 'subfolder') : '');
-  open.append(svgIcon('folder'), name, n);
+  const metaRow = document.createElement('span');
+  metaRow.className = 'folder-card-meta';
+  metaRow.appendChild(n);
+  if (sampleLinks.length) {
+    const stack = document.createElement('span');
+    stack.className = 'avatar-stack';
+    stack.setAttribute('aria-hidden', 'true');
+    sampleLinks.slice(0, 3).forEach((l, si) => {
+      const face = document.createElement('span');
+      face.className = 'avatar-stack-item';
+      face.style.setProperty('--si', String(si));
+      face.innerHTML = platformIconSvg(l.platform);
+      stack.appendChild(face);
+    });
+    metaRow.appendChild(stack);
+  }
+  open.append(svgIcon('folder'), name, metaRow);
   open.onclick = () => go('folder', folder.id);
 
   const kebab = document.createElement('button');
@@ -157,11 +174,29 @@ function renderFolders(): void {
   if (section.hidden) return;
   byId('folderSectionTitle').textContent = inUserFolder ? 'Folders' : 'My folders';
 
-  const direct = new Map<string, number>();
-  for (const l of store.liveLinks()) direct.set(l.folderId, (direct.get(l.folderId) || 0) + 1);
-  const total = (id: string) => [id, ...descendantIds(folders, id)].reduce((n, x) => n + (direct.get(x) || 0), 0);
+  const linksByFolder = new Map<string, Link[]>();
+  for (const l of store.liveLinks()) {
+    const arr = linksByFolder.get(l.folderId);
+    if (arr) arr.push(l); else linksByFolder.set(l.folderId, [l]);
+  }
+  const collectLinks = (id: string): Link[] => [id, ...descendantIds(folders, id)].flatMap((x) => linksByFolder.get(x) || []);
+  const sampleFor = (id: string): Link[] => {
+    const all = collectLinks(id);
+    const seen = new Set<string>();
+    const picked: Link[] = [];
+    for (const l of all) {
+      if (seen.has(l.platform)) continue;
+      seen.add(l.platform);
+      picked.push(l);
+      if (picked.length === 3) break;
+    }
+    return picked.length ? picked : all.slice(0, 3);
+  };
   const subCountOf = (id: string) => childrenOf(folders, id).filter((c) => !c.isSystem).length;
-  byId('folderGrid').replaceChildren(...kids.map((f, i) => folderCard(f, total(f.id), subCountOf(f.id), i)), newFolderCard(parentId));
+  byId('folderGrid').replaceChildren(
+    ...kids.map((f, i) => folderCard(f, collectLinks(f.id).length, subCountOf(f.id), i, sampleFor(f.id))),
+    newFolderCard(parentId),
+  );
 }
 
 function renderLayoutToggle(): void {

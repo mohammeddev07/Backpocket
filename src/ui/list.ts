@@ -18,6 +18,7 @@ import { askSemantic } from '../ai/semantic';
 import { openByokModal } from './aiUi';
 import { openLinkEditor, setEditorDeleteHandler } from './linkEditor';
 import { openMenu, type MenuItem } from './menu';
+import { collapseAndRemove, computeVelocityTilt, decodeHeadline } from './interactions';
 import { replay } from './motion';
 import { folderMenuItems } from './nav';
 import { showToast } from './toast';
@@ -164,7 +165,10 @@ export function linkMenu(link: Link, extraBeforeDelete: MenuItem[] = []): MenuIt
     ...extraBeforeDelete,
     ...linkMenuExtras.flatMap((fn) => fn(link)),
     { separator: true },
-    { label: 'Delete', danger: true, onClick: () => deleteLinksWithUndo([link.id]) },
+    { label: 'Delete', danger: true, onClick: () => {
+      const row = document.querySelector<HTMLElement>(`.link-item[data-link-id="${CSS.escape(link.id)}"]`);
+      collapseAndRemove(row, () => deleteLinksWithUndo([link.id]));
+    } },
   ];
 }
 
@@ -222,11 +226,12 @@ function toggleLinkDoneWithToast(link: Link): void {
 }
 
 function bindRowTouchSwipe(li: HTMLLIElement, link: Link): void {
-  let x0 = 0, y0 = 0, dx = 0, locked: 'x' | 'y' | null = null;
+  let x0 = 0, y0 = 0, dx = 0, lastX = 0, lastT = 0, smoothVx = 0, locked: 'x' | 'y' | null = null;
   li.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'touch' || view.selectMode || byId('linksList').classList.contains('is-grid')) return;
     if ((e.target as Element).closest('button')) return;
-    x0 = e.clientX; y0 = e.clientY; dx = 0; locked = null;
+    x0 = lastX = e.clientX; y0 = e.clientY; lastT = e.timeStamp || performance.now();
+    dx = 0; smoothVx = 0; locked = null;
   });
   li.addEventListener('pointermove', (e) => {
     if (!x0) return;
@@ -237,17 +242,24 @@ function bindRowTouchSwipe(li: HTMLLIElement, link: Link): void {
       locked = rawX > 10 && rawX > Math.abs(rawY) * 1.35 ? 'x' : 'y';
     }
     if (locked !== 'x') return;
+    const now = e.timeStamp || performance.now();
+    const dt = Math.max(8, now - lastT);
+    smoothVx = smoothVx * 0.55 + ((e.clientX - lastX) / dt) * 0.45;
+    lastX = e.clientX; lastT = now;
     dx = Math.max(0, Math.min(rawX, 140));
     li.classList.add('is-swiping');
     li.classList.toggle('is-swipe-armed', dx > Math.min(96, li.offsetWidth * 0.26));
-    li.style.transform = `translateX(${dx}px)`;
+    li.style.setProperty('--swipe-x', `${dx}px`);
+    const tilt = computeVelocityTilt(smoothVx, 4.5);
+    li.style.transform = `translateX(${dx}px) rotate(${tilt}deg)`;
   });
   const finish = () => {
     if (!x0) return;
     const armed = locked === 'x' && dx > Math.min(96, li.offsetWidth * 0.26);
     const moved = locked === 'x' && dx > 10;
-    x0 = 0; y0 = 0; dx = 0; locked = null;
+    x0 = 0; y0 = 0; dx = 0; smoothVx = 0; locked = null;
     li.classList.remove('is-swiping', 'is-swipe-armed');
+    li.style.removeProperty('--swipe-x');
     li.style.transform = '';
     if (moved) {
       li.addEventListener('click', (ev) => { ev.stopPropagation(); ev.preventDefault(); }, { capture: true, once: true });
@@ -258,10 +270,74 @@ function bindRowTouchSwipe(li: HTMLLIElement, link: Link): void {
   li.addEventListener('pointercancel', () => { dx = 0; finish(); });
 }
 
+const HEART_PATH = 'M12 20.5s-7.5-4.7-9.2-9C1.6 8.3 3.6 5 7 5c2 0 3.7 1.1 5 2.8C13.3 6.1 15 5 17 5c3.4 0 5.4 3.3 4.2 6.5-1.7 4.3-9.2 9-9.2 9z';
+
+/** Glass heart SVG with an internal clipped liquid wave that sloshes and settles when favorited. */
+function liquidHeartIcon(clipId: string): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'icon heart-svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const defs = document.createElementNS(ns, 'defs');
+  const clip = document.createElementNS(ns, 'clipPath');
+  clip.setAttribute('id', clipId);
+  const clipPath = document.createElementNS(ns, 'path');
+  clipPath.setAttribute('d', HEART_PATH);
+  clip.appendChild(clipPath);
+  defs.appendChild(clip);
+  svg.appendChild(defs);
+
+  const g = document.createElementNS(ns, 'g');
+  g.setAttribute('clip-path', `url(#${clipId})`);
+  const wave = document.createElementNS(ns, 'path');
+  wave.setAttribute('class', 'heart-liquid');
+  wave.setAttribute('d', 'M-24 10 Q-18 6 -12 10 T0 10 T12 10 T24 10 T36 10 T48 10 V30 H-24 Z');
+  g.appendChild(wave);
+  svg.appendChild(g);
+
+  const shell = document.createElementNS(ns, 'path');
+  shell.setAttribute('class', 'heart-shell');
+  shell.setAttribute('d', HEART_PATH);
+  svg.appendChild(shell);
+
+  const glint = document.createElementNS(ns, 'path');
+  glint.setAttribute('class', 'heart-glint');
+  glint.setAttribute('d', 'M6.3 8.4c.5-.8 1.3-1.3 2.2-1.4');
+  svg.appendChild(glint);
+  return svg;
+}
+
+/** Checkmark SVG whose circle closes around and tick draws itself when marked done. */
+function checkDrawIcon(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'icon check-draw-svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const circle = document.createElementNS(ns, 'circle');
+  circle.setAttribute('class', 'check-circle');
+  circle.setAttribute('cx', '12');
+  circle.setAttribute('cy', '12');
+  circle.setAttribute('r', '9');
+  circle.setAttribute('pathLength', '1');
+  svg.appendChild(circle);
+
+  const tick = document.createElementNS(ns, 'path');
+  tick.setAttribute('class', 'check-tick');
+  tick.setAttribute('d', 'M8 12.4l2.7 2.8 5.4-5.6');
+  tick.setAttribute('pathLength', '1');
+  svg.appendChild(tick);
+  return svg;
+}
+
 function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[] }): HTMLLIElement {
   const li = document.createElement('li');
   li.className = 'link-item' + (link.status === 'done' ? ' is-done' : '');
   li.dataset.id = link.id;
+  li.dataset.linkId = link.id;
   li.dataset.swipeLabel = link.status === 'done' ? 'Unread' : 'Done';
 
   if (!view.selectMode) {
@@ -334,7 +410,7 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   if (link.favorite) {
     const star = document.createElement('span');
     star.className = 'link-fav' + (view.justFavoritedId === link.id ? ' is-pop' : '');
-    star.append(svgIcon('star'));
+    star.append(svgIcon('heart'));
     star.title = 'Favorite';
     const label = document.createElement('span');
     label.className = 'visually-hidden';
@@ -409,29 +485,29 @@ function buildLinkRow(link: Link, opts: { showFolder: boolean; folders: Folder[]
   if (!view.selectMode) {
     const favBtn = document.createElement('button');
     favBtn.type = 'button';
-    favBtn.className = 'link-action-btn is-fav' + (link.favorite ? ' is-active' : '');
+    favBtn.className = 'link-action-btn is-fav' + (link.favorite ? ' is-active' : '') + (view.justFavoritedId === link.id ? ' is-sloshing' : '');
     favBtn.setAttribute('aria-pressed', String(!!link.favorite));
     const favLabel = (link.favorite ? 'Remove ' : 'Add ') + labelTitle + (link.favorite ? ' from favorites' : ' to favorites');
     favBtn.setAttribute('aria-label', favLabel);
     favBtn.title = link.favorite ? 'Remove from favorites' : 'Add to favorites';
-    favBtn.appendChild(svgIcon('star'));
+    favBtn.appendChild(liquidHeartIcon('lh-' + link.id));
     favBtn.onclick = (e) => {
       e.stopPropagation();
       if (!link.favorite) {
         view.justFavoritedId = link.id;
-        setTimeout(() => { if (view.justFavoritedId === link.id) view.justFavoritedId = null; }, 600);
+        setTimeout(() => { if (view.justFavoritedId === link.id) view.justFavoritedId = null; }, 920);
       }
       setFavorite([link.id], !link.favorite);
     };
 
     const doneBtn = document.createElement('button');
     doneBtn.type = 'button';
-    doneBtn.className = 'link-action-btn is-check' + (link.status === 'done' ? ' is-active' : '');
+    doneBtn.className = 'link-action-btn is-check' + (link.status === 'done' ? ' is-active' : '') + (view.justDoneIds.has(link.id) ? ' is-drawing' : '');
     doneBtn.setAttribute('aria-pressed', String(link.status === 'done'));
     const doneLabel = 'Mark ' + labelTitle + (link.status === 'done' ? ' as unread' : ' as done');
     doneBtn.setAttribute('aria-label', doneLabel);
     doneBtn.title = link.status === 'done' ? 'Mark as unread' : 'Mark as done';
-    doneBtn.appendChild(svgIcon('check'));
+    doneBtn.appendChild(checkDrawIcon());
     doneBtn.onclick = (e) => {
       e.stopPropagation();
       toggleLinkDoneWithToast(link);
@@ -510,7 +586,11 @@ function renderHeader(folders: Folder[]): void {
       dot.style.background = folder.color || COLORS[0];
       titleEl.appendChild(dot);
     }
-    titleEl.appendChild(document.createTextNode(folder.name));
+    const titleText = document.createElement('span');
+    titleText.className = 'folder-title-text';
+    if (view.navAnimating) decodeHeadline(titleText, folder.name);
+    else titleText.textContent = folder.name;
+    titleEl.appendChild(titleText);
     const kebab = document.createElement('button');
     kebab.type = 'button';
     kebab.className = 'icon-btn';
@@ -522,7 +602,8 @@ function renderHeader(folders: Folder[]): void {
     const items = folderMenuItems(folder);
     if (items.length) { kebab.onclick = () => openMenu(kebab, folderMenuItems(folder!)); actions.appendChild(kebab); }
   } else if (view.mode === 'revisit') {
-    titleEl.textContent = 'Revisit';
+    if (view.navAnimating) decodeHeadline(titleEl, 'Revisit');
+    else titleEl.textContent = 'Revisit';
     const shuffleBtn = document.createElement('button');
     shuffleBtn.type = 'button';
     shuffleBtn.className = 'btn-ghost with-icon';
@@ -530,7 +611,9 @@ function renderHeader(folders: Folder[]): void {
     shuffleBtn.onclick = () => { view.shuffleSeed = Math.floor(Math.random() * 2 ** 31) + 1; renderMain(); };
     actions.appendChild(shuffleBtn);
   } else {
-    titleEl.textContent = view.mode === 'favorites' ? 'Favorites' : 'Library';
+    const label = view.mode === 'favorites' ? 'Favorites' : 'Library';
+    if (view.navAnimating) decodeHeadline(titleEl, label);
+    else titleEl.textContent = label;
   }
   for (const extra of headerExtras) extra(actions);
 }

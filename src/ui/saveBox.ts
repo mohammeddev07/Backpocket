@@ -150,7 +150,7 @@ function renderPreview(): void {
     updateFolderHint();
     if (!info.thumbnailUrl) return;
     const wrap = document.createElement('div');
-    wrap.className = 'link-visual';
+    wrap.className = 'link-visual is-skel-reveal';
     const img = document.createElement('img');
     img.alt = '';
     img.referrerPolicy = 'no-referrer';

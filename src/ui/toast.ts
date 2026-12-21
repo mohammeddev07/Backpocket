@@ -2,109 +2,162 @@ import { byId, ICON_CHECK, svgIcon } from './dom';
 
 export interface ToastAction { label: string; onClick: () => void }
 
-let toastTimer: ReturnType<typeof setTimeout> | undefined;
-let toastHoldMs = 2600;
-let listenersBound = false;
+interface ToastEntry {
+  id: number;
+  el: HTMLElement;
+  timer?: ReturnType<typeof setTimeout>;
+  holdMs: number;
+}
 
-function armToast(ms: number): void {
-  clearTimeout(toastTimer);
-  const el = byId('toast');
-  el.classList.remove('is-paused');
-  const bar = el.querySelector<HTMLElement>('.toast-progress-bar');
+const MAX_STACK = 3;
+let nextId = 1;
+const stack: ToastEntry[] = [];
+let listenersBound = false;
+let stackPaused = false;
+
+function layoutStack(): void {
+  const host = byId('toast');
+  host.classList.toggle('show', stack.length > 0);
+  host.classList.toggle('is-stacked', stack.length > 1);
+  // Compute expanded Y offsets from actual card heights so expanding never overlaps.
+  let offset = 0;
+  stack.forEach((entry, idx) => {
+    entry.el.style.setProperty('--stack-i', String(idx));
+    entry.el.style.setProperty('--stack-z', String(MAX_STACK - idx));
+    entry.el.style.setProperty('--expand-y', `${-offset}px`);
+    const h = entry.el.offsetHeight || 50;
+    offset += h + 10;
+  });
+}
+
+function armEntry(entry: ToastEntry, ms: number): void {
+  clearTimeout(entry.timer);
+  entry.el.classList.remove('is-paused');
+  const bar = entry.el.querySelector<HTMLElement>('.toast-progress-bar');
   if (bar) {
     bar.style.animation = 'none';
     void bar.getBoundingClientRect();
     bar.style.animation = '';
     bar.style.setProperty('--toast-ms', ms + 'ms');
   }
-  toastTimer = setTimeout(hideToast, ms);
+  if (!stackPaused) {
+    entry.timer = setTimeout(() => dismissEntry(entry.id), ms);
+  }
 }
 
-function pauseToast(): void {
-  clearTimeout(toastTimer);
-  byId('toast').classList.add('is-paused');
+function dismissEntry(id: number): void {
+  const idx = stack.findIndex((e) => e.id === id);
+  if (idx < 0) return;
+  const [entry] = stack.splice(idx, 1);
+  clearTimeout(entry.timer);
+  entry.el.classList.add('is-leaving');
+  layoutStack();
+  setTimeout(() => entry.el.remove(), 220);
 }
 
-function bindToastInteractions(toastEl: HTMLElement): void {
+function pauseAll(): void {
+  stackPaused = true;
+  const host = byId('toast');
+  host.classList.add('is-paused', 'is-expanded');
+  for (const entry of stack) {
+    clearTimeout(entry.timer);
+    entry.el.classList.add('is-paused');
+  }
+  layoutStack();
+}
+
+function resumeAll(): void {
+  stackPaused = false;
+  const host = byId('toast');
+  host.classList.remove('is-paused', 'is-expanded');
+  for (const entry of stack) {
+    armEntry(entry, Math.min(entry.holdMs, 2600));
+  }
+}
+
+function bindToastInteractions(toastHost: HTMLElement): void {
   if (listenersBound) return;
   listenersBound = true;
-  // Never vanish while the user is reading or aiming for Undo.
-  const resume = () => { if (toastEl.classList.contains('show')) armToast(Math.min(toastHoldMs, 2600)); };
-  toastEl.addEventListener('mouseenter', pauseToast);
-  toastEl.addEventListener('focusin', pauseToast);
-  toastEl.addEventListener('mouseleave', resume);
-  toastEl.addEventListener('focusout', (e) => {
-    if (!toastEl.contains(e.relatedTarget as Node | null)) resume();
+  toastHost.addEventListener('mouseenter', pauseAll);
+  toastHost.addEventListener('focusin', pauseAll);
+  toastHost.addEventListener('mouseleave', resumeAll);
+  toastHost.addEventListener('focusout', (e) => {
+    if (!toastHost.contains(e.relatedTarget as Node | null)) resumeAll();
   });
 
-  // Touch: swipe down to dismiss the toast cleanly.
+  // Touch: swipe down on the front toast to dismiss it cleanly.
   let startY: number | null = null;
-  toastEl.addEventListener('pointerdown', (e) => {
+  toastHost.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'touch' || (e.target as Element).closest('button')) return;
+    if (!stack.length) return;
     startY = e.clientY;
-    pauseToast();
-    toastEl.classList.add('is-dragging');
-    toastEl.setPointerCapture(e.pointerId);
+    pauseAll();
+    toastHost.classList.add('is-dragging');
+    toastHost.setPointerCapture(e.pointerId);
   });
-  toastEl.addEventListener('pointermove', (e) => {
-    if (startY === null) return;
+  toastHost.addEventListener('pointermove', (e) => {
+    if (startY === null || !stack[0]) return;
     const dy = Math.max(0, e.clientY - startY);
-    toastEl.style.transform = `translateX(-50%) translateY(${dy}px)`;
-    toastEl.style.opacity = String(Math.max(0.25, 1 - dy / 90));
+    stack[0].el.style.translate = `0px ${dy}px`;
+    stack[0].el.style.opacity = String(Math.max(0.25, 1 - dy / 90));
   });
   const end = (e: PointerEvent) => {
     if (startY === null) return;
     const dy = e.clientY - startY;
     startY = null;
-    toastEl.classList.remove('is-dragging');
-    if (dy > 28) {
-      hideToast();
-    } else {
-      toastEl.style.transform = '';
-      toastEl.style.opacity = '';
-      resume();
+    toastHost.classList.remove('is-dragging');
+    const front = stack[0];
+    if (front) {
+      front.el.style.translate = '';
+      front.el.style.opacity = '';
+      if (dy > 28) dismissEntry(front.id);
     }
+    resumeAll();
   };
-  toastEl.addEventListener('pointerup', end);
-  toastEl.addEventListener('pointercancel', end);
+  toastHost.addEventListener('pointerup', end);
+  toastHost.addEventListener('pointercancel', end);
 }
 
 export function hideToast(): void {
-  clearTimeout(toastTimer);
-  const el = byId('toast');
-  el.classList.remove('show', 'is-paused', 'is-dragging');
-  el.style.transform = '';
-  el.style.opacity = '';
+  while (stack.length) {
+    const entry = stack.pop()!;
+    clearTimeout(entry.timer);
+    entry.el.remove();
+  }
+  stackPaused = false;
+  const host = byId('toast');
+  host.classList.remove('show', 'is-paused', 'is-dragging', 'is-stacked', 'is-expanded');
 }
 
 /**
- * Shows a toast. Pass an undo function (v1 signature) or a list of actions
- * ("Undo", "Change"). Toasts with actions stay up longer, show a countdown bar,
- * can be dismissed manually or swiped away, and pause on hover/focus.
+ * Shows a toast in the notification stack. Multiple rapid notifications compress
+ * into a layered pile and expand smoothly on hover or focus.
  */
 export function showToast(msg: string, ok: boolean, actions?: (() => void) | ToastAction[], ms?: number): void {
-  const toastEl = byId('toast');
-  bindToastInteractions(toastEl);
-  toastEl.replaceChildren();
-  toastEl.classList.toggle('is-error', !ok);
-  toastEl.setAttribute('role', ok ? 'status' : 'alert');
-  toastEl.setAttribute('aria-live', ok ? 'polite' : 'assertive');
+  const host = byId('toast');
+  bindToastInteractions(host);
+  host.setAttribute('role', ok ? 'status' : 'alert');
+  host.setAttribute('aria-live', ok ? 'polite' : 'assertive');
+
+  const card = document.createElement('div');
+  card.className = 'toast-card' + (ok ? '' : ' is-error');
+  const id = nextId++;
 
   if (ok) {
     const check = document.createElement('span');
     check.className = 'check';
     check.innerHTML = ICON_CHECK;
-    toastEl.appendChild(check);
+    card.appendChild(check);
   } else {
     const warn = document.createElement('span');
     warn.className = 'warn';
     warn.appendChild(svgIcon('alert'));
-    toastEl.appendChild(warn);
+    card.appendChild(warn);
   }
   const text = document.createElement('span');
   text.className = 'toast-msg';
   text.textContent = msg;
-  toastEl.appendChild(text);
+  card.appendChild(text);
 
   const list: ToastAction[] = typeof actions === 'function' ? [{ label: 'Undo', onClick: actions }] : (actions || []);
   for (const a of list) {
@@ -112,8 +165,8 @@ export function showToast(msg: string, ok: boolean, actions?: (() => void) | Toa
     btn.type = 'button';
     btn.className = 'toast-undo';
     btn.textContent = a.label;
-    btn.onclick = () => { a.onClick(); hideToast(); };
-    toastEl.appendChild(btn);
+    btn.onclick = () => { a.onClick(); dismissEntry(id); };
+    card.appendChild(btn);
   }
   if (list.length > 0 || !ok) {
     const close = document.createElement('button');
@@ -121,8 +174,8 @@ export function showToast(msg: string, ok: boolean, actions?: (() => void) | Toa
     close.className = 'toast-close';
     close.setAttribute('aria-label', 'Dismiss notification');
     close.appendChild(svgIcon('x'));
-    close.onclick = hideToast;
-    toastEl.appendChild(close);
+    close.onclick = () => dismissEntry(id);
+    card.appendChild(close);
   }
   if (list.length > 0) {
     const track = document.createElement('span');
@@ -131,13 +184,21 @@ export function showToast(msg: string, ok: boolean, actions?: (() => void) | Toa
     const bar = document.createElement('span');
     bar.className = 'toast-progress-bar';
     track.appendChild(bar);
-    toastEl.appendChild(track);
+    card.appendChild(track);
   }
 
-  toastEl.classList.toggle('has-actions', list.length > 0 || !ok);
-  toastEl.style.transform = '';
-  toastEl.style.opacity = '';
-  toastEl.classList.add('show');
-  toastHoldMs = ms ?? (list.length ? 6000 : ok ? 2600 : 4500);
-  armToast(toastHoldMs);
+  card.classList.toggle('has-actions', list.length > 0 || !ok);
+  host.appendChild(card);
+
+  const holdMs = ms ?? (list.length ? 6000 : ok ? 2600 : 4500);
+  const entry: ToastEntry = { id, el: card, holdMs };
+  stack.unshift(entry);
+  while (stack.length > MAX_STACK) {
+    const oldest = stack.pop()!;
+    clearTimeout(oldest.timer);
+    oldest.el.remove();
+  }
+
+  layoutStack();
+  armEntry(entry, holdMs);
 }
