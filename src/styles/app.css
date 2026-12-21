@@ -2074,7 +2074,6 @@ button:active { transition-duration: var(--dur-press); }
 
   .list-toolbar { flex-wrap: nowrap; gap: 10px; }
   .list-toolbar .search-field:is(:focus-within, :has(input:not(:placeholder-shown)), :has(.ask-btn:not([hidden]))) { flex: 1 1 280px; }
-  .search-field { flex: 1 1 auto; }
   .sort-field { margin-right: 0; margin-left: auto; }
   .bulk-bar {
     flex-direction: row; align-items: center; justify-content: space-between; gap: 16px;
