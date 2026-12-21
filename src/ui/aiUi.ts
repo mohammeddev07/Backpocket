@@ -11,6 +11,7 @@ import { CLOUD_CONFIGURED, SHARED_AI_ENABLED } from '../config';
 import { store } from '../data/store';
 import { onFreshSignIn } from './account';
 import { byId } from './dom';
+import { runButtonProgress } from './interactions';
 import { closeModal, onModalClose, openModal } from './modal';
 import { openSettings } from './settings';
 import { showToast } from './toast';
@@ -230,11 +231,11 @@ async function saveByok(): Promise<void> {
   }
 
   const btn = byId<HTMLButtonElement>('byokSaveBtn');
-  btn.disabled = true;
-  btn.textContent = 'Testing key…';
-  const res = await testByokKey(key);
-  btn.disabled = false;
-  btn.textContent = 'Test & save key';
+  const res = await runButtonProgress(btn, () => testByokKey(key), {
+    workingLabel: 'Testing key…',
+    doneLabel: 'Verified',
+    isSuccess: (r) => (r as { ok: boolean }).ok,
+  });
 
   if (!res.ok) {
     err.textContent = res.message;

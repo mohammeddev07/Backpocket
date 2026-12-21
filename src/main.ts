@@ -16,6 +16,8 @@ import { initFolderPicker } from './ui/folderPicker';
 import { initLinkEditor } from './ui/linkEditor';
 import { initLibrary } from './ui/library';
 import { initList } from './ui/list';
+import { initVelocityTiltButtons } from './ui/interactions';
+import { initMagneticButtons } from './ui/magnetic';
 import { initQueue } from './ui/queue';
 import { setupModalA11y } from './ui/modal';
 import { confetti, replay } from './ui/motion';
@@ -56,6 +58,8 @@ async function boot(): Promise<void> {
   if (db.persistent && navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
   initTheme();
+  initMagneticButtons();
+  initVelocityTiltButtons();
   initFolderPicker();
   initNav();
   initFolderDialogs();

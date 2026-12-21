@@ -1,5 +1,6 @@
 // Generic popover menu (link "⋯" menu + folder kebab menu).
 
+import { computeMenuOrigin } from './interactions';
 import { settled } from './motion';
 
 export type MenuItem =
@@ -65,6 +66,8 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
   if (top < 8) top = 8;
   menu.style.left = left + 'px';
   menu.style.top = top + 'px';
+  const origin = computeMenuOrigin(r, { left, top }, { width: menu.offsetWidth, height: menu.offsetHeight });
+  menu.style.transformOrigin = `${origin.x}px ${origin.y}px`;
   openMenuEl = menu;
   openMenuAnchor = anchor;
   anchor.setAttribute('aria-haspopup', 'menu');

@@ -2,7 +2,9 @@ import { backfillThumbnails } from '../actions';
 import { THEME_KEY } from '../data/migrate';
 import { store } from '../data/store';
 import { byId, svgIcon } from './dom';
+import { setOdometerValue } from './interactions';
 import { closeModal, onModalClose, openModal } from './modal';
+import { transitionThemeInk } from './themeTransition';
 import { renderMain, renderNav } from './view';
 
 type ThemePref = 'system' | 'light' | 'dark';
@@ -23,7 +25,7 @@ function renderSegmented<T extends string>(
   el: HTMLElement,
   options: Array<{ value: T; label: string; icon?: string }>,
   active: T,
-  onPick: (v: T) => void,
+  onPick: (v: T, triggerEl: HTMLButtonElement) => void,
 ): void {
   el.replaceChildren();
   options.forEach((opt, i) => {
@@ -35,13 +37,13 @@ function renderSegmented<T extends string>(
     b.tabIndex = selected ? 0 : -1;
     if (opt.icon) b.appendChild(svgIcon(opt.icon));
     b.appendChild(document.createTextNode(opt.label));
-    b.onclick = () => onPick(opt.value);
+    b.onclick = () => onPick(opt.value, b);
     b.onkeydown = (e) => {
-      const next = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? options[(i + 1) % options.length]
-        : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? options[(i - 1 + options.length) % options.length] : null;
-      if (!next) return;
+      const nextIdx = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? (i + 1) % options.length
+        : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? (i - 1 + options.length) % options.length : -1;
+      if (nextIdx < 0) return;
       e.preventDefault();
-      onPick(next.value);
+      onPick(options[nextIdx].value, el.children[nextIdx] as HTMLButtonElement);
       setTimeout(() => el.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
     };
     el.appendChild(b);
@@ -49,10 +51,58 @@ function renderSegmented<T extends string>(
 }
 
 // ---- Theme ----
+const THEME_TOGGLE_IDS = ['themeToggleBtn', 'sideThemeToggleBtn'] as const;
+
+function syncThemeToggles(theme: 'light' | 'dark'): void {
+  const isDark = theme === 'dark';
+  const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+  for (const id of THEME_TOGGLE_IDS) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.setAttribute('aria-pressed', String(isDark));
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+  }
+}
+
+function visibleThemeToggle(): HTMLElement | null {
+  for (const id of THEME_TOGGLE_IDS) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    const r = btn.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return btn;
+  }
+  return null;
+}
+
 export function applyTheme(theme: 'light' | 'dark'): void {
   document.documentElement.setAttribute('data-theme', theme);
   // Browser/status-bar colour follows the in-app theme, not just the OS one.
   document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', theme === 'dark' ? '#090a0c' : '#f6f5f3'));
+  syncThemeToggles(theme);
+}
+
+function setThemePref(pref: ThemePref, originEl?: Element | null): void {
+  const saved: 'light' | 'dark' | null = pref === 'system' ? null : pref;
+  store.setSettings({ theme: saved });
+  // Mirror to localStorage: the inline <head> script reads it before first paint.
+  try {
+    if (saved) localStorage.setItem(THEME_KEY, saved);
+    else localStorage.removeItem(THEME_KEY);
+  } catch { /* ignore */ }
+  const current = document.documentElement.getAttribute('data-theme');
+  const next = resolveTheme(pref);
+  if (next !== current) {
+    transitionThemeInk(() => applyTheme(next), originEl ?? visibleThemeToggle());
+  } else {
+    applyTheme(next);
+  }
+  renderThemePicker();
+}
+
+export function toggleTheme(originEl?: Element | null): void {
+  const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  setThemePref(next, originEl);
 }
 
 function renderThemePicker(): void {
@@ -65,21 +115,7 @@ function renderThemePicker(): void {
       { value: 'dark', label: 'Dark', icon: 'moon' },
     ],
     currentThemePref(),
-    (pref) => {
-      const saved: 'light' | 'dark' | null = pref === 'system' ? null : pref;
-      store.setSettings({ theme: saved });
-      // Mirror to localStorage: the inline <head> script reads it before first paint.
-      try {
-        if (saved) localStorage.setItem(THEME_KEY, saved);
-        else localStorage.removeItem(THEME_KEY);
-      } catch { /* ignore */ }
-      const next = resolveTheme(pref);
-      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const doc = document as Document & { startViewTransition?: (cb: () => void) => void };
-      if (doc.startViewTransition && !reduceMotion) doc.startViewTransition(() => applyTheme(next));
-      else applyTheme(next);
-      renderThemePicker();
-    },
+    (pref, triggerEl) => setThemePref(pref, triggerEl),
   );
 }
 
@@ -103,14 +139,18 @@ function renderStats(): void {
   const links = store.liveLinks();
   const folders = store.liveFolders().filter((f) => !f.isSystem);
   const done = links.filter((l) => l.status === 'done').length;
-  byId('statLinks').textContent = String(links.length);
-  byId('statFolders').textContent = String(folders.length);
-  byId('statDone').textContent = String(done);
+  setOdometerValue(byId('statLinks'), links.length);
+  setOdometerValue(byId('statFolders'), folders.length);
+  setOdometerValue(byId('statDone'), done);
 }
 
 export function initTheme(): void {
   applyTheme(resolveTheme(currentThemePref()));
   renderThemePicker();
+  for (const id of THEME_TOGGLE_IDS) {
+    const btn = document.getElementById(id);
+    if (btn) btn.addEventListener('click', () => toggleTheme(btn));
+  }
   prefersDark().addEventListener('change', () => {
     if (store.settings.theme === null) applyTheme(resolveTheme('system'));
   });
