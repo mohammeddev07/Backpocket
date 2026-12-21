@@ -10,6 +10,7 @@ import { displayTitle } from '../data/urlMeta';
 import { requireAi } from './aiUi';
 import { confirmDialog } from './confirmDialog';
 import { plural, svgIcon } from './dom';
+import { collapseAndRemove, handoffFromSkeleton } from './interactions';
 import { addHeaderExtra, addListOverride, fallbackCopy, openLink } from './list';
 import { addFolderMenuItems } from './nav';
 import { showToast } from './toast';
@@ -195,6 +196,7 @@ function skeleton(): HTMLElement {
 }
 
 function renderPlan(listEl: HTMLElement, folder: Folder): void {
+  const prevSkeleton = listEl.querySelector<HTMLElement>('.plan-skeleton');
   listEl.replaceChildren();
   if (generating.has(folder.id)) { listEl.appendChild(skeleton()); return; }
   const plan = currentPlan(folder.id);
@@ -308,7 +310,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
       delBtn.setAttribute('aria-label', 'Remove step: ' + it.text.slice(0, 40));
       delBtn.title = 'Remove step';
       delBtn.appendChild(svgIcon('x'));
-      delBtn.onclick = () => removePlanStep(plan, it.id);
+      delBtn.onclick = () => collapseAndRemove(li, () => removePlanStep(plan, it.id));
       rowTop.appendChild(delBtn);
     }
     li.appendChild(rowTop);
@@ -382,6 +384,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
 
   section.append(headCard, ol, addForm, actions);
   listEl.appendChild(section);
+  handoffFromSkeleton(listEl, prevSkeleton);
 }
 
 /** Links | Plan tabs in the folder header. */
