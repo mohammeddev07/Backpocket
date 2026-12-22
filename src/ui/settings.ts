@@ -2,8 +2,8 @@ import { backfillThumbnails } from '../actions';
 import { THEME_KEY } from '../data/migrate';
 import { store } from '../data/store';
 import { byId, svgIcon } from './dom';
-import { setOdometerValue } from './interactions';
 import { closeModal, onModalClose, openModal } from './modal';
+import { setOdometerValue } from './odometer';
 import { transitionThemeInk } from './themeTransition';
 import { renderMain, renderNav } from './view';
 
@@ -135,13 +135,14 @@ function renderLayoutPicker(): void {
   );
 }
 
-function renderStats(): void {
+/** `entrance` rolls every digit in; it only shows once the page is on screen. */
+function renderStats(entrance = false): void {
   const links = store.liveLinks();
   const folders = store.liveFolders().filter((f) => !f.isSystem);
   const done = links.filter((l) => l.status === 'done').length;
-  setOdometerValue(byId('statLinks'), links.length);
-  setOdometerValue(byId('statFolders'), folders.length);
-  setOdometerValue(byId('statDone'), done);
+  setOdometerValue(byId('statLinks'), links.length, entrance);
+  setOdometerValue(byId('statFolders'), folders.length, entrance);
+  setOdometerValue(byId('statDone'), done, entrance);
 }
 
 export function initTheme(): void {
@@ -163,10 +164,10 @@ let pushedEntry = false;
 export function openSettings(): void {
   const page = byId('settingsModal');
   if (page.classList.contains('show')) return;
-  renderStats();
   renderThemePicker();
   renderLayoutPicker();
   openModal(page);
+  renderStats(true);
   history.pushState({ bpSettings: true }, '');
   pushedEntry = true;
   renderNav();
