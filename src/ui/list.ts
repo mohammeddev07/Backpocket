@@ -17,7 +17,7 @@ import { askSemantic } from '../ai/semantic';
 import { openByokModal } from './aiUi';
 import { openLinkEditor, setEditorDeleteHandler } from './linkEditor';
 import { openMenu, type MenuItem } from './menu';
-import { collapseAndRemove, computeVelocityTilt, decodeHeadline } from './interactions';
+import { cancelDecode, collapseAndRemove, computeVelocityTilt, decodeHeadline } from './interactions';
 import { replay } from './motion';
 import { folderMenuItems } from './nav';
 import { showToast } from './toast';
@@ -558,6 +558,7 @@ function renderHeader(folders: Folder[]): void {
   const titleEl = byId('folderTitle');
   const crumbEl = byId('crumb');
   const actions = byId('headerActions');
+  cancelDecode(titleEl);
   titleEl.replaceChildren();
   crumbEl.replaceChildren();
   actions.replaceChildren();
@@ -609,7 +610,7 @@ function renderHeader(folders: Folder[]): void {
     shuffleBtn.append(svgIcon('shuffle'), document.createTextNode('Shuffle'));
     shuffleBtn.onclick = () => { view.shuffleSeed = Math.floor(Math.random() * 2 ** 31) + 1; renderMain(); };
     actions.appendChild(shuffleBtn);
-  } else {
+  } else if (view.mode !== 'queue') { // the queue writes its own greeting
     const label = view.mode === 'favorites' ? 'Favorites' : 'Library';
     if (view.navAnimating) decodeHeadline(titleEl, label);
     else titleEl.textContent = label;

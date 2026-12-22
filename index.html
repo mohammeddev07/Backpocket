@@ -604,14 +604,14 @@
     </div>
 
     <section aria-labelledby="settingsAppearanceTitle">
-      <h3 class="settings-group-title" id="settingsAppearanceTitle">Appearance</h3>
+      <h3 class="settings-group-title" id="settingsAppearanceTitle">General</h3>
       <div class="settings-group">
         <div class="settings-item settings-item-stack">
           <div class="settings-row-top">
-            <span class="settings-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-moon"/></svg></span>
+            <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-moon"/></svg></span>
             <span class="settings-text">
               <span class="settings-label" id="themeLabel">Theme</span>
-              <span class="settings-desc">Match your device or lock light or dark mode.</span>
+              <span class="settings-desc">Match your device, or always light or dark.</span>
             </span>
           </div>
           <div class="segmented settings-seg" role="radiogroup" aria-labelledby="themeLabel" id="themeSeg"></div>
@@ -621,7 +621,7 @@
             <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-grid"/></svg></span>
             <span class="settings-text">
               <span class="settings-label" id="layoutLabel">Library layout</span>
-              <span class="settings-desc">Choose compact list rows or a visual card grid.</span>
+              <span class="settings-desc">Compact rows or a card grid.</span>
             </span>
           </div>
           <div class="segmented settings-seg" role="radiogroup" aria-labelledby="layoutLabel" id="layoutSeg"></div>
@@ -629,20 +629,12 @@
       </div>
     </section>
 
-    <section id="settingsAccount" hidden aria-labelledby="settingsAccountTitle">
-      <h3 class="settings-group-title" id="settingsAccountTitle">Account</h3>
-      <div class="settings-group">
-        <p class="settings-item settings-desc" id="settingsAccountDesc"></p>
-        <div class="settings-rows" id="settingsAccountActions"></div>
-      </div>
-    </section>
-
     <section aria-labelledby="settingsRemindTitle">
       <h3 class="settings-group-title" id="settingsRemindTitle">Reminders</h3>
       <div class="settings-group">
         <label class="settings-item">
-          <span class="settings-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-bell"/></svg></span>
-          <span class="settings-text"><span class="settings-label">Forgotten save nudges</span><span class="settings-desc">A friendly nudge about links you saved but never opened, at most once a day.</span></span>
+          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-bell"/></svg></span>
+          <span class="settings-text"><span class="settings-label">Forgotten save nudges</span><span class="settings-desc">At most one a day, about saves you never opened.</span></span>
           <input type="checkbox" class="switch" role="switch" id="remindersToggle" />
         </label>
         <div class="settings-item settings-status-note reminders-meta" id="remindersMeta" hidden>
@@ -652,36 +644,41 @@
           </div>
           <p class="settings-desc" id="remindersStatus" aria-live="polite"></p>
         </div>
-        <button type="button" class="row-btn has-sub" id="remindersPreviewBtn" hidden>
-          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-play"/></svg></span>
+      </div>
+    </section>
+
+    <section id="settingsAi" aria-labelledby="settingsAiTitle">
+      <h3 class="settings-group-title" id="settingsAiTitle">AI</h3>
+      <div class="settings-group">
+        <div class="settings-item ai-status-row">
+          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg><span class="status-dot" id="aiStatusDot"></span></span>
           <span class="settings-text">
-            <span class="settings-label">Preview a reminder</span>
-            <span class="settings-desc">See how an in-app nudge looks right now.</span>
+            <span class="settings-label" id="aiStatusTitle">AI is off</span>
+            <span class="settings-desc" id="aiStatusText"></span>
+            <span class="settings-desc ai-usage-meta" id="aiUsageMeta" hidden></span>
           </span>
-          <svg class="icon row-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
-        </button>
+          <label class="switch-hit" id="aiToggleRow" hidden><input type="checkbox" class="switch" role="switch" id="aiEnabledToggle" aria-label="AI sorting, search and plans" aria-describedby="aiStatusTitle" /></label>
+        </div>
+        <p class="settings-item settings-desc ai-test-result" id="aiTestResult" role="status" aria-live="polite" hidden></p>
+        <div class="settings-rows is-inline" id="aiActions"></div>
+        <details class="settings-item ai-data-details" id="aiDataDetails">
+          <summary>What gets sent to Google Gemini</summary>
+          <p id="aiPrivacyNote"></p>
+          <ul class="ai-data-list">
+            <li><strong>Sort on save:</strong> link URL, title, shared caption, your note, your folder names, and a few titles of saves already in each folder as examples.</li>
+            <li><strong>Search by meaning and More like this:</strong> your search text, and the title, note, caption, tags, folder and URL of your saves.</li>
+            <li><strong>Folder plans:</strong> the folder name and the titles, notes and captions of saves in it, or the URL when a save has none of these.</li>
+            <li><strong>Reminders and weekly recap:</strong> titles, platforms and folders of the saves involved, the site and age of a save in a reminder, and which saves you opened in a recap.</li>
+            <li><strong>Your key:</strong> saved only in this browser and sent straight to Google, never through Backpocket's server.</li>
+          </ul>
+        </details>
+        <button type="button" class="row-btn ai-subtle-btn" id="aiRecheckBtn" hidden>Check shared access</button>
       </div>
     </section>
 
     <section aria-labelledby="settingsShareTitle">
-      <h3 class="settings-group-title" id="settingsShareTitle">Save from other apps</h3>
+      <h3 class="settings-group-title" id="settingsShareTitle">Save from anywhere</h3>
       <div class="settings-group">
-        <a class="row-btn has-sub" href="./iphone">
-          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-device"/></svg></span>
-          <span class="settings-text">
-            <span class="settings-label">iPhone share sheet</span>
-            <span class="settings-desc">Set up the free Apple Shortcut in about 2 minutes.</span>
-          </span>
-          <svg class="icon row-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
-        </a>
-        <div class="settings-item bookmarklet-item">
-          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-link"/></svg></span>
-          <span class="settings-text">
-            <span class="settings-label">Desktop bookmarklet</span>
-            <span class="settings-desc">Drag this button to your bookmarks bar, then click it on any webpage.</span>
-          </span>
-          <a class="bookmarklet" id="bookmarkletLink" href="#">Save to Backpocket</a>
-        </div>
         <button type="button" class="row-btn has-sub" id="installBtn" hidden>
           <span class="settings-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-download"/></svg></span>
           <span class="settings-text">
@@ -690,59 +687,32 @@
           </span>
           <svg class="icon row-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
         </button>
+        <a class="row-btn has-sub" href="./iphone">
+          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-device"/></svg></span>
+          <span class="settings-text">
+            <span class="settings-label">iPhone share sheet</span>
+            <span class="settings-desc">Set up a free Apple Shortcut in about 2 minutes.</span>
+          </span>
+          <svg class="icon row-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </a>
+        <div class="settings-item bookmarklet-item">
+          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-link"/></svg></span>
+          <span class="settings-text">
+            <span class="settings-label">Desktop bookmarklet</span>
+            <span class="settings-desc">Drag it to your bookmarks bar, then click it on any page.</span>
+          </span>
+          <a class="bookmarklet" id="bookmarkletLink" href="#">Save to Backpocket</a>
+        </div>
         <p class="settings-item settings-desc settings-status-note" id="installHint" hidden></p>
       </div>
     </section>
 
-    <section id="settingsAi" aria-labelledby="settingsAiTitle">
-      <h3 class="settings-group-title" id="settingsAiTitle">AI</h3>
-      <div class="settings-group">
-        <div class="settings-item ai-status-row">
-          <span class="status-dot" id="aiStatusDot" aria-hidden="true"></span>
-          <span class="settings-text">
-            <span class="settings-label" id="aiStatusTitle">AI is off</span>
-            <span class="settings-desc" id="aiStatusText"></span>
-            <span class="settings-desc ai-usage-meta" id="aiUsageMeta" hidden></span>
-          </span>
-        </div>
-        <label class="settings-item" id="aiToggleRow">
-          <span class="settings-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-sparkle"/></svg></span>
-          <span class="settings-text"><span class="settings-label">AI sorting, search and plans</span><span class="settings-desc">Auto-file Inbox saves, search by meaning, and build folder plans.</span></span>
-          <input type="checkbox" class="switch" role="switch" id="aiEnabledToggle" />
-        </label>
-        <p class="settings-item settings-desc ai-test-result" id="aiTestResult" role="status" aria-live="polite" hidden></p>
-        <div class="settings-rows" id="aiActions"></div>
-        <details class="settings-item ai-data-details" id="aiDataDetails">
-          <summary>What gets sent to Google Gemini</summary>
-          <p id="aiPrivacyNote"></p>
-          <ul class="ai-data-list">
-            <li><strong>Sort on save:</strong> link URL, title, shared caption, your note, and your folder names.</li>
-            <li><strong>Search by meaning:</strong> your search text (embeddings store titles, notes, tags and folder paths).</li>
-            <li><strong>Folder plans:</strong> titles, notes, captions and URLs of saves in that folder.</li>
-            <li><strong>Your key:</strong> saved only in this browser and sent straight to Google, never through Backpocket's server.</li>
-          </ul>
-        </details>
-        <button type="button" class="row-btn ai-subtle-btn" id="aiRecheckBtn" hidden>Check shared access</button>
-      </div>
-    </section>
-
-    <section aria-labelledby="settingsPrivacyTitle">
-      <h3 class="settings-group-title" id="settingsPrivacyTitle">Privacy</h3>
-      <div class="settings-group">
-        <label class="settings-item">
-          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span>
-          <span class="settings-text"><span class="settings-label">Use local icons only</span><span class="settings-desc">Skip favicon, thumbnail and title lookups so saved links are never sent to Google, YouTube or TikTok.</span></span>
-          <input type="checkbox" class="switch" role="switch" id="faviconPrivacyToggle" />
-        </label>
-      </div>
-    </section>
-
     <section aria-labelledby="settingsDataTitle">
-      <h3 class="settings-group-title" id="settingsDataTitle">Your data</h3>
+      <h3 class="settings-group-title" id="settingsDataTitle">Privacy &amp; data</h3>
       <div class="settings-group">
         <div class="settings-item data-notice">
-          <span class="settings-icon is-accent" id="dataNoticeIcon" aria-hidden="true"><svg class="icon"><use href="#i-device"/></svg></span>
-          <span class="settings-text"><span class="settings-label" id="dataNoticeTitle">Your data stays on your device</span><span class="settings-desc" id="dataNoticeText"></span></span>
+          <span class="settings-icon" id="dataNoticeIcon" aria-hidden="true"><svg class="icon"><use href="#i-device"/></svg></span>
+          <span class="settings-text"><span class="settings-label" id="dataNoticeTitle">Stored on this device</span><span class="settings-desc" id="dataNoticeText"></span></span>
         </div>
         <button type="button" class="row-btn has-sub" id="backupBtn" data-leaves-settings>
           <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg></span>
@@ -752,14 +722,26 @@
           </span>
           <svg class="icon row-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
         </button>
-        <a class="row-btn has-sub" href="./privacy">
+        <label class="settings-item">
           <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span>
+          <span class="settings-text"><span class="settings-label">Use local icons only</span><span class="settings-desc">Never look up icons, thumbnails or titles from Google, YouTube or TikTok.</span></span>
+          <input type="checkbox" class="switch" role="switch" id="faviconPrivacyToggle" />
+        </label>
+        <a class="row-btn has-sub" href="./privacy">
+          <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-clipboard"/></svg></span>
           <span class="settings-text">
             <span class="settings-label">Privacy policy</span>
             <span class="settings-desc">What Backpocket stores and where it lives.</span>
           </span>
           <svg class="icon row-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
         </a>
+      </div>
+    </section>
+
+    <section id="settingsAccount" hidden aria-labelledby="settingsAccountTitle">
+      <h3 class="settings-group-title" id="settingsAccountTitle">Account</h3>
+      <div class="settings-group">
+        <div class="settings-rows" id="settingsAccountActions"></div>
       </div>
     </section>
 
@@ -908,7 +890,7 @@
   <div class="nudge-head">
     <span class="nudge-logo" aria-hidden="true"><svg class="brand-mark"><use href="#brand-mark"/></svg></span>
     <span class="nudge-app">Backpocket</span>
-    <span class="nudge-when" id="nudgeWhen">now</span>
+    <span class="nudge-when">now</span>
     <button type="button" class="nudge-close" id="nudgeCloseBtn" aria-label="Dismiss reminder"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
   <div class="nudge-main">

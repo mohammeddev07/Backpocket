@@ -4,7 +4,7 @@ import { childrenOf } from '../data/tree';
 import type { Folder } from '../data/types';
 import { byId } from './dom';
 import { confirmDeleteFolder, openFolderModal, openMoveFolder } from './folderDialogs';
-import { setOdometerValue } from './interactions';
+import { setOdometerValue } from './odometer';
 import { type MenuItem } from './menu';
 import { closeModal } from './modal';
 import { replay } from './motion';
