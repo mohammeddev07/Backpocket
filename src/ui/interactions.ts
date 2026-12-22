@@ -172,61 +172,6 @@ export function initVelocityTiltButtons(): void {
   document.addEventListener('pointercancel', (e) => { if (e.pointerId === pointerId) end(); });
 }
 
-// ---- Number odometer ----
-
-/**
- * Renders a numeric string with per-digit vertical reels so each digit rolls
- * into place on change instead of swapping abruptly.
- */
-export function setOdometerValue(el: HTMLElement, value: string | number): void {
-  const next = String(value);
-  if (el.dataset.odoValue === next) return;
-  const prev = el.dataset.odoValue;
-  el.dataset.odoValue = next;
-
-  if (reducedMotion() || !/^\d+$/.test(next)) {
-    el.classList.remove('is-odometer');
-    el.textContent = next;
-    return;
-  }
-
-  // First render or digit count changed: rebuild digit reels and roll from 0 or previous digits.
-  const existingReels = el.querySelectorAll<HTMLElement>('.odo-reel');
-  const prevPadded = prev && /^\d+$/.test(prev) ? prev.padStart(next.length, '0').slice(-next.length) : null;
-
-  if (existingReels.length !== next.length) {
-    el.classList.add('is-odometer');
-    el.replaceChildren();
-
-    for (let i = 0; i < next.length; i++) {
-      const slot = document.createElement('span');
-      slot.className = 'odo-digit';
-      const val = document.createElement('span');
-      val.className = 'odo-val';
-      val.textContent = next[i];
-      const reel = document.createElement('span');
-      reel.className = 'odo-reel';
-      reel.setAttribute('aria-hidden', 'true');
-      const startDigit = prevPadded ? Number(prevPadded[i]) : 0;
-      reel.style.setProperty('--d', String(startDigit));
-      slot.append(val, reel);
-      el.appendChild(slot);
-    }
-    // Flush so the initial transform commits before rolling to the target digits.
-    void el.offsetHeight;
-  } else {
-    const vals = el.querySelectorAll<HTMLElement>('.odo-val');
-    for (let i = 0; i < next.length; i++) {
-      if (vals[i]) vals[i].textContent = next[i];
-    }
-  }
-
-  const reels = el.querySelectorAll<HTMLElement>('.odo-reel');
-  for (let i = 0; i < next.length; i++) {
-    if (reels[i]) reels[i].style.setProperty('--d', next[i]);
-  }
-}
-
 // ---- Text decode ----
 
 const DECODE_GLYPHS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -234,17 +179,16 @@ const decodeTimers = new WeakMap<HTMLElement, number>();
 
 /**
  * Scrambles letters and resolves them left-to-right into `text` on view transitions.
- * Sets `aria-label` immediately so screen readers never announce scrambled glyphs.
+ * Sets `aria-label` while it runs so screen readers never announce scrambled glyphs.
  */
 export function decodeHeadline(el: HTMLElement, text: string): void {
-  const prevRaf = decodeTimers.get(el);
-  if (prevRaf) cancelAnimationFrame(prevRaf);
-  el.setAttribute('aria-label', text);
+  cancelDecode(el);
 
   if (reducedMotion() || !text.trim()) {
     el.textContent = text;
     return;
   }
+  el.setAttribute('aria-label', text);
 
   const len = text.length;
   const duration = Math.min(420, Math.max(220, len * 24));
@@ -267,12 +211,20 @@ export function decodeHeadline(el: HTMLElement, text: string): void {
     if (progress < 1) {
       decodeTimers.set(el, requestAnimationFrame(step));
     } else {
+      cancelDecode(el);
       el.textContent = text;
-      decodeTimers.delete(el);
     }
   };
 
   decodeTimers.set(el, requestAnimationFrame(step));
+}
+
+/** Stops a running decode, which would otherwise overwrite whatever `el` shows next. */
+export function cancelDecode(el: HTMLElement): void {
+  const raf = decodeTimers.get(el);
+  if (raf) cancelAnimationFrame(raf);
+  decodeTimers.delete(el);
+  el.removeAttribute('aria-label');
 }
 
 // ---- Delete collapse ----

@@ -13,7 +13,6 @@ import type { Link } from '../data/types';
 import { domainOf } from '../platform';
 import { byId, plural } from './dom';
 import { linkVisual, openLink } from './list';
-import { closeModal } from './modal';
 import { showToast } from './toast';
 
 // "Forgotten save" reminders. Two delivery paths, no server:
@@ -123,9 +122,8 @@ function pauseNudgeTimer(): void {
   byId('nudgeBanner').classList.add('is-paused');
 }
 
-export function showNudge(link: Link | null, copy: { title: string; body: string }, isPreview = false): void {
+export function showNudge(link: Link | null, copy: { title: string; body: string }): void {
   const el = byId('nudgeBanner');
-  byId('nudgeWhen').textContent = isPreview ? 'preview' : 'now';
   byId('nudgeTitle').textContent = copy.title;
   byId('nudgeBody').textContent = copy.body;
 
@@ -148,7 +146,7 @@ export function showNudge(link: Link | null, copy: { title: string; body: string
     thumb.hidden = false;
     openBtn.hidden = false;
     openBtn.onclick = () => { openLink(link); hideNudge(); };
-    doneBtn.hidden = isPreview && !store.link(link.id);
+    doneBtn.hidden = false;
     doneBtn.onclick = () => {
       setStatus([link.id], 'done');
       hideNudge();
@@ -173,27 +171,6 @@ export function showNudge(link: Link | null, copy: { title: string; body: string
   const announce = byId('nudgeAnnounce');
   announce.textContent = '';
   setTimeout(() => { announce.textContent = 'Reminder: ' + copy.title + ' ' + copy.body; }, 100);
-}
-
-/** Shows a safe in-app preview without advancing cooldown or nudge history. */
-export function previewNudge(): void {
-  const now = Date.now();
-  const links = store.liveLinks();
-  const candidate = pickForgotten(links, now, MIN_AGE())
-    ?? links.find((l) => l.status !== 'done')
-    ?? links[0]
-    ?? null;
-  if (candidate) {
-    const fakeAgeLink = now - candidate.createdAt < MIN_AGE() * 86_400_000
-      ? { ...candidate, createdAt: now - (MIN_AGE() + 2) * 86_400_000 }
-      : candidate;
-    showNudge(candidate, nudgeCopy(fakeAgeLink, now), true);
-  } else {
-    showNudge(null, {
-      title: 'Your order is getting cold',
-      body: 'Once you save links and leave one unopened for ' + MIN_AGE() + ' days, friendly nudges like this will bring it back.',
-    }, true);
-  }
 }
 
 function initNudgeBanner(): void {
@@ -317,9 +294,7 @@ function renderStatus(mode: Mode = lastMode): void {
   lastMode = mode;
   const on = store.settings.remindersEnabled;
   const meta = byId('remindersMeta');
-  const previewBtn = byId('remindersPreviewBtn');
   meta.hidden = !on;
-  previewBtn.hidden = !on;
   meta.dataset.mode = on ? mode : '';
   if (!on) return;
 
@@ -345,10 +320,6 @@ export function initReminders(): void {
     renderStatus(await setBackground(toggle.checked, true));
     if (toggle.checked) void ensurePrepared();
   });
-  byId('remindersPreviewBtn').onclick = () => {
-    closeModal(byId('settingsModal'));
-    setTimeout(() => previewNudge(), 180);
-  };
   store.subscribe(() => { if (store.settings.remindersEnabled) renderStatus(lastMode); });
   // Re-arm background sync on load (no prompt), and nudge when returning to the app.
   void setBackground(store.settings.remindersEnabled, false).then(renderStatus);

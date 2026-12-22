@@ -75,7 +75,7 @@ test('guest BYOK onboarding, live key diagnostics, and zero calls to shared AI f
   await seed(page);
   await page.locator(info.project.name === 'mobile' ? '#meBtn' : '#tabSettings').click();
   await expect(page.locator('#settingsModal')).toHaveClass(/show/);
-  await expect(page.locator('#aiStatusTitle')).toHaveText('AI is off · Free local tools active');
+  await expect(page.locator('#aiStatusTitle')).toHaveText('AI is off');
 
   await page.getByRole('button', { name: 'Connect free Gemini key' }).click();
   await expect(page.locator('#byokModal')).toHaveClass(/show/);

@@ -75,8 +75,8 @@ function statusMeta(): { dot: string; title: string; desc: string; usage: string
     case 'server':
       return {
         dot: store.settings.aiEnabled ? 'synced' : 'local',
-        title: store.settings.aiEnabled ? 'On · Shared key (fallback)' : 'Paused · Shared key',
-        desc: 'You can switch to your own free Gemini key anytime for your own quota and direct calls.',
+        title: store.settings.aiEnabled ? 'On · Backpocket\'s key' : 'Paused · Backpocket\'s key',
+        desc: 'Switch to your own free Gemini key anytime for your own daily limit.',
         usage: AI_CONFIG.model,
       };
     case 'needs-key':
@@ -84,8 +84,8 @@ function statusMeta(): { dot: string; title: string; desc: string; usage: string
     default:
       return {
         dot: 'local',
-        title: 'AI is off · Free local tools active',
-        desc: 'Keyword search, natural-language filters, folders, Daily Queue and checklists all work without a key. Add a free Gemini key anytime for AI sorting and plans.',
+        title: 'AI is off',
+        desc: 'Everything else works without it. Add a free Gemini key to sort saves, search by meaning and build plans.',
         usage: '',
       };
   }
@@ -157,7 +157,7 @@ function renderAiSettings(): void {
   } else if (mode === 'byok' || mode === 'byok-error') {
     if (mode === 'byok-error') add('Fix key', () => openByokModal(), 'row-btn accent');
     add(testingInSettings ? 'Testing…' : 'Test connection', () => void runSettingsConnectionTest(), 'row-btn', testingInSettings);
-    add('Change key', () => openByokModal());
+    if (mode === 'byok') add('Change key', () => openByokModal());
     add('Remove key', () => {
       setByokKey(null);
       setTestResult(null);

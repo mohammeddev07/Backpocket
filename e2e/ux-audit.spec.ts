@@ -63,6 +63,13 @@ async function seedLibrary(page: Page): Promise<void> {
   await page.locator('.queue').waitFor();
 }
 
+/** Leaves Settings and comes back to the app, which is when a due reminder appears. */
+async function returnToApp(page: Page): Promise<void> {
+  await page.locator('#closeSettingsBtn').click();
+  await expect(page.locator('#settingsModal')).not.toHaveClass(/show/);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+}
+
 test('stacked modals: Escape in Folder Picker keeps Save Sheet open', async ({ page }) => {
   await seedLibrary(page);
   await page.locator('#tabAddBtn').click();
@@ -168,7 +175,18 @@ test('Settings shows live library stats, System/Light/Dark theme picker, and lay
   await expect(page.locator('#linksList')).toHaveClass(/is-grid/);
 });
 
-test('Reminders settings preview shows interactive nudge banner with Done + Undo and Escape dismiss', async ({ page }, info) => {
+test('Settings shows only what applies: no account actions as a guest, bookmarklet only with a mouse', async ({ page }, info) => {
+  await seedLibrary(page);
+  const mobile = info.project.name === 'mobile';
+  await page.locator(mobile ? '#meBtn' : '#tabSettings').click();
+  await expect(page.locator('#settingsModal')).toHaveClass(/show/);
+  await expect(page.locator('#settingsAccount')).toBeHidden();
+  await expect(page.locator('#aiEnabledToggle')).toBeHidden();
+  await expect(page.locator('#bookmarkletLink')).toBeVisible({ visible: !mobile });
+  await expect(page.locator('#faviconPrivacyToggle')).toBeVisible();
+});
+
+test('Turning on reminders shows an interactive nudge banner with Done + Undo and Escape dismiss', async ({ page }, info) => {
   await seedLibrary(page);
   await page.locator(info.project.name === 'mobile' ? '#meBtn' : '#tabSettings').click();
   await expect(page.locator('#settingsModal')).toHaveClass(/show/);
@@ -176,9 +194,8 @@ test('Reminders settings preview shows interactive nudge banner with Done + Undo
   await page.locator('#remindersToggle').click();
   await expect(page.locator('#remindersMeta')).toBeVisible();
   await expect(page.locator('#remindersPoolNote')).toContainText('1 forgotten save ready');
-  await expect(page.locator('#remindersPreviewBtn')).toBeVisible();
 
-  await page.locator('#remindersPreviewBtn').click();
+  await returnToApp(page);
   const banner = page.locator('#nudgeBanner');
   await expect(banner).toHaveClass(/show/);
   await expect(page.locator('#nudgeContext')).toContainText('Work');
@@ -190,6 +207,43 @@ test('Reminders settings preview shows interactive nudge banner with Done + Undo
   await expect(page.locator('#toast .toast-progress-bar')).toBeVisible();
   await page.locator('#toast .toast-close').click();
   await expect(page.locator('#toast')).not.toHaveClass(/show/);
+});
+
+test('Settings counts roll every digit in, zeros included, and land on the right number', async ({ page }, info) => {
+  await seedLibrary(page);
+  await page.locator(info.project.name === 'mobile' ? '#meBtn' : '#tabSettings').click();
+  for (const id of ['statLinks', 'statFolders', 'statDone']) {
+    const reel = page.locator(`#${id} .odo-reel`);
+    await expect(reel).toHaveCount(1);
+    expect(await reel.evaluate((el) => el.getAnimations().length), id + ' is rolling').toBe(1);
+  }
+  await expect(page.locator('#statLinks')).toHaveText('3');
+  await expect(page.locator('#statFolders')).toHaveText('2');
+  await expect(page.locator('#statDone')).toHaveText('1');
+});
+
+test('the page title always matches the view, even when switching mid-animation', async ({ page }) => {
+  await seedLibrary(page);
+  const title = page.locator('#folderTitle');
+  const settle = () => page.waitForTimeout(600); // longer than the title animation
+  await settle();
+  await expect(title).toHaveText('Hey there!');
+  await expect(title).toHaveAccessibleName('Hey there!');
+
+  await page.evaluate(() => {
+    document.getElementById('tabLibrary')!.click();
+    setTimeout(() => [...document.querySelectorAll<HTMLElement>('.folder-card-btn')].find((b) => b.textContent!.includes('Recipes'))!.click(), 80);
+  });
+  await settle();
+  await expect(title).toHaveText('Recipes');
+  await expect(title).toHaveAccessibleName('Recipes');
+
+  await page.evaluate(() => {
+    document.getElementById('tabLibrary')!.click();
+    setTimeout(() => document.getElementById('tabQueue')!.click(), 80);
+  });
+  await settle();
+  await expect(title).toHaveText('Hey there!');
 });
 
 test('Quick Jump command palette (Ctrl+K) filters and jumps to folders and handles empty state', async ({ page }) => {
@@ -257,7 +311,8 @@ test('direct card quick-actions, drag-to-folder filing, and checklist step remov
   await page.locator('.plan-step-del').first().click();
   await expect(page.locator('.plan-item')).toHaveCount(1);
   await expect(page.locator('#toast')).toContainText('Step removed');
-  await page.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+  // Earlier toasts can still be stacked behind this one, each with its own Undo.
+  await page.locator('.toast-card', { hasText: 'Step removed' }).getByRole('button', { name: 'Undo' }).click();
   await expect(page.locator('.plan-item')).toHaveCount(2);
 
   for (const cb of await page.locator('.plan-item input[type="checkbox"]').all()) {
@@ -309,7 +364,7 @@ for (const scheme of ['dark', 'light'] as const) {
     expect(await scan()).toEqual([]);
 
     await page.locator('#remindersToggle').click();
-    await page.locator('#remindersPreviewBtn').click();
+    await returnToApp(page);
     await expect(page.locator('#nudgeBanner')).toHaveClass(/show/);
     await page.waitForTimeout(550);
     expect(await scan()).toEqual([]);
