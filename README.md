@@ -50,7 +50,7 @@ The saves, titles and thumbnails in both are made up for the videos, and the tim
 1. Open **<https://backpocketapp.pages.dev/>**.
 2. Tap **+**, paste a link and tap **Save to Backpocket**. That's it, you're using it.
 3. Optional: install it (☰ menu → **Install app**) so it appears in your phone's share sheet.
-4. Optional: **Sign in with Google** to sync across devices and unlock AI.
+4. Optional: **Sign in with Google** to sync across devices. For AI, add your own free Gemini key in Settings, with or without an account.
 5. Optional: **Settings → Reminders** to get nudged about forgotten saves.
 
 ## Everything it does
@@ -65,7 +65,7 @@ The saves, titles and thumbnails in both are made up for the videos, and the tim
 - **Reminders and weekly recap** (opt-in): in the app on every device. Notifications while the app is closed work in Chrome on Android or a computer once the app is installed.
 - **Backup & import**: export a JSON backup or a bookmarks HTML file (the format every browser imports), and import either one.
 - **Sync** (signed in): offline-first. Every change saves on the device first and syncs when you're online.
-- **AI** (signed in, optional): sort on save, search by meaning, More like this, near-duplicate warnings, smarter reminder picks, AI-written nudges, weekly recap and folder plans. See [AI](#ai).
+- **AI** (optional, no account needed with your own free Gemini key): sort on save, search by meaning, More like this, near-duplicate warnings, smarter reminder picks, AI-written nudges, weekly recap and folder plans. See [AI](#ai).
 
 ## Share from other apps
 
@@ -109,7 +109,7 @@ The Shortcut opens **Safari**, not the home-screen app, and iOS keeps their stor
 
 ### Desktop
 
-**Settings → Save from other apps** has a bookmarklet. Drag it to your bookmarks bar, then click it on any page to save that page. Pasting a link anywhere in the app (outside a text field) opens it in the Save sheet, **N** starts a new save, and **/** jumps to search.
+**Settings → Save from anywhere** has a bookmarklet. Drag it to your bookmarks bar, then click it on any page to save that page. Pasting a link anywhere in the app (outside a text field) opens it in the Save sheet, **N** starts a new save, and **/** jumps to search.
 
 ## Reminders and weekly recap
 
@@ -122,11 +122,11 @@ Turn them on in **Settings → Reminders**. At most one nudge a day.
 
 ## AI
 
-AI is optional and needs a signed-in account. Guests get keyword search and everything else except AI. One switch in Settings turns it all off.
+AI is optional and works with or without an account. Anyone can connect their own free Gemini key; signed-in accounts on the allowlist can use the project's key instead. Without either, you get keyword search and everything else except AI. One switch in Settings turns it all off.
 
 - **Sort on save.** Saving never waits for AI: the link saves right away, then Gemini looks at the link, caption, note and your folder tree. If it's confident (≥ 0.8) and the folder exists, the link moves there with a toast ("Moved to Job › Interview · Undo · Change"). Otherwise the card shows a suggestion you can accept or reject. If you picked a folder yourself, AI never moves the link. It only fills in a title or tags when you left them empty.
 - **Search by meaning.** Keyword results appear as you type. Press Enter or tap **Ask** to search by meaning. Words like "tiktok" or "last week" become filters, and if semantic search fails you get the keyword results instead.
-- **More like this** (card ⋯ menu) and **near-duplicate warnings** (shortly after a save syncs) use the embeddings Backpocket already stores. They're database lookups, not AI calls.
+- **More like this** (card ⋯ menu) and **near-duplicate warnings** (shortly after a new save is embedded) use the embeddings Backpocket already stores. They're lookups, not AI calls: in the database when you're signed in and online, otherwise on the device (if you use your own Gemini key).
 - **Smarter reminder picks** also come from embeddings: forgotten saves ranked by how close they are to your recent saves.
 - **AI-written nudges**: one short call per nudge, prepared ahead of time so background notifications can use it too.
 - **Weekly recap**: one call a week writes the summary and picks.
@@ -136,9 +136,9 @@ AI is optional and needs a signed-in account. Guests get keyword search and ever
 
 | Account | How AI calls run |
 |---|---|
-| Guest | No AI. The app shows "Sign in to use AI". |
-| Signed in and on the allowlist | Through the `ai` Supabase Edge Function, using the project's Gemini key. |
-| Signed in, not on the allowlist | The app offers **Use your own free Gemini key** (from [Google AI Studio](https://aistudio.google.com/apikey)). The key stays in your browser, and calls go straight from the browser to Google, never through Backpocket's server or its quota. |
+| Guest | With **your own free Gemini key** (from [Google AI Studio](https://aistudio.google.com/apikey)). The key stays in your browser, and calls go straight from the browser to Google, never through Backpocket's server or its quota. Without a key, the app offers to connect one. |
+| Signed in and on the allowlist | Through the `ai` Supabase Edge Function, using the project's Gemini key. If you connect your own key, that is used instead. |
+| Signed in, not on the allowlist | With your own free Gemini key, the same way as a guest. |
 
 The model is Gemini 3.5 Flash-Lite with the lowest thinking level and structured JSON output. Embeddings use `gemini-embedding-2` at 768 dimensions. Both kinds of access share the same prompts, schemas and validation (`supabase/functions/_shared/`), so they behave the same.
 
@@ -146,7 +146,7 @@ Rate limits are token buckets in Postgres, so a burst across a minute boundary c
 
 ## Privacy
 
-- **Guests:** everything stays in your browser. Nothing is sent to a Backpocket server, because guests never talk to one. Settings shows a plain "Your data stays on your device" notice.
+- **Guests:** your saves are stored only in your browser. Nothing is sent to a Backpocket server, because guests never talk to one. If you connect your own Gemini key, AI features send data straight to Google (see AI below). Settings shows a plain "Stored on this device" notice.
 - **Signed in:** your folders, links and plans sync to a Supabase database (settings stay on the device), and the Settings notice says so. Row-level security means each account can only read its own rows.
 - **AI:** "AI features send the link, its caption and your note to Google Gemini." This note is shown in Settings and the first time you use AI. AI-written nudges and recaps send the titles, platforms and folder names of the saves involved.
 - **Your own Gemini key** is stored only on that device (`localStorage`) and is only ever sent to Google.
@@ -163,8 +163,9 @@ Rate limits are token buckets in Postgres, so a burst across a minute boundary c
 | `folders` | id, parentId, name, color, isSystem (Inbox), position, timestamps |
 | `links` | id, folderId, url, platform, title, note, sharedText (the shared caption), thumbnailUrl, tags, status, openedAt, aiMeta, timestamps |
 | `plans` | id, folderId, title, summary, items (`{text, done, linkIds}`), timestamps |
-| `meta` | settings, schema version, sync cursors, and reminder state (`nudgeAt`, `nudgeNext`, `nudgeHistory`, `recap`, `recapNotifiedAt`) |
+| `meta` | settings, schema version, sync cursors, reminder state (`nudgeAt`, `nudgeNext`, `nudgeHistory`, `recap`, `recapNotifiedAt`) and Daily Queue state (`queue`, `queueStreak`, `queueActivePlan`) |
 | `outbox` | rows changed locally that haven't been pushed to Supabase yet |
+| `vectors` | compact embeddings of your links, for on-device semantic search and similar-save lookups when you use your own Gemini key |
 
 Deletes are soft (`deletedAt`) so they can sync. A few small things stay in `localStorage`: `backpocket_theme` (read before first paint), `backpocket-auth` (the Supabase session), and `backpocket_gemini_key` plus its rate-limit counters if you bring your own key.
 
