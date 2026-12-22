@@ -2048,6 +2048,8 @@ button:active { transition-duration: var(--dur-press); }
     border-radius: var(--radius-xs); background: rgba(26, 13, 0, .14); color: var(--accent-ink);
     font: 700 var(--text-2xs)/1.2 var(--font-sans); text-align: center;
   }
+  /* Drawn here, not in the markup, so the button's visible text still matches its name. */
+  .side-add-kbd::before { content: attr(data-key); }
   .tab-add:active { transform: scale(.97); }
   #tabQueue { order: 2; } #tabInbox { order: 3; } #tabLibrary { order: 4; } #tabRevisit { order: 5; }
   .tab {
