@@ -250,8 +250,11 @@ export function openCommandPalette(): void {
 export function initCommandPalette(): void {
   const modal = byId('cmdModal');
   const input = byId<HTMLInputElement>('cmdInput');
+  const mac = isMac();
   const kbdHint = document.getElementById('sideCmdKbd');
-  if (kbdHint) kbdHint.textContent = isMac() ? '⌘K' : 'Ctrl K';
+  if (kbdHint) kbdHint.textContent = mac ? '⌘K' : 'Ctrl K';
+  const settingsKbd = document.getElementById('settingsCmdKbd');
+  if (settingsKbd && !mac) settingsKbd.innerHTML = '<kbd>Ctrl</kbd> <kbd>K</kbd>';
 
   document.getElementById('tabCommand')?.addEventListener('click', openCommandPalette);
 
