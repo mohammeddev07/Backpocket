@@ -1,5 +1,6 @@
 import { createLink, findDuplicate, inboxId } from '../actions';
 import { APP_CONFIG } from '../config';
+import { cut, TITLE_MAX } from '../data/limits';
 import { fetchOembed, supportsOembed, type EmbedInfo } from '../data/oembed';
 import { getAutoRules, suggestFolderLocally } from '../data/rules';
 import { inferTitleFromUrl } from '../data/urlMeta';
@@ -15,6 +16,7 @@ import { pickFolder, setPickerButton } from './folderPicker';
 import { fallbackTile, openLink } from './list';
 import { closeModal, openModal } from './modal';
 import { flyTo, replay } from './motion';
+import { checkNote, clearNoteError } from './noteField';
 import { createTagInput, type TagInput } from './tagInput';
 import { showToast } from './toast';
 import { setRenderer, view } from './view';
@@ -75,6 +77,7 @@ function resetSaveForm(): void {
   pendingSharedText = null;
   previewOembed = null;
   clearError();
+  clearNoteError(noteInput, byId('noteError'));
   hideDup();
   byId('saveFolderHint').hidden = true;
   updatePasteButton();
@@ -254,6 +257,7 @@ function onSave(force = false): void {
   const result = normalizeUrlInput(urlInput.value);
   if (result.error !== undefined) { showError(result.error); urlInput.focus(); return; }
   clearError();
+  if (!checkNote(noteInput, byId('noteError'))) return;
   const dup = findDuplicate(result.url);
   if (dup && !force) { showDup(dup, result.url); return; }
   doSave(result.url);
@@ -284,11 +288,11 @@ export function applySharedPayload(payload: SharedPayload): void {
     return;
   }
   const title = usableSharedTitle(payload.title);
-  if (title) titleInput.value = title;
+  if (title) titleInput.value = cut(title, TITLE_MAX);
   // Keep the caption the app sent (minus a bare URL) for search and AI.
   const caption = [payload.title, payload.text, payload.urlParam]
     .filter((s) => s && s !== payload.url && !/^https?:\/\/\S+$/i.test(s)).join('\n').trim();
-  pendingSharedText = caption ? caption.slice(0, 2000) : null;
+  pendingSharedText = cut(caption, 2000) || null;
   openSaveSheet(payload.url);
 }
 
@@ -349,7 +353,7 @@ export function initSaveBox(): void {
   noteInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSave(); }
   });
-  noteInput.addEventListener('input', updateFolderHint);
+  noteInput.addEventListener('input', () => { clearNoteError(noteInput, byId('noteError')); updateFolderHint(); });
 
   byId('dupSaveAnywayBtn').onclick = () => onSave(true);
   byId('dupDismissBtn').onclick = hideDup;

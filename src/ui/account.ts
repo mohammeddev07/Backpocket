@@ -7,7 +7,7 @@ import { countLive, hasGuestData, mergeGuestIntoAccount } from '../data/accountM
 import { freshInboxSnapshot } from '../data/migrate';
 import { store } from '../data/store';
 import {
-  adoptAccount, fetchAccount, installSyncTriggers, linkedUserId, onSyncState, requestSync, setSyncState,
+  adoptAccount, fetchAccount, installSyncTriggers, linkedUserId, onSyncState, retrySync, setSyncState,
   startSync, stopSync, syncState, unlinkAccount, type SyncState,
 } from '../data/sync';
 import { isIos, isStandalone } from '../platform';
@@ -68,7 +68,7 @@ function renderStatus(s: SyncState = syncState()): void {
     b.className = 'text-btn inline';
     b.textContent = label;
     b.onclick = fn;
-    el.append(' · ', b);
+    el.append(b);
   };
   el.dataset.status = s.status;
   byId('storageDot').dataset.status = s.status;
@@ -82,9 +82,9 @@ function renderStatus(s: SyncState = syncState()): void {
     case 'syncing': text(s.message || 'Syncing…'); break;
     case 'synced': text('Synced · ' + (s.lastSyncedAt ? relativeTime(s.lastSyncedAt) : 'just now')); break;
     case 'offline': text('Offline - changes will sync'); break;
-    case 'error': text('Sync paused'); action('Retry', () => requestSync(0)); break;
+    case 'error': text((s.refused && s.message) || 'Sync paused'); action('Retry', retrySync); break;
   }
-  if (s.message && s.status === 'error') el.title = s.message; else el.removeAttribute('title');
+  if (s.message && s.status === 'error' && !s.refused) el.title = s.message; else el.removeAttribute('title');
 }
 
 // ---- Settings: account card and Account section ----

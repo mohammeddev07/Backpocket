@@ -1,3 +1,5 @@
+import { cut } from '../data/limits';
+
 // Free-form tag field: chips + text input with autocomplete from existing tags.
 // Enter/comma adds a tag, Backspace on an empty field removes the last one.
 
@@ -10,7 +12,7 @@ export interface TagInput {
 let counter = 0;
 
 export function normalizeTag(raw: string): string {
-  return raw.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, '-').slice(0, 40);
+  return cut(raw.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, '-'), 40);
 }
 
 export function createTagInput(container: HTMLElement, opts: {
@@ -123,7 +125,8 @@ export function createTagInput(container: HTMLElement, opts: {
   renderChips();
   return {
     get: () => { if (input.value.trim()) add(input.value); return tags.slice(); },
-    set: (t) => { tags = [...new Set(t.map(normalizeTag).filter(Boolean))]; input.value = ''; renderChips(); closeList(); },
+    // Tags as saved: tidying them here would change a link that is only opened and saved.
+    set: (t) => { tags = [...new Set(t)]; input.value = ''; renderChips(); closeList(); },
     focus: () => input.focus(),
   };
 }

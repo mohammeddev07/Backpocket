@@ -1,3 +1,4 @@
+import { cut } from './limits';
 import type { PlatformLabel } from './types';
 
 // Free title + thumbnail lookups. YouTube and TikTok both serve oEmbed with
@@ -28,7 +29,7 @@ export async function fetchOembed(url: string, platform: PlatformLabel, opts: { 
     const res = await f(endpoint, { signal: ctrl.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
     if (!res.ok) return null;
     const data = await res.json() as { title?: unknown; thumbnail_url?: unknown };
-    const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, 300) : null;
+    const title = typeof data.title === 'string' && data.title.trim() ? cut(data.title.trim(), 300) : null;
     const thumb = typeof data.thumbnail_url === 'string' && /^https:\/\//.test(data.thumbnail_url) ? data.thumbnail_url : null;
     return { title, thumbnailUrl: thumb };
   } catch {

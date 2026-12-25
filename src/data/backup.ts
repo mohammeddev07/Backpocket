@@ -1,5 +1,6 @@
 import { detectPlatform } from '../platform';
 import { isUuid, uid } from './ids';
+import { isStorableTime } from './limits';
 import { COLORS, convertV1, isV1Data, V1_ROOT_ID } from './migrate';
 import { childrenOf } from './tree';
 import type { Folder, Link, Plan, Snapshot } from './types';
@@ -79,6 +80,13 @@ function webLinksOnly(b: ImportBundle): ImportBundle {
   return { ...b, links, skippedUnsafe: b.links.length - links.length };
 }
 
+/** ADD_DATE is in seconds, but some tools write milliseconds or microseconds. A future time means the unit was misread. */
+function timeFromAddDate(v: string | null, now: number): number {
+  const n = parseInt(v || '', 10);
+  const ms = n < 1e11 ? n * 1000 : n < 1e14 ? n : Math.floor(n / 1000);
+  return ms > 0 && ms <= now ? ms : now;
+}
+
 // Bookmark HTML is old and browsers are lenient about how a folder's <DL>
 // nests relative to its <DT><H3> header, so this checks both the "as a
 // child" and "as a following sibling" shapes rather than assuming one.
@@ -108,10 +116,9 @@ export function parseBookmarksHtml(html: string, now = Date.now()): ImportBundle
       } else if (a) {
         const href = a.getAttribute('href');
         if (href) {
-          const addDate = a.getAttribute('add_date');
           links.push(mkLink({
             url: href, folderId: parentFolderId, title: (a.textContent || '').trim() || null,
-            createdAt: addDate ? parseInt(addDate, 10) * 1000 : now,
+            createdAt: timeFromAddDate(a.getAttribute('add_date'), now),
           }, now));
         }
       }
@@ -156,7 +163,8 @@ function validateEntries(obj: { folders: unknown[]; links: unknown[] }): string 
 /** Parses a .json backup (v1 or v2). */
 export function parseBackupJson(text: string, now = Date.now()): { bundle: ImportBundle } | { error: string } {
   let obj: unknown;
-  try { obj = JSON.parse(text); } catch { return { error: 'That file is not valid JSON.' }; }
+  // Postgres can't store NUL characters.
+  try { obj = JSON.parse(text, (_key, v) => (typeof v === 'string' ? v.replaceAll('\0', '') : v)); } catch { return { error: 'That file is not valid JSON.' }; }
   if (!obj || typeof obj !== 'object') return { error: 'Not a valid JSON object.' };
   const o = obj as Record<string, unknown>;
   if (!Array.isArray(o.folders)) return { error: 'Missing or invalid "folders" list.' };
@@ -165,9 +173,10 @@ export function parseBackupJson(text: string, now = Date.now()): { bundle: Impor
   if (entryError) return { error: entryError };
 
   if (typeof o.schemaVersion === 'number' && o.schemaVersion >= 2) {
+    const created = (row: { createdAt: unknown }) => (isStorableTime(row.createdAt) && row.createdAt ? row.createdAt : now);
     const folders = (o.folders as Folder[]).filter((f) => f.deletedAt == null).map((f, i) => ({
       ...mkFolder(f.id, f.name, f.parentId ?? null, !!f.isSystem, typeof f.position === 'number' ? f.position : i, now, f.color || COLORS[0]),
-      createdAt: f.createdAt || now,
+      createdAt: created(f),
     }));
     let system = folders.find((f) => f.isSystem);
     if (!system) {
@@ -176,13 +185,14 @@ export function parseBackupJson(text: string, now = Date.now()): { bundle: Impor
     }
     const systemId = system.id;
     const links = (o.links as Link[]).filter((l) => l.deletedAt == null).map((l) => ({
-      ...mkLink({ url: l.url, folderId: l.folderId || systemId, title: l.title ?? null, createdAt: l.createdAt || now }, now),
+      ...mkLink({ url: l.url, folderId: l.folderId || systemId, title: l.title ?? null, createdAt: created(l) }, now),
       id: l.id, titleSource: l.titleSource ?? (l.title ? 'user' as const : null), note: l.note ?? null, sharedText: l.sharedText ?? null, thumbnailUrl: l.thumbnailUrl ?? null,
       tags: Array.isArray(l.tags) ? l.tags : [], status: l.status === 'done' ? 'done' as const : 'unread' as const, favorite: !!l.favorite,
-      openedAt: l.openedAt ?? null, platform: l.platform || detectPlatform(l.url),
+      openedAt: isStorableTime(l.openedAt) ? l.openedAt : null, platform: l.platform || detectPlatform(l.url),
     }));
     const plans = Array.isArray(o.plans)
       ? (o.plans as Plan[]).filter((p) => p && typeof p.id === 'string' && Array.isArray(p.items) && p.deletedAt == null)
+        .map((p) => ({ ...p, createdAt: created(p) }))
       : [];
     return { bundle: webLinksOnly({ folders, links, plans, systemId }) };
   }
@@ -209,24 +219,27 @@ export interface MergeResult {
   skippedDup: number;
 }
 
+// An id from a backup is only kept when this device already has a row with it.
+// Any other may belong to another account, and the server refuses those.
+
 /**
- * Adds imported folders/links alongside what's already here. Folder ids that
- * collide with an existing one (or aren't UUIDs) are regenerated and every
- * reference remapped, so an import never overwrites an existing folder.
+ * Adds imported folders/links alongside what's already here (`current` includes
+ * deleted rows). Folders get a fresh id, with every reference remapped, unless
+ * theirs is a deleted folder here, so an import never overwrites an existing one.
  * Links that exactly match an existing one (same folder, same normalized URL)
  * are skipped rather than duplicated.
  */
 export function mergeImport(current: Snapshot, incoming: ImportBundle, target: ImportTarget, now = Date.now()): MergeResult {
-  const existingIds = new Set(current.folders.map((f) => f.id));
+  const deletedIds = new Set(current.folders.filter((f) => f.deletedAt != null).map((f) => f.id));
   const idMap = new Map<string, string>([[incoming.systemId, target.systemId]]);
   const newFolders: Folder[] = [];
   for (const f of incoming.folders) {
     if (f.id === incoming.systemId) continue;
-    const newId = existingIds.has(f.id) || !isUuid(f.id) || idMap.has(f.id) ? uid() : f.id;
+    const newId = deletedIds.has(f.id) && isUuid(f.id) && !idMap.has(f.id) ? f.id : uid();
     idMap.set(f.id, newId);
     newFolders.push({ ...f, id: newId, isSystem: false, createdAt: f.createdAt || now, updatedAt: now, deletedAt: null });
   }
-  const topSiblings = current.folders.filter((f) => f.parentId === target.topParentId);
+  const topSiblings = current.folders.filter((f) => f.deletedAt == null && f.parentId === target.topParentId);
   let pos = topSiblings.length ? Math.max(...topSiblings.map((f) => f.position)) + 1 : 0;
   for (const nf of newFolders) {
     const mapped = nf.parentId ? idMap.get(nf.parentId) : undefined;
@@ -237,7 +250,7 @@ export function mergeImport(current: Snapshot, incoming: ImportBundle, target: I
   let addedLinks = 0, skippedDup = 0;
   const newLinks: Link[] = [];
   const linkIdMap = new Map<string, string>();
-  const existingByKey = new Map(current.links.map((l) => [l.folderId + '\n' + normalizeUrl(l.url), l.id]));
+  const existingByKey = new Map(current.links.filter((l) => l.deletedAt == null).map((l) => [l.folderId + '\n' + normalizeUrl(l.url), l.id]));
   for (const l of incoming.links) {
     const folderId = idMap.get(l.folderId) || target.systemId;
     const key = folderId + '\n' + normalizeUrl(l.url);
@@ -263,35 +276,37 @@ export function mergeImport(current: Snapshot, incoming: ImportBundle, target: I
 
 /**
  * Rows to write for "Replace everything": every current row soft-deleted
- * (so the deletion syncs), then the incoming rows. The incoming system folder
- * maps onto ours; non-UUID ids get fresh UUIDs.
+ * (so the deletion syncs), then the incoming rows. `current` includes deleted
+ * rows, whose ids are ours too. The incoming system folder maps onto ours.
  */
 export function replaceImport(current: Snapshot, incoming: ImportBundle, target: ImportTarget, now = Date.now()): Snapshot {
   const idMap = new Map<string, string>([[incoming.systemId, target.systemId]]);
-  const fid = (id: string) => {
-    if (!idMap.has(id)) idMap.set(id, isUuid(id) ? id : uid());
-    return idMap.get(id)!;
+  const ownId = (rows: Array<{ id: string }>) => {
+    const own = new Set(rows.map((r) => r.id));
+    return (id: string) => (own.has(id) && isUuid(id) && id !== target.systemId ? id : uid());
   };
+  const [folderId, linkId, planId] = [current.folders, current.links, current.plans].map(ownId);
+  for (const f of incoming.folders) if (!idMap.has(f.id)) idMap.set(f.id, folderId(f.id));
   const keepIds = new Set<string>();
   const folders: Folder[] = incoming.folders.filter((f) => f.id !== incoming.systemId).map((f) => {
-    const id = fid(f.id);
+    const id = idMap.get(f.id)!;
     keepIds.add(id);
-    const parent = f.parentId && f.parentId !== incoming.systemId ? fid(f.parentId) : target.topParentId;
+    const parent = f.parentId && f.parentId !== incoming.systemId ? idMap.get(f.parentId) ?? target.topParentId : target.topParentId;
     return { ...f, id, parentId: parent, isSystem: false, updatedAt: now, deletedAt: null };
   });
   const linkIdMap = new Map<string, string>();
   const links: Link[] = incoming.links.map((l) => {
-    const id = isUuid(l.id) ? l.id : uid();
+    const id = linkId(l.id);
     linkIdMap.set(l.id, id);
     keepIds.add(id);
-    return { ...l, id, folderId: fid(l.folderId), updatedAt: now, deletedAt: null };
+    return { ...l, id, folderId: idMap.get(l.folderId) ?? target.systemId, updatedAt: now, deletedAt: null };
   });
   const plans: Plan[] = incoming.plans.map((p) => {
-    const id = isUuid(p.id) ? p.id : uid();
+    const id = planId(p.id);
     keepIds.add(id);
     return {
-      ...p, id, folderId: fid(p.folderId), updatedAt: now, deletedAt: null,
-      items: p.items.map((it) => ({ ...it, linkIds: it.linkIds.map((x) => linkIdMap.get(x) || x) })),
+      ...p, id, folderId: idMap.get(p.folderId) ?? target.systemId, updatedAt: now, deletedAt: null,
+      items: p.items.map((it) => ({ ...it, linkIds: it.linkIds.map((x) => linkIdMap.get(x)).filter((x): x is string => !!x) })),
     };
   });
   const gone = <T extends { id: string; deletedAt: number | null }>(rows: T[]) =>

@@ -55,6 +55,6 @@ export default defineConfig({
   ],
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.ts', 'supabase/functions/_shared/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'supabase/functions/_shared/**/*.test.ts', 'supabase/tests/**/*.test.ts'],
   },
 });

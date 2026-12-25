@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { cut, isStorableTime, TITLE_MAX } from './limits';
 import { normalizeUrl } from './normalizeUrl';
 import type { Folder, Kind, Link, Plan, RowByKind } from './types';
 
@@ -12,7 +13,8 @@ const COLUMNS: Record<Kind, string> = {
   plans: 'id,folder_id,title,summary,items,model,created_at,updated_at,deleted_at,synced_at',
 };
 
-const iso = (v: number | null | undefined): string | null => (v == null ? null : new Date(v).toISOString());
+/** A time that can't be stored goes up as text the server refuses: any date in its place could win over a newer edit. */
+const iso = (v: number | null | undefined): string | null => (v == null ? null : isStorableTime(v) ? new Date(v).toISOString() : 'not a date');
 /** timestamptz -> ms. Trims microseconds, which some engines won't parse. */
 export function msFromIso(s: string | null | undefined): number | null {
   if (!s) return null;
@@ -22,26 +24,49 @@ export function msFromIso(s: string | null | undefined): number | null {
 
 type ServerRow = Record<string, unknown>;
 
-export function toServer<K extends Kind>(kind: K, row: RowByKind[K], userId: string): ServerRow {
+/** The server takes 8 KB of AI details as jsonb, which can be larger than the JSON; a bigger one is left out. */
+function fitAiMeta(meta: Link['aiMeta']): Link['aiMeta'] {
+  return meta && new TextEncoder().encode(JSON.stringify(meta)).length > 6144 ? null : meta;
+}
+
+/** Deleted rows go up without their text, so a delete always frees space. Undo pushes this device's full copy. */
+function withoutText<K extends Kind>(kind: K, row: RowByKind[K]): RowByKind[K] {
+  const blank = {
+    folders: { name: 'x', color: '' },
+    links: { title: null, titleSource: null, note: null, sharedText: null, thumbnailUrl: null, tags: [], aiMeta: null },
+    plans: { title: '', summary: '', items: [] },
+  }[kind];
+  return { ...row, ...blank };
+}
+
+/**
+ * Only machine-made text is shortened to fit. What a person may have typed goes up whole: if it is
+ * too long the server refuses the row, which keeps the full text waiting on this device.
+ */
+export function toServer<K extends Kind>(kind: K, source: RowByKind[K], userId: string): ServerRow {
+  const row = source.deletedAt == null ? source : withoutText(kind, source);
   const base = {
     id: row.id, user_id: userId,
-    created_at: iso(row.createdAt), updated_at: iso(row.updatedAt), deleted_at: iso(row.deletedAt),
+    created_at: iso(isStorableTime(row.createdAt) ? row.createdAt : row.updatedAt), updated_at: iso(row.updatedAt), deleted_at: iso(row.deletedAt),
   };
   if (kind === 'folders') {
     const f = row as Folder;
-    return { ...base, parent_id: f.parentId, name: f.name.slice(0, 200) || 'Untitled', color: f.color, is_system: f.isSystem, position: f.position };
+    return { ...base, parent_id: f.parentId, name: f.name || 'Untitled', color: cut(f.color, 40), is_system: f.isSystem, position: f.position };
   }
   if (kind === 'links') {
     const l = row as Link;
+    const fetched = l.titleSource === 'oembed' || l.titleSource === 'ai';
     return {
-      ...base, folder_id: l.folderId, url: l.url, normalized_url: normalizeUrl(l.url), platform: l.platform,
-      title: l.title, title_source: l.titleSource, note: l.note, shared_text: l.sharedText,
-      thumbnail_url: l.thumbnailUrl, tags: l.tags, status: l.status, favorite: !!l.favorite, opened_at: iso(l.openedAt), ai_meta: l.aiMeta,
+      ...base, folder_id: l.folderId, url: l.url, normalized_url: normalizeUrl(l.url), platform: cut(l.platform, 100),
+      title: fetched ? cut(l.title, TITLE_MAX) : l.title, title_source: l.titleSource, note: l.note, shared_text: cut(l.sharedText, 5000),
+      // A shortened URL would only be a broken one.
+      thumbnail_url: l.thumbnailUrl && l.thumbnailUrl.length > 4000 ? null : l.thumbnailUrl,
+      tags: l.tags, status: l.status, favorite: !!l.favorite, opened_at: iso(l.openedAt), ai_meta: fitAiMeta(l.aiMeta),
     };
   }
   const p = row as Plan;
   return {
-    ...base, folder_id: p.folderId, title: p.title, summary: p.summary, model: p.model,
+    ...base, folder_id: p.folderId, title: cut(p.title, 300), summary: cut(p.summary, 4000), model: cut(p.model, 100),
     items: p.items.map((it) => ({ id: it.id, text: it.text, done: it.done, link_ids: it.linkIds })),
   };
 }
@@ -78,7 +103,8 @@ export function fromServer<K extends Kind>(kind: K, r: ServerRow): RowByKind[K] 
   } satisfies Plan as RowByKind[K];
 }
 
-const CHUNK = 200;
+/** Most rows in one upload. */
+export const CHUNK = 200;
 
 export async function upsertRows<K extends Kind>(sb: SupabaseClient, kind: K, rows: RowByKind[K][], userId: string): Promise<void> {
   for (let i = 0; i < rows.length; i += CHUNK) {
@@ -86,6 +112,35 @@ export async function upsertRows<K extends Kind>(sb: SupabaseClient, kind: K, ro
     const { error } = await sb.from(kind).upsert(chunk, { onConflict: 'id' });
     if (error) throw error;
   }
+}
+
+/** Which of these ids the server already has, to tell edits from new rows. */
+export async function knownIds(sb: SupabaseClient, kind: Kind, ids: string[]): Promise<Set<string>> {
+  const PAGE = 100; // the ids travel in the URL, which has a length limit
+  const known = new Set<string>();
+  for (let i = 0; i < ids.length; i += PAGE) {
+    const { data, error } = await sb.from(kind).select('id').in('id', ids.slice(i, i + PAGE));
+    if (error) throw error;
+    for (const r of data || []) known.add(String(r.id));
+  }
+  return known;
+}
+
+/** Which account limit refused a write: too many rows stored, or too many changes today. */
+export function isLimitError(e: unknown): 'rows' | 'changes' | null {
+  const code = (e as { code?: string } | null)?.code;
+  return code === 'BP001' ? 'rows' : code === 'BP002' ? 'changes' : null;
+}
+
+/**
+ * True when a row itself is at fault, so sending it again won't help: it broke a column rule, holds a
+ * value Postgres can't read (class 22), or its id belongs to another account.
+ */
+export function isInvalidRow(e: unknown): boolean {
+  const { code = '', message = '' } = (e ?? {}) as { code?: string; message?: string };
+  // An expired session is 42501 too ("permission denied"), and that is not about the row.
+  return code === '23514' || /^22\w{3}$/.test(code)
+    || (code === '42501' && /row-level security|You do not have access to this folder/.test(message));
 }
 
 /**

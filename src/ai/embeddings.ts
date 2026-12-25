@@ -3,7 +3,7 @@ import { embedDocumentText, textHash } from '@shared/prompts.ts';
 import { currentUser } from '../cloud/auth';
 import { getSupabase } from '../cloud/supabase';
 import { store } from '../data/store';
-import { onSyncState, syncState } from '../data/sync';
+import { onSyncState, serverCurrent, syncState } from '../data/sync';
 import { pathLabel } from '../data/tree';
 import type { Folder, Link } from '../data/types';
 import { domainOf } from '../platform';
@@ -60,7 +60,7 @@ async function run(): Promise<void> {
   const user = currentUser();
   const localOnly = !user && aiMode() === 'byok';
   if (running || !aiReady()) return;
-  if (!localOnly && (!user || syncState().status !== 'synced')) return;
+  if (!localOnly && (!user || !serverCurrent(syncState()))) return;
   if (Date.now() < pausedUntil) { scheduleEmbeddings(0); return; }
   running = true;
   let more = false;
@@ -110,7 +110,7 @@ async function run(): Promise<void> {
 
 export function initEmbeddings(): void {
   onSyncState((s) => {
-    if (s.status === 'synced') scheduleEmbeddings(3000);
+    if (serverCurrent(s)) scheduleEmbeddings(3000);
     // Forget cached hashes when the account goes away.
     if (s.status === 'local' || s.status === 'signed-out') { serverHashes = null; hashesForUser = null; }
   });
