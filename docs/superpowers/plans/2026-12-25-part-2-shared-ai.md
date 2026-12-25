@@ -41,6 +41,7 @@
 - **One job row per link** instead of a list of links per job. Batches of up to 50 are formed when claiming. De-duplication is then a plain unique key.
 - **Links saved straight into a folder** call the model only when they have no title. Tags are filled in the same reply. Calling it for missing tags alone would spend most of a person's 20 calls.
 - **Only links created in the last 7 days** get a sort job by themselves. Older imported links are embedded, and the weekly sort handles them.
+- **Own Gemini key as a fallback (owner's decision, 2026-12-25).** Cloudflare is always used first. When the server answers with a limit, personal or service-wide, the app sorts the waiting saves and writes the recap with the person's own Gemini key, if they added one. Without a key they wait for the reset. This runs only while the app is open, because the key exists only on the device. Search by meaning can't fall back, because Gemini and Cloudflare vectors aren't comparable; it falls back to keyword search.
 - **Old limiter tables stay** until Part 3, unused, so the function can be rolled back.
 - **`links.embedding` and `links.embedding_hash` are both dropped.** Old app versions then fail while reading hashes, before they spend anyone's Gemini calls on embeddings nobody uses.
 
@@ -50,7 +51,8 @@
 2. A person declines, turns AI off, or signs out while jobs wait: nothing more is sent, and their jobs are gone.
 3. Someone imports 5,000 links or agrees with a full library: new saves by them and by everyone else still go first.
 4. The model returns prose around JSON, a folder number that doesn't exist, or instructions copied from a caption: the link stays put or gets a suggestion, never an invented folder.
-5. The limit is reached at 23:59 UTC, or the device clock is wrong: the pop-up shows the server's reset time, and the job runs after it.
+5. The Gemini fallback sorts a link while its server job still waits: the job must not sort it a second time after the reset.
+6. The limit is reached at 23:59 UTC, or the device clock is wrong: the pop-up shows the server's reset time, and the job runs after it.
 
 ## File map
 
@@ -224,7 +226,7 @@ function runJobs(deps: { db: Db; ai: Upstream; now?: () => number; rand?: () => 
 
 Someone who hasn't agreed, or has AI off, gets 403 `not_agreed` for the first three. A limit is 429 with `{ code: 'limit', scope, resets_at }`.
 
-Per claimed batch: load links and drop missing ones; check again, right before anything is sent, that each person still has AI on; skip links whose stored hash and model are current; charge and embed the rest in one call; then for each `sort` job vote, or charge and call the model if the vote is null, the link has no title, or the job is `forced`; then `apply_sort`. Jobs created less than 10 minutes ago use the live budget, others the batch budget.
+Per claimed batch: load links and drop missing ones; check again, right before anything is sent, that each person still has AI on; skip links whose stored hash and model are current; charge and embed the rest in one call; then skip a `sort` job that isn't `forced` if the link's `ai_meta` was written after the job was created (the app sorted it with the person's own key); then for each remaining `sort` job vote, or charge and call the model if the vote is null, the link has no title, or the job is `forced`; then `apply_sort`. Jobs created less than 10 minutes ago use the live budget, others the batch budget.
 
 - [ ] **Step 1:** Write failing tests that run `runJobs` against the real migrations in PGlite, with a fake `Upstream`:
   - `a new Inbox link is embedded, classified and moved`
@@ -239,6 +241,7 @@ Per claimed batch: load links and drop missing ones; check again, right before a
   - `the person's limit delays only their jobs and is reported with the reset time`
   - `two workers never process the same job` and `nothing is sent for someone who turned AI off after the claim`
   - `50 waiting links make at most 20 model calls`
+  - `a link the app already sorted with the person's own key isn't sorted again`
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement the worker, then the functions. `jobs` compares `x-jobs-token` with the secret `JOBS_TOKEN` in constant time, answers 202 at once and works for up to 100 s in `EdgeRuntime.waitUntil`. Neither function logs link text.
 - [ ] **Step 4:** Run tests, typecheck and `check:functions`. Commit: `feat: sort saves on the server`
@@ -251,20 +254,21 @@ Per claimed batch: load links and drop missing ones; check again, right before a
 ```ts
 type AiMode = 'unavailable' | 'guest' | 'checking' | 'not-agreed' | 'off' | 'on';
 function aiReady(): boolean        // signed in, agreed, switched on
-function ownKeyReady(): boolean    // signed in, AI not switched off, saved Gemini key works: plans and nudges only
+function ownKeyReady(): boolean    // signed in, AI not switched off, saved Gemini key works: plans, nudges, and sorting or recap past the limit
 function setAiChoices(p: { enabled?: boolean; weeklySort?: boolean }): Promise<void>  // first call is the agreement
 ```
-The mode comes from the person's `user_ai` row, cached per account in `localStorage` so it is known offline. `byokCall` keeps only `plan` and `nudge`. Turning AI on when no row exists opens the sheet; insert, and on 23505 update.
+The mode comes from the person's `user_ai` row, cached per account in `localStorage` so it is known offline. `byokCall` keeps `plan`, `nudge`, `classify` and `recap`; `embed` and `search` go. Turning AI on when no row exists opens the sheet; insert, and on 23505 update.
 
 The sheet, shown once after sign-in and whenever an AI feature is tapped without agreement:
 
 > **Let Backpocket sort your saves?**
 > New saves get a folder, a title and tags, and you can search by meaning. To do this, Backpocket sends each link with its title, caption, note, tags and site, plus your folder names, to Cloudflare's AI. Cloudflare doesn't train on it. You can turn this off anytime in Settings.
+> (Only with a saved Gemini key:) When you reach the daily limit, Backpocket uses your own Gemini key instead, and those links go to Google.
 > [Turn on AI] [Not now]
 
-- [ ] **Step 1:** Write failing tests: every mode from session, row and cache; a guest with a saved key gets neither `aiReady` nor `ownKeyReady`, and keeps the key; the key works for plans and nudges after sign-in; choices from one device show on another after refresh; a failed save of a choice puts the switch back and says so; "Not now" isn't asked again after sign-in but is when a feature is tapped; `aiSettled()` still resolves.
+- [ ] **Step 1:** Write failing tests: every mode from session, row and cache; a guest with a saved key gets neither `aiReady` nor `ownKeyReady`, and keeps the key; the key works for plans, nudges and the fallback after sign-in; the Google line shows only with a saved key; choices from one device show on another after refresh; a failed save of a choice puts the switch back and says so; "Not now" isn't asked again after sign-in but is when a feature is tapped; `aiSettled()` still resolves.
 - [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3:** Implement. Guests see "Sign in to use AI" wherever AI was offered. Settings shows the account's AI switch and, separately, "Your Gemini key: for plans and playful reminders". The weekly switch arrives with Part 3.
+- [ ] **Step 3:** Implement. Guests see "Sign in to use AI" wherever AI was offered. Settings shows the account's AI switch and, separately, "Your Gemini key: for plans, playful reminders, and sorting when you reach the daily limit". The weekly switch arrives with Part 3.
 - [ ] **Step 4:** Run tests and typecheck. Check the sheet and Settings at 375px and desktop, light and dark. Commit: `feat: ask before using AI, and only for signed-in people`
 
 ### Task 7: Sorting, search and the limit pop-up in the app
@@ -273,6 +277,7 @@ The sheet, shown once after sign-in and whenever an AI feature is tapped without
 
 **Produces:**
 ```ts
+function sortWithOwnKey(links: Link[]): Promise<number>          // after a limit only; returns how many it handled
 function requestSort(ids?: string[]): Promise<RunResult | null>  // after the link has synced; one call at a time
 function limitMessage(o: { scope: 'you' | 'service'; resetAt: string; saving: boolean }): string
 function showLimit(o: { scope; resetAt; saving }): void
@@ -280,12 +285,13 @@ function showLimit(o: { scope; resetAt; saving }): void
 - On save: wait for the video title (at most 1.5 s), run the local rules as today, let sync push, then `requestSort()`. Then pull.
 - When a pull brings a link with `aiMeta.source === 'server'`, `outcome === 'moved'` and `at` within 2 minutes, show today's "Moved to X" message with Undo and Change, once per link and result.
 - Links in `done` go to `checkNewForDuplicates`.
+- On a limit, if `ownKeyReady()`: sort this session's waiting saves (or the tapped links) with Gemini, one at a time, at most 20 per run, through the existing `applyResult`, with `aiMeta.source = 'byok'`. No pop-up if that works. With no key, or if Gemini fails too, show the pop-up. The recap does the same, then uses the plain version.
 - Limit pop-up: `showToast(message, false, undefined, 5000)`. Messages: "You've reached today's AI limit. New saves will be sorted after it resets at 6:00 PM." For an action: "You've reached today's AI limit. It resets at 6:00 PM." For the service: "Backpocket's AI is busy today." followed by the same second sentence. Time is local, from the server's `resets_at`. For saves once per UTC day, for a tapped action every time.
 - App requests retry twice on network errors and 5xx, never on limits.
 - "Sort Inbox (5)" and "Re-sort with AI" call `requestSort(ids)`.
 - The `vectors` store stays in the IndexedDB schema and is emptied once, because removing it needs a version change that a second open tab would block.
 
-- [ ] **Step 1:** Write failing tests: `requestSort` waits for the outbox and merges calls; the message appears once, not for old results or other devices' old moves; Undo marks the link `undone` and returns it to the Inbox; the three messages in local time; the pop-up leaves after 5 s and has the alert role; once a day for saves, every time for actions; no request for a guest, without agreement or with AI off; limits aren't retried; the old vectors are emptied.
+- [ ] **Step 1:** Write failing tests: `requestSort` waits for the outbox and merges calls; the message appears once, not for old results or other devices' old moves; Undo marks the link `undone` and returns it to the Inbox; the three messages in local time; the pop-up leaves after 5 s and has the alert role; once a day for saves, every time for actions; no request for a guest, without agreement or with AI off; limits aren't retried; with a working key a limit sorts through Gemini and shows no pop-up; without one, or when Gemini fails, the pop-up shows; Gemini is never called before Cloudflare reports a limit; an unavailable server isn't treated as a limit; the old vectors are emptied.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement, and remove code that no longer has a caller.
 - [ ] **Step 4:** Update `e2e/byok-and-features.spec.ts` for the new rules. Run tests, typecheck, build and `npm run test:e2e`. Check the pop-up in the browser. Commit: `feat: show server sorting and the daily limit in the app`
@@ -304,7 +310,7 @@ The owner runs it with `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and a bac
 
 **Files:** `privacy.html`, `index.html`, `README.md`, `CLAUDE.md`, `.github/workflows/release.yml`, `supabase/functions/delete-account/index.ts` (comment only, if the cascade covers everything), the spec's status line.
 
-- [ ] **Step 1:** Say in all copy that AI needs an account and uses Cloudflare, what is sent and when, and that Gemini is only for your own key. Replace the outdated AI rules in `CLAUDE.md`. Extend the release bundle check to fail on `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN`.
+- [ ] **Step 1:** Say in all copy that AI needs an account and uses Cloudflare, what is sent and when, and that Gemini is used only with your own key, including for sorting past the daily limit. Replace the outdated AI rules in `CLAUDE.md`. Extend the release bundle check to fail on `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN`.
 - [ ] **Step 2:** With 5,000 made-up users and 250,000 links in PGlite, time claiming jobs and searching a 5,000-link library, 100 runs each. Expected: 95th percentile under 100 ms. Report the numbers; the script isn't committed.
 - [ ] **Step 3:** Run `npm test`, `npm run typecheck`, `npm run check:functions`, `npm run build` and `npm run test:e2e`. Expected: all pass, and no Cloudflare name in `dist/` except in the copy.
 - [ ] **Step 4:** Commit: `docs: describe shared AI and its limits`
@@ -313,7 +319,7 @@ The owner runs it with `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and a bac
 
 1. Create a free Cloudflare account and an API token with only the Workers AI permissions.
 2. Run the model test. If no model reaches 90% correct at confidence 0.8, stop here and decide together. Otherwise set `chatModel` to the cheapest that passes. If 256 dimensions cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` in the migrations and tests now, because it can't be changed cheaply after step 4.
-3. Release Part 1 first and let it run for a few days.
+3. Part 1 was released on 2026-12-25. Let it run for a few days.
 4. `npx supabase db push --remote --dry-run`, expect the three `20261225` migrations, then push.
 5. Set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string).
 6. Deploy the `ai` and `jobs` functions with `--use-api`. Shared AI for old app versions stops at step 4 and returns with the new app.
