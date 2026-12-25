@@ -193,6 +193,7 @@ This comes from `ai_meta` on the links (`source: 'weekly'` and a run ID), so it 
 - Purge old deleted rows. They count toward the total cap, so a full account can reach 20,000 links by using "Replace library" repeatedly.
 - The app's one-time repair, which uploads rows the server never got, relies on the server never purging deleted rows. Before any purge, remove that repair, or it would bring purged rows back.
 - Let a guest connect an account when the server refuses some of their rows, with those rows left waiting on the device. Today one refused row stops the whole first upload.
+- When a first upload starts over because another tab saved something, send only the rows that changed since the last pass, and the deletion of any row that was already sent. Today the whole library goes again, which counts toward the daily change limit, and a link deleted in those seconds comes back.
 
 Rough scale check: 1 million users with 10 new Inbox links a week, all sent to Llama in batches, is about 21 million neurons, or $230 a week. The neighbour vote should lower that.
 
