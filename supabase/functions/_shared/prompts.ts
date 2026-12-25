@@ -12,12 +12,16 @@ export const clip = (s: string | null | undefined, max: number) => {
 // Shared with the server's numbered prompt (classify.ts).
 export const CLASSIFY_INTRO = 'You file links a person saved (mostly short videos and reels) into their folders.';
 export const CLASSIFY_RULES = [
-  '- folder_id: the id of the listed folder that clearly fits, or null when none does.',
-  '- new_folder_path: only when no folder fits but a new one clearly would, e.g. "Recipes › Breakfast" (at most 2 levels; reuse existing parent names). Otherwise null. Never set both.',
+  '- topic: what the link is about, in 2 to 6 words, from its title, caption and note. Decide this first.',
+  '- folder_id: the id of the listed folder closest to that topic. Judge by the folder names and example titles, not by the website. When a folder and one inside it (like "Food › Cakes") are both possible, use the inner one if it matches the topic, otherwise the outer one.',
+  '- fits: true only when the topic belongs in that folder. false when the folder is about something else, even if it is the closest one. Many links fit no folder, so do not force one.',
+  '- new_folder_path: when fits is false, always name a new folder for the topic: 1 to 3 words, wide enough to hold more links like it, in the language of the other folders. Write "Parent › Name" if it belongs inside a listed folder. Never name it after a website, and never "Other" or "Videos". null when fits is true.',
+  '- When nothing says what the link is about, folder_id and new_folder_path are both null and confidence is 0.',
   '- confidence: 0 to 1 for the folder choice; use 0.8 or more only when you are sure.',
   '- title: a short descriptive title (max 80 characters) in the language of the content. No emojis, hashtags or @handles.',
   '- tags: 0 to 4 short lowercase topic tags.',
   '- reason: under 12 words.',
+  'Example: the folders are Work and Travel, and the link is about repairing a bicycle. Travel is closest but about something else, so fits is false and new_folder_path is "Bike repair".',
 ].join('\n');
 
 export const CLASSIFY_SYSTEM = [

@@ -65,10 +65,11 @@ describe('token bucket', () => {
 });
 
 describe('validators', () => {
-  it('only accepts an existing folder id and never both folder and new path', () => {
+  it('only accepts an existing folder id, and drops it for a new path when it does not fit', () => {
     const ids = new Set(['f1']);
-    expect(validateClassify({ folder_id: 'f1', new_folder_path: 'X', title: 't', tags: [], confidence: 0.9, reason: '' }, ids))
-      .toMatchObject({ folder_id: 'f1', new_folder_path: null });
+    expect(validateClassify({ folder_id: 'f1', new_folder_path: 'Cakes', title: 't', tags: [], confidence: 0.9, reason: '' }, ids))
+      .toMatchObject({ folder_id: 'f1', new_folder_path: 'Cakes' });
+    expect(validateClassify({ folder_id: 'f1', fits: false, new_folder_path: 'Cakes' }, ids)).toMatchObject({ folder_id: null, new_folder_path: 'Cakes' });
     expect(validateClassify({ folder_id: 'made-up', new_folder_path: 'Recipes > Breakfast', confidence: 2 }, ids))
       .toMatchObject({ folder_id: null, new_folder_path: 'Recipes › Breakfast', confidence: 1 });
   });

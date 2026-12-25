@@ -2,7 +2,7 @@
 // of similar links or, when that is unclear, by asking the model. Every job it claims
 // is finished, put off or released before it returns.
 
-import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify } from '../_shared/classify.ts';
+import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify, settleFolders } from '../_shared/classify.ts';
 import { SHARED_AI } from '../_shared/config.ts';
 import { textHash } from '../_shared/prompts.ts';
 import type { ClassifyOutput, FolderContext } from '../_shared/schemas.ts';
@@ -313,7 +313,8 @@ async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: Cla
   try {
     const answer = await metered(run.db, [grant.charge], () =>
       run.ai.chat({ system: NUMBERED_SYSTEM, prompt, maxTokens, timeoutMs: SHARED_AI.timeoutsMs.chat }));
-    reply = parseClassify(answer.text, folderIds);
+    const parsed = parseClassify(answer.text, folderIds);
+    reply = parsed && settleFolders(parsed, folders);
   } catch (e) {
     if (!(e instanceof UpstreamError)) throw e;
     if (e.code !== 'bad_output' && e.code !== 'bad_input') return callFailed(run, [job], 'chat', e);
