@@ -86,7 +86,8 @@ function renderStatus(s: SyncState = syncState()): void {
 }
 
 // ---- Settings: account card and Account section ----
-const LOCAL_NOTICE = 'Backpocket has no copy of your saves. Clearing site data or uninstalling deletes them, so keep a backup.';
+const BACKUP_DESC = 'Download a .json or .html copy, or restore a backup.';
+const GUEST_BACKUP_DESC = 'Clearing site data or uninstalling deletes the saves on this device, so keep a copy. You can also restore one here.';
 function renderAccount(u: AuthUser | null): void {
   const btn = byId('accountBtn');
   btn.hidden = !CLOUD_CONFIGURED;
@@ -120,12 +121,8 @@ function renderAccount(u: AuthUser | null): void {
     b.onclick = fn;
     actions.appendChild(b);
   };
-  // Settings "your data" notice: only claim local-only storage when it's true.
-  byId('dataNoticeIcon').replaceChildren(svgIcon(u ? 'cloud' : 'device'));
-  byId('dataNoticeTitle').textContent = u ? 'Where your data lives' : 'Stored on this device';
-  byId('dataNoticeText').textContent = u
-    ? 'In this browser, and synced to your Backpocket account so they show up on your other devices. Remove either copy under Account.'
-    : LOCAL_NOTICE;
+  // Clearing site data loses a guest's saves for good, so say so next to the backup.
+  byId('backupDesc').textContent = u ? BACKUP_DESC : GUEST_BACKUP_DESC;
   if (u) {
     add('Sign out', () => void doSignOut(false));
     add('Sign out and remove from this device', () => void doSignOut(true));

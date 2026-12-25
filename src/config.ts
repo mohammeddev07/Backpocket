@@ -3,6 +3,10 @@ import { REVISIT_MIN_AGE_DAYS } from './search/filters';
 // Client configuration. AI limits and model ids live in
 // supabase/functions/_shared/config.ts (shared with the Edge Function).
 
+declare const __APP_VERSION__: string;
+/** Set by the build (scripts/app-version.ts). */
+export const APP_VERSION = __APP_VERSION__;
+
 export const APP_CONFIG = {
   /** "Revisit" shows unopened links saved at least this long ago. */
   revisitMinAgeDays: REVISIT_MIN_AGE_DAYS,

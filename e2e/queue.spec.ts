@@ -10,7 +10,7 @@ const TITLES = ['Resume tips that work', 'Ten minute core workout', 'How Postgre
 
 async function seed(page: Page, opts: { links?: number; doneAll?: boolean } = {}): Promise<void> {
   await page.goto('./');
-  await page.locator('.queue').waitFor();
+  await page.locator('#linksList[role=none]').waitFor({ state: 'attached' });
   await page.evaluate(async ({ titles, n, doneAll, DAY }) => {
     const now = Date.now();
     const folder = (id: string, name: string, color: string, isSystem = false) =>
@@ -36,7 +36,7 @@ async function seed(page: Page, opts: { links?: number; doneAll?: boolean } = {}
     db.close();
   }, { titles: TITLES, n: opts.links ?? 6, doneAll: !!opts.doneAll, DAY });
   await page.reload();
-  await page.locator('.queue').waitFor();
+  await page.locator('#linksList[role=none]').waitFor({ state: 'attached' });
 }
 
 const heroTitle = (page: Page) => page.locator('.queue-focus .queue-title');
@@ -126,10 +126,14 @@ test('swipe right on the focus card marks it done', async ({ page }, info) => {
   await expect(heroTitle(page)).toHaveText(TITLES[1]);
 });
 
-test('empty queue and finished queue states', async ({ page }) => {
+test('a first visit starts with the save button, and a finished queue says so', async ({ page }) => {
   await seed(page, { links: 0 });
-  await expect(page.getByRole('heading', { name: 'Nothing to catch up on yet' })).toBeVisible();
-  await expect(progress(page)).toHaveCount(0);
+  await expect(page.locator('.queue')).toHaveCount(0);
+  const save = page.getByRole('button', { name: 'Save your first link' });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#splash')).toBeHidden(); // it covers the page, and fades
+  await save.click();
+  await expect(page.locator('#saveSheet')).toHaveClass(/show/);
 
   await seed(page, { doneAll: true });
   await expect(page.getByRole('heading', { name: 'That\'s today\'s five' })).toBeVisible();

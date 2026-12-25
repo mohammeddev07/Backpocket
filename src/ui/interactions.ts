@@ -49,6 +49,8 @@ export interface ButtonProgressOptions {
   doneLabel?: string;
   /** How long to hold the blue completed state before restoring (ms). */
   doneHoldMs?: number;
+  /** How quickly the bar fills, as the share of what is left per step. Lower for slow work. */
+  pace?: number;
   /** Return false to treat a resolved result as unsuccessful (skips turning blue). */
   isSuccess?: (result: unknown) => boolean;
 }
@@ -65,6 +67,7 @@ export async function runButtonProgress<T>(
   const originalHtml = btn.innerHTML;
   const reduce = reducedMotion();
   btn.disabled = true;
+  btn.style.minWidth = btn.offsetWidth + 'px'; // a shorter label must not shrink the bar
   btn.classList.remove('is-progress-done');
   btn.classList.add('is-progress');
   btn.style.setProperty('--btn-prog', '18%');
@@ -72,7 +75,7 @@ export async function runButtonProgress<T>(
 
   let pct = 18;
   const tick = window.setInterval(() => {
-    pct = Math.min(88, pct + (92 - pct) * 0.22);
+    pct = Math.min(88, pct + (92 - pct) * (opts.pace ?? 0.22));
     btn.style.setProperty('--btn-prog', `${Math.round(pct)}%`);
   }, 120);
 
@@ -93,6 +96,7 @@ export async function runButtonProgress<T>(
     window.clearInterval(tick);
     btn.classList.remove('is-progress', 'is-progress-done');
     btn.style.removeProperty('--btn-prog');
+    btn.style.minWidth = '';
     btn.innerHTML = originalHtml;
     btn.disabled = false;
   }

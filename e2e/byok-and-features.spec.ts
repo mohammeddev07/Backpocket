@@ -8,7 +8,7 @@ const DAY = 86_400_000;
 
 async function seed(page: Page): Promise<void> {
   await page.goto('./');
-  await page.locator('.queue').waitFor();
+  await page.locator('#linksList[role=none]').waitFor({ state: 'attached' });
   await page.evaluate(async (DAY) => {
     const now = Date.now();
     const folder = (id: string, name: string, color: string, isSystem = false) =>
@@ -49,7 +49,7 @@ async function seed(page: Page): Promise<void> {
     db.close();
   }, DAY);
   await page.reload();
-  await page.locator('.queue').waitFor();
+  await page.locator('#linksList[role=none]').waitFor({ state: 'attached' });
 }
 
 /** Counts everything sent to Backpocket's AI or to Google. */
