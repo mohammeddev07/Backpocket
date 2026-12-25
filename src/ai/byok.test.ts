@@ -40,13 +40,15 @@ describe('testByokKey diagnostics', () => {
     expect(quota.code).toBe('rate_limited');
   });
 
-  it('clearByokStorage wipes key, buckets, and access cache', () => {
+  it('clearByokStorage wipes key, buckets, and cached AI choices', () => {
     setByokKey('AIzaSyA123456789012345678901234');
     localStorage.setItem('backpocket_byok_daily', '{"day":"2026-12-07","count":3}');
-    localStorage.setItem('backpocket_ai_access:user-1', '{"mode":"server","at":1}');
+    localStorage.setItem('backpocket_ai_access:user-1', '{}'); // from older versions
+    localStorage.setItem('backpocket_ai_choices:user-1', '{"enabled":true,"weeklySort":true}');
     clearByokStorage();
     expect(getByokKey()).toBeNull();
     expect(localStorage.getItem('backpocket_byok_daily')).toBeNull();
     expect(localStorage.getItem('backpocket_ai_access:user-1')).toBeNull();
+    expect(localStorage.getItem('backpocket_ai_choices:user-1')).toBeNull();
   });
 });

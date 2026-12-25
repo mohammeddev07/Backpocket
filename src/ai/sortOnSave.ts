@@ -11,9 +11,8 @@ import { addCardDecorator, addHeaderExtra } from '../ui/list';
 import { onLinkSaved } from '../ui/saveBox';
 import { showToast } from '../ui/toast';
 import { renderMain, view } from '../ui/view';
-import { aiMode, aiReady } from './access';
+import { aiReady } from './access';
 import { AiError, aiCall, aiErrorMessage } from './client';
-import { showAiNoticeOnce } from './notice';
 
 // Sort on save. Saving never waits for AI: the link is stored first (in the
 // chosen folder or the Inbox), then deterministic local rules run first (free,
@@ -77,7 +76,6 @@ export async function classifyLink(id: string, explicitFolder: boolean, opts: { 
   }
 
   if (!aiReady()) return false;
-  showAiNoticeOnce();
 
   let result: ClassifyOutput;
   let model: string;
@@ -112,7 +110,7 @@ export function applyResult(id: string, result: ClassifyOutput, model: string, e
   if (!cur.tags.length && result.tags.length) patch.tags = result.tags;
 
   const meta: AiMeta = {
-    source: aiMode() === 'byok' ? 'byok' : 'server', model, at: Date.now(), output: result, outcome: 'kept', suggestion: null,
+    source: 'server', model, at: Date.now(), output: result, outcome: 'kept', suggestion: null,
   };
   const target = result.folder_id ? store.folder(result.folder_id) : undefined;
   // The user chose a folder (at save time or since): keep it.

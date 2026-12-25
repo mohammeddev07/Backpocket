@@ -31,7 +31,7 @@ import { initNav } from './ui/nav';
 import { showToast } from './ui/toast';
 import { go, onNavigate, renderAll, scheduleRender, view } from './ui/view';
 
-const MODALS = ['folderModal', 'pickerModal', 'filtersSheet', 'linkModal', 'backupModal', 'settingsModal', 'accountModal', 'uploadModal', 'byokModal', 'saveSheet', 'confirmModal', 'cmdModal'];
+const MODALS = ['folderModal', 'pickerModal', 'filtersSheet', 'linkModal', 'backupModal', 'settingsModal', 'accountModal', 'uploadModal', 'byokModal', 'aiConsentModal', 'saveSheet', 'confirmModal', 'cmdModal'];
 
 async function boot(): Promise<void> {
   // Read the share params first, so they're cleared from the address bar

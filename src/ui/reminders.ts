@@ -1,5 +1,5 @@
 import { setStatus } from '../actions';
-import { aiReady, aiSettled } from '../ai/access';
+import { aiSettled, ownKeyReady } from '../ai/access';
 import { aiCall } from '../ai/client';
 import { revisitPickIds } from '../ai/related';
 import { APP_CONFIG } from '../config';
@@ -22,7 +22,8 @@ import { showToast } from './toast';
 //   can't do this without a push server, so they get the in-app nudge only.
 //
 // With AI on, the link is picked by closeness to recent saves (embeddings,
-// no AI call) and the text is written by AI (one call). The next nudge is
+// no AI call). With the person's own Gemini key the text is written by AI too
+// (one call). The next nudge is
 // prepared ahead and stored, so the worker can use it too: about one AI call
 // per day, only while the app is used.
 
@@ -52,9 +53,9 @@ async function chooseLink(now: number): Promise<Link | null> {
   return pickForgotten(links, now, MIN_AGE(), skip);
 }
 
-/** AI-written title + body when AI is on; the built-in templates otherwise (or if AI fails). */
+/** AI-written title + body with the person's own Gemini key; the built-in templates otherwise (or if AI fails). */
 async function writeCopy(link: Link, now: number): Promise<{ title: string; body: string }> {
-  if (aiReady()) {
+  if (ownKeyReady()) {
     try {
       const { nudge } = await aiCall('nudge', { input: {
         title: link.title || domainOf(link.url), platform: link.platform,

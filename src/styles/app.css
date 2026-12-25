@@ -2438,7 +2438,8 @@ a.row-btn { text-decoration: none; }
 .ai-test-result { font-weight: 500; }
 .ai-test-result[data-state="ok"] { color: var(--success); }
 .ai-test-result[data-state="error"] { color: var(--danger); }
-.ai-subtle-btn { font-size: var(--text-sm); color: var(--ink-faint); }
+.ai-key-actions { border-top: 1px solid var(--line-soft); }
+.modal .ai-consent-text { margin: 0 0 14px; font-size: var(--text-base); color: var(--ink-soft); text-wrap: pretty; }
 
 .ai-data-details {
   display: block;

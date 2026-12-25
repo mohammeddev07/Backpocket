@@ -27,16 +27,14 @@ const accountListeners: AccountListener[] = [];
 /** Other features (AI) react to the signed-in account. */
 export function onAccountChange(fn: AccountListener): void { accountListeners.push(fn); }
 
-const freshSignInListeners: Array<(u: AuthUser) => void> = [];
-let freshSignInHandled = false;
-/** Runs once right after a Google OAuth redirect finishes connecting the account. */
-export function onFreshSignIn(fn: (u: AuthUser) => void): void { freshSignInListeners.push(fn); }
-function notifyFreshSignIn(u: AuthUser): void {
-  if (freshSignInHandled) return;
-  const cb = oauthCallbackInfo();
-  if (!cb.isCallback || cb.error) return;
-  freshSignInHandled = true;
-  setTimeout(() => freshSignInListeners.forEach((fn) => fn(u)), 250);
+const connectedListeners: Array<(u: AuthUser) => void> = [];
+/**
+ * Runs once the account is connected to this device, unless that already took
+ * a question: one sheet per sign-in is enough.
+ */
+export function onAccountConnected(fn: (u: AuthUser) => void): void { connectedListeners.push(fn); }
+function notifyConnected(u: AuthUser): void {
+  setTimeout(() => connectedListeners.forEach((fn) => fn(u)), 250);
 }
 
 function initials(u: AuthUser): string {
@@ -189,7 +187,7 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
   connecting = true;
   try {
     const linked = await linkedUserId();
-    if (linked === u.id && !forcePrompt) { startSync(u.id); notifyFreshSignIn(u); return; }
+    if (linked === u.id && !forcePrompt) { startSync(u.id); notifyConnected(u); return; }
 
     setSyncState({ status: 'syncing', message: 'Connecting your account…' });
     const account = await fetchAccount();
@@ -215,7 +213,7 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
       await adoptAccount(u.id, account);
       go('all');
       showToast('Signed in as ' + (u.email || 'your account'), true);
-      notifyFreshSignIn(u);
+      if (!pending) notifyConnected(u);
       return;
     }
 
@@ -233,7 +231,6 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
         go('all');
         showToast('Uploaded ' + plural(merge.addedLinks, 'link') +
           (merge.skippedDuplicates ? ' (' + merge.skippedDuplicates + ' already there)' : ''), true);
-        notifyFreshSignIn(u);
       } catch (e) {
         const err = byId('uploadError');
         err.textContent = 'Upload failed - nothing was changed on this device. ' + ((e as Error)?.message || '');
@@ -245,7 +242,7 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
 
     await adoptAccount(u.id, account);
     go('all');
-    notifyFreshSignIn(u);
+    notifyConnected(u);
   } catch (e) {
     setSyncState({ status: 'error', message: (e as Error)?.message });
   } finally {
@@ -284,7 +281,7 @@ async function doSignOut(removeLocal: boolean): Promise<void> {
   await signOut();
   if (removeLocal) {
     clearByokStorage();
-    byokKeyChanged(null);
+    byokKeyChanged();
     await store.db.vectorsClear().catch(() => {});
     await unlinkAccount();
     await store.replaceAll(freshInboxSnapshot());
@@ -336,7 +333,7 @@ async function deleteAccount(): Promise<void> {
   await unlinkAccount();
   if (!keep) {
     clearByokStorage();
-    byokKeyChanged(null);
+    byokKeyChanged();
     await store.db.vectorsClear().catch(() => {});
     await store.replaceAll(freshInboxSnapshot());
   }

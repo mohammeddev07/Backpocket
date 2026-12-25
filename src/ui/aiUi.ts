@@ -1,94 +1,92 @@
 import { AI_CONFIG } from '@shared/config.ts';
 import {
-  aiMode, aiReady, aiSettled, byokErrorReason, byokKeyChanged, clearByokInvalid, onAiModeChange, refreshAiAccess,
+  aiCheckFailed, aiMode, aiReady, byokErrorReason, byokKeyChanged, clearByokInvalid, onAiModeChange, ownKeyReady, refreshAiAccess, setAiChoices,
 } from '../ai/access';
 import {
-  getByokHealth, getByokKey, getByokUsage, looksLikeGeminiKey, setByokHealth, setByokKey, testByokKey,
+  getByokHealth, getByokKey, getByokUsage, hasByokKey, looksLikeGeminiKey, setByokHealth, setByokKey, testByokKey,
 } from '../ai/byok';
-import { AI_PRIVACY_NOTE } from '../ai/notice';
 import { currentUser } from '../cloud/auth';
-import { CLOUD_CONFIGURED, SHARED_AI_ENABLED } from '../config';
-import { store } from '../data/store';
-import { onFreshSignIn } from './account';
+import { openSignIn } from './account';
+import { initAiConsent, openAiConsent } from './aiConsent';
 import { byId } from './dom';
 import { runButtonProgress } from './interactions';
-import { closeModal, onModalClose, openModal } from './modal';
+import { closeModal, openModal } from './modal';
 import { openSettings } from './settings';
 import { showToast } from './toast';
 import { renderMain } from './view';
 
-// AI settings (status, key diagnostics, transparency, bring-your-own-key),
-// post-sign-in guided setup, and the gate every AI entry point goes through.
+// AI settings (the account's switch, the person's own Gemini key, what gets
+// sent), and the gates every AI entry point goes through.
 
 export interface ByokModalOptions {
-  /** Post-Google-sign-in prompt (dismissing sets aiOnboardingDismissed). */
-  onboarding?: boolean;
-  /** Feature that triggered the prompt, e.g. "make plans". */
+  /** Feature that triggered the prompt, e.g. "make AI plans". */
   reason?: string;
 }
 
-let modalOnboarding = false;
 let testingInSettings = false;
 
-/**
- * True when AI can run now. Otherwise explains why and offers the next step:
- * both guests and signed-in users can connect their own free Gemini key.
- */
-export function requireAi(what: string): boolean {
-  if (aiReady()) return true;
-  const mode = aiMode();
-  if (mode === 'unavailable') showToast('AI isn\'t set up for this copy of Backpocket.', false);
-  else if (mode === 'checking') showToast('Checking AI access… try again in a moment.', false);
-  else if (mode === 'byok-error') openByokModal({ reason: what });
-  else if (mode === 'guest' || mode === 'needs-key') openByokModal({ reason: what });
-  else if (!store.settings.aiEnabled) showToast('AI is turned off in Settings.', false, [{ label: 'Settings', onClick: openSettings }]);
+/** Text for a button that needs AI: guests are told to sign in instead. */
+export function aiLabel(label: string): string {
+  return aiMode() === 'guest' ? 'Sign in to use AI' : label;
+}
+
+/** True when Backpocket's AI can run now. Otherwise offers the next step. */
+export function requireAi(): boolean {
+  switch (aiMode()) {
+    case 'on': return true;
+    case 'guest': openSignIn(); break;
+    case 'not-agreed': openAiConsent(); break;
+    case 'off': showToast('AI is turned off in Settings.', false, [{ label: 'Settings', onClick: openSettings }]); break;
+    case 'checking':
+      if (aiCheckFailed()) {
+        showToast('Couldn\'t check your AI settings. Check your connection and try again.', false);
+        void refreshAiAccess(currentUser());
+      } else showToast('Checking your AI settings. Try again in a moment.', false);
+      break;
+    case 'unavailable': showToast('AI isn\'t set up for this copy of Backpocket.', false); break;
+  }
   return false;
 }
 
-function statusMeta(): { dot: string; title: string; desc: string; usage: string } {
-  const mode = aiMode();
-  const usage = getByokUsage();
-  const usageLine = `${AI_CONFIG.model} · ${usage.used} of ${usage.limit} calls today`;
-  switch (mode) {
-    case 'unavailable':
-      return { dot: 'local', title: 'Unavailable', desc: 'Not available in this build.', usage: '' };
+/** The same for features that run on the person's own Gemini key. */
+export function requireOwnKey(what: string): boolean {
+  if (!requireAi()) return false;
+  if (ownKeyReady()) return true;
+  openByokModal({ reason: what });
+  return false;
+}
+
+function accountStatus(): { dot: string; title: string; desc: string } {
+  switch (aiMode()) {
+    case 'on':
+      return { dot: 'synced', title: 'AI is on', desc: 'New saves get a folder, a title and tags, and you can search by meaning.' };
+    case 'off':
+      return { dot: 'local', title: 'AI is off', desc: 'Nothing is sent to AI while this is off. Everything else still works.' };
+    case 'not-agreed':
+      return { dot: 'local', title: 'AI is off', desc: 'Turn it on to get new saves sorted and to search by meaning.' };
     case 'checking':
-      return { dot: 'syncing', title: 'Checking AI…', desc: 'Verifying access for this session.', usage: '' };
-    case 'byok': {
-      const enabled = store.settings.aiEnabled;
-      const health = getByokHealth();
-      const extra = health?.ok && health.latencyMs ? ` Last check passed (${health.latencyMs} ms).` : '';
-      return {
-        dot: enabled ? 'synced' : 'local',
-        title: enabled ? 'Connected · Your Gemini key' : 'Paused · Your Gemini key',
-        desc: 'Stored only on this device. Calls go straight to Google Gemini.' + extra,
-        usage: usageLine,
-      };
-    }
-    case 'byok-error':
-      return {
-        dot: 'error',
-        title: 'Key needs attention',
-        desc: byokErrorReason() || 'Google rejected your saved Gemini key. Update or test it below.',
-        usage: usageLine,
-      };
-    case 'server':
-      return {
-        dot: store.settings.aiEnabled ? 'synced' : 'local',
-        title: store.settings.aiEnabled ? 'On · Backpocket\'s key' : 'Paused · Backpocket\'s key',
-        desc: 'Switch to your own free Gemini key anytime for your own daily limit.',
-        usage: AI_CONFIG.model,
-      };
-    case 'needs-key':
-    case 'guest':
+      return aiCheckFailed()
+        ? { dot: 'offline', title: 'AI is paused', desc: 'Couldn\'t check your AI settings. Backpocket tries again when you\'re back online.' }
+        : { dot: 'syncing', title: 'Checking AI…', desc: 'Looking up the choice you made for this account.' };
     default:
-      return {
-        dot: 'local',
-        title: 'AI is off',
-        desc: 'Everything else works without it. Add a free Gemini key to sort saves, search by meaning and build plans.',
-        usage: '',
-      };
+      return { dot: 'local', title: 'Sign in to use AI', desc: 'It sorts new saves and finds them by meaning. Everything else works without an account.' };
   }
+}
+
+function keyStatus(): { desc: string; usage: string } {
+  if (!hasByokKey()) return { desc: 'For plans, playful reminders, and sorting when you reach the daily limit.', usage: '' };
+  if (aiMode() === 'guest') return { desc: 'Saved on this device. It works again after you sign in.', usage: '' };
+  const used = getByokUsage();
+  const usage = `${AI_CONFIG.model} · ${used.used} of ${used.limit} calls today`;
+  const error = byokErrorReason();
+  if (error) return { desc: error, usage };
+  const health = getByokHealth();
+  return {
+    desc: 'For plans, playful reminders, and sorting when you reach the daily limit.'
+      + (aiReady() ? '' : ' Used only while AI is on.')
+      + (health?.ok && health.latencyMs ? ` Last check passed (${health.latencyMs} ms).` : ''),
+    usage,
+  };
 }
 
 function setTestResult(text: string | null, ok?: boolean): void {
@@ -109,63 +107,81 @@ async function runSettingsConnectionTest(): Promise<void> {
   setByokHealth(res);
   if (res.ok) {
     clearByokInvalid();
-    const embedNote = res.embedOk === false ? ' (embeddings model unavailable)' : '';
-    setTestResult(res.message + embedNote, true);
+    setTestResult(res.message, true);
   } else {
     setTestResult(res.message, false);
   }
   renderAiSettings();
 }
 
+/** The value being saved, so nothing puts the switch back meanwhile. */
+let savingSwitch: boolean | null = null;
+
+async function onSwitch(toggle: HTMLInputElement): Promise<void> {
+  if (savingSwitch !== null) { toggle.checked = savingSwitch; return; }
+  if (aiMode() === 'not-agreed') { toggle.checked = false; openAiConsent(); return; }
+  savingSwitch = toggle.checked;
+  try {
+    await setAiChoices({ enabled: savingSwitch });
+  } catch {
+    showToast('Couldn\'t save that, so nothing changed. Check your connection and try again.', false);
+  } finally {
+    savingSwitch = null;
+    renderAiSettings();
+  }
+}
+
+function renderActions(el: HTMLElement, actions: Array<{ label: string; run: () => void; cls?: string; disabled?: boolean }>): void {
+  el.replaceChildren(...actions.map((a) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'row-btn' + (a.cls ? ' ' + a.cls : '');
+    b.textContent = a.label;
+    b.disabled = !!a.disabled;
+    b.onclick = a.run;
+    return b;
+  }));
+}
+
+function removeKey(): void {
+  setByokKey(null);
+  setTestResult(null);
+  byokKeyChanged();
+  showToast('Key removed from this device', true);
+}
+
 function renderAiSettings(): void {
   const mode = aiMode();
-  const section = byId('settingsAi');
-  section.hidden = mode === 'unavailable';
-  const info = statusMeta();
+  byId('settingsAi').hidden = mode === 'unavailable';
+  const info = accountStatus();
   byId('aiStatusDot').dataset.status = info.dot;
   byId('aiStatusTitle').textContent = info.title;
   byId('aiStatusText').textContent = info.desc;
-  const usageEl = byId('aiUsageMeta');
-  usageEl.hidden = !info.usage;
-  usageEl.textContent = info.usage;
-  byId('aiPrivacyNote').textContent = AI_PRIVACY_NOTE;
 
-  const toggle = byId<HTMLInputElement>('aiEnabledToggle');
-  toggle.checked = store.settings.aiEnabled;
-  byId('aiToggleRow').hidden = !(mode === 'server' || mode === 'byok');
+  byId<HTMLInputElement>('aiEnabledToggle').checked = savingSwitch ?? mode === 'on';
+  byId('aiToggleRow').hidden = mode === 'guest' || mode === 'checking' || mode === 'unavailable';
+  renderActions(byId('aiActions'),
+    mode === 'guest' ? [{ label: 'Sign in', cls: 'accent', run: () => { closeModal(byId('settingsModal')); openSignIn(); } }]
+      : mode === 'checking' && aiCheckFailed() ? [{ label: 'Try again', run: () => void refreshAiAccess(currentUser()) }]
+        : []);
 
-  // Discreet optional fallback check only when signed in without a BYOK key.
-  const recheckBtn = byId<HTMLButtonElement>('aiRecheckBtn');
-  recheckBtn.hidden = !(SHARED_AI_ENABLED && CLOUD_CONFIGURED && currentUser() && (mode === 'needs-key' || mode === 'server'));
-
-  const actions = byId('aiActions');
-  actions.replaceChildren();
-  const add = (label: string, fn: () => void, cls = 'row-btn', disabled = false) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = cls;
-    b.textContent = label;
-    b.disabled = disabled;
-    b.onclick = fn;
-    actions.appendChild(b);
-  };
-
-  if (mode === 'guest' || mode === 'needs-key') {
-    add('Connect free Gemini key', () => openByokModal(), 'row-btn accent');
-  } else if (mode === 'server') {
-    add('Switch to my own free key', () => openByokModal(), 'row-btn accent');
-  } else if (mode === 'byok' || mode === 'byok-error') {
-    if (mode === 'byok-error') add('Fix key', () => openByokModal(), 'row-btn accent');
-    add(testingInSettings ? 'Testing…' : 'Test connection', () => void runSettingsConnectionTest(), 'row-btn', testingInSettings);
-    if (mode === 'byok') add('Change key', () => openByokModal());
-    add('Remove key', () => {
-      setByokKey(null);
-      setTestResult(null);
-      byokKeyChanged(currentUser());
-      renderAiSettings();
-      showToast('Key removed from this device', true);
-    }, 'row-btn danger');
-  }
+  const saved = hasByokKey();
+  const key = keyStatus();
+  const usage = byId('aiUsageMeta');
+  // A guest's key does nothing, but it's theirs to remove.
+  byId('aiKeySection').hidden = mode === 'guest' && !saved;
+  byId('aiKeyText').textContent = key.desc;
+  usage.hidden = !key.usage;
+  usage.textContent = key.usage;
+  const remove = { label: 'Remove key', cls: 'danger', run: removeKey };
+  renderActions(byId('aiKeyActions'),
+    !saved ? [{ label: 'Add free Gemini key', cls: 'accent', run: () => openByokModal() }]
+      : mode === 'guest' ? [remove]
+        : [
+          { label: testingInSettings ? 'Testing…' : 'Test connection', disabled: testingInSettings, run: () => void runSettingsConnectionTest() },
+          byokErrorReason() ? { label: 'Fix key', cls: 'accent', run: () => openByokModal() } : { label: 'Change key', run: () => openByokModal() },
+          remove,
+        ]);
 }
 
 function updateByokPasteBtn(): void {
@@ -176,7 +192,6 @@ function updateByokPasteBtn(): void {
 }
 
 export function openByokModal(opts: ByokModalOptions = {}): void {
-  modalOnboarding = !!opts.onboarding;
   const input = byId<HTMLInputElement>('byokInput');
   const existing = getByokKey() || '';
   input.value = existing;
@@ -184,31 +199,12 @@ export function openByokModal(opts: ByokModalOptions = {}): void {
   byId('byokRevealBtn').textContent = 'Show';
   byId('byokRevealBtn').setAttribute('aria-label', 'Show key');
 
-  const title = byId('byokTitle');
-  const intro = byId('byokIntro');
-  const cancel = byId('byokCancelBtn');
-
-  if (opts.onboarding) {
-    title.textContent = 'Add free AI to your account';
-    intro.textContent = 'You\'re signed in and syncing. Connect a free Gemini key from Google AI Studio to unlock auto-sorting, search by meaning and folder plans, or skip for now and keep using free local tools.';
-    cancel.textContent = 'Skip for now';
-  } else if (aiMode() === 'byok-error') {
-    title.textContent = 'Update your Gemini key';
-    intro.textContent = byokErrorReason() || 'Google rejected your saved Gemini key. Paste a working key from Google AI Studio below.';
-    cancel.textContent = 'Cancel';
-  } else if (existing) {
-    title.textContent = 'Change your Gemini key';
-    intro.textContent = 'Update the Gemini API key stored in this browser. Calls go straight to Google using your own free quota.';
-    cancel.textContent = 'Cancel';
-  } else if (opts.reason) {
-    title.textContent = 'Connect your free Gemini key';
-    intro.textContent = `Add your own free Gemini key from Google AI Studio to ${opts.reason}. Your key stays on this device and works even without an account.`;
-    cancel.textContent = 'Not now';
-  } else {
-    title.textContent = 'Connect your free Gemini key';
-    intro.textContent = 'Unlock AI sorting, search by meaning and folder plans with Google\'s free tier. Works with or without a Backpocket account.';
-    cancel.textContent = 'Not now';
-  }
+  const error = byokErrorReason();
+  byId('byokTitle').textContent = error ? 'Update your Gemini key' : existing ? 'Change your Gemini key' : 'Add your free Gemini key';
+  byId('byokIntro').textContent = error
+    || (opts.reason && !existing ? `Add a free Gemini key from Google AI Studio to ${opts.reason}. ` : '')
+      + 'Backpocket uses your key for plans, playful reminders, and sorting when you reach the daily limit.';
+  byId('byokCancelBtn').textContent = existing ? 'Cancel' : 'Not now';
 
   byId('byokError').hidden = true;
   byId('byokSuccess').hidden = true;
@@ -245,37 +241,22 @@ async function saveByok(): Promise<void> {
 
   setByokKey(key);
   setByokHealth(res);
-  store.setSettings({ aiEnabled: true, aiPreferByok: true, aiOnboardingDismissed: true });
-  modalOnboarding = false;
-  byokKeyChanged(currentUser());
+  byokKeyChanged();
   setTestResult(res.message, true);
   okEl.textContent = res.message;
   okEl.hidden = false;
   closeModal(byId('byokModal'));
-  showToast('Gemini key verified on this device - AI is on', true);
+  showToast('Gemini key saved on this device', true);
 }
 
 export function initAiUi(): void {
   const modal = byId('byokModal');
   const input = byId<HTMLInputElement>('byokInput');
 
-  byId<HTMLInputElement>('aiEnabledToggle').addEventListener('change', (e) => {
-    store.setSettings({ aiEnabled: (e.target as HTMLInputElement).checked });
-    renderMain();
-  });
+  byId<HTMLInputElement>('aiEnabledToggle').addEventListener('change', (e) => void onSwitch(e.target as HTMLInputElement));
 
   byId<HTMLFormElement>('byokForm').onsubmit = (e) => { e.preventDefault(); void saveByok(); };
-  byId('byokCancelBtn').onclick = () => {
-    if (modalOnboarding) store.setSettings({ aiOnboardingDismissed: true });
-    modalOnboarding = false;
-    closeModal(modal);
-  };
-  onModalClose(modal, () => {
-    if (modalOnboarding) {
-      store.setSettings({ aiOnboardingDismissed: true });
-      modalOnboarding = false;
-    }
-  });
+  byId('byokCancelBtn').onclick = () => closeModal(modal);
 
   input.addEventListener('input', () => {
     byId('byokError').hidden = true;
@@ -303,28 +284,7 @@ export function initAiUi(): void {
     }
   };
 
-  byId('aiRecheckBtn').onclick = async () => {
-    const btn = byId<HTMLButtonElement>('aiRecheckBtn');
-    btn.disabled = true;
-    btn.textContent = 'Checking…';
-    setTestResult(null);
-    await refreshAiAccess(currentUser(), true);
-    btn.disabled = false;
-    btn.textContent = 'Check shared access';
-    if (aiMode() === 'server') setTestResult('Shared fallback is active for this account.', true);
-    else setTestResult('No shared key for this account. Connect your own free Gemini key above.', false);
-    renderAiSettings();
-  };
-
-  onFreshSignIn(() => {
-    void aiSettled().then(() => {
-      if (aiMode() === 'needs-key' && !store.settings.aiOnboardingDismissed && !document.querySelector('.modal-backdrop.show')) {
-        openByokModal({ onboarding: true });
-      }
-    });
-  });
-
+  initAiConsent();
   onAiModeChange(() => { renderAiSettings(); renderMain(); });
-  store.subscribe((c) => { if (c.kind === 'settings') renderAiSettings(); });
   renderAiSettings();
 }

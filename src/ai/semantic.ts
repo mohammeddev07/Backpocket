@@ -4,9 +4,8 @@ import { byId } from '../ui/dom';
 import { setExtraResults } from '../ui/list';
 import { showToast } from '../ui/toast';
 import { renderMain, view } from '../ui/view';
-import { aiMode, aiReady, onAiModeChange } from './access';
+import { aiReady, onAiModeChange } from './access';
 import { AiError, aiCall, aiErrorMessage } from './client';
-import { showAiNoticeOnce } from './notice';
 
 // Natural-language search. Typing filters instantly with the local keyword
 // search (no network); Enter or "Ask" adds semantic matches from the account's
@@ -31,14 +30,13 @@ function updateAskButton(): void {
 export async function askSemantic(): Promise<void> {
   const q = view.query.trim();
   if (!q || !aiReady()) return;
-  const key = aiMode() + '|' + q.toLowerCase();
+  const key = q.toLowerCase();
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) {
     setExtraResults({ query: q, ids: hit.ids });
     renderMain();
     return;
   }
-  showAiNoticeOnce();
   const mine = ++seq;
   setAskState('loading');
   const { text, filters } = parseQuery(q);

@@ -6,8 +6,7 @@ vi.mock('../ui/toast', () => ({ showToast: (msg: string) => toasts.push(msg) }))
 vi.mock('../ui/folderPicker', () => ({ pickFolder: async () => undefined }));
 vi.mock('../ui/list', () => ({ addCardDecorator: () => {} }));
 vi.mock('../ui/saveBox', () => ({ onLinkSaved: () => {} }));
-vi.mock('./notice', () => ({ showAiNoticeOnce: () => {} }));
-vi.mock('./access', () => ({ aiMode: () => 'server', aiReady: () => true }));
+vi.mock('./access', () => ({ aiReady: () => true }));
 vi.mock('./client', () => ({ aiCall: async () => ({}), aiErrorMessage: () => '', AiError: class extends Error {} }));
 
 const { store } = await import('../data/store');

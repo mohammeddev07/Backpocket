@@ -7,7 +7,7 @@ import { onSyncState, serverCurrent, syncState } from '../data/sync';
 import { pathLabel } from '../data/tree';
 import type { Folder, Link } from '../data/types';
 import { domainOf } from '../platform';
-import { aiMode, aiReady, onAiModeChange } from './access';
+import { aiReady, onAiModeChange } from './access';
 import { AiError, aiCall } from './client';
 import { checkNewForDuplicates } from './related';
 
@@ -51,30 +51,21 @@ export function scheduleEmbeddings(delayMs = 10_000): void {
   timer = setTimeout(() => void run(), Math.max(delayMs, pausedUntil - Date.now()));
 }
 
-async function loadLocalHashes(): Promise<Map<string, string | null>> {
-  const vecs = await store.db.vectorsAll();
-  return new Map(vecs.map((v) => [v.id, v.hash]));
-}
-
 async function run(): Promise<void> {
   const user = currentUser();
-  const localOnly = !user && aiMode() === 'byok';
   if (running || !aiReady()) return;
-  if (!localOnly && (!user || !serverCurrent(syncState()))) return;
+  if (!user || !serverCurrent(syncState())) return;
   if (Date.now() < pausedUntil) { scheduleEmbeddings(0); return; }
   running = true;
   let more = false;
   try {
-    const scopeKey = localOnly ? '__local__' : user!.id;
-    if (!serverHashes || hashesForUser !== scopeKey) {
-      serverHashes = localOnly ? await loadLocalHashes() : await loadServerHashes();
-      hashesForUser = scopeKey;
+    if (!serverHashes || hashesForUser !== user.id) {
+      serverHashes = await loadServerHashes();
+      hashesForUser = user.id;
     }
     const folders = store.liveFolders();
-    // When syncing, rows still in the outbox aren't on the server yet; guests embed immediately.
-    const pending = localOnly
-      ? new Set<string>()
-      : new Set((await store.db.outboxAll()).filter((e) => e.kind === 'links').map((e) => e.id));
+    // Rows still in the outbox aren't on the server yet.
+    const pending = new Set((await store.db.outboxAll()).filter((e) => e.kind === 'links').map((e) => e.id));
     const todo = store.liveLinks()
       .filter((l) => !pending.has(l.id))
       .map((l) => ({ id: l.id, text: embedTextFor(l, folders) }))

@@ -1,149 +1,180 @@
-import { CLOUD_CONFIGURED, SHARED_AI_ENABLED } from '../config';
 import type { AuthUser } from '../cloud/auth';
-import { store } from '../data/store';
-import { hasByokKey, setByokHealth } from './byok';
+import { getSupabase, hasStoredSession } from '../cloud/supabase';
+import { CLOUD_CONFIGURED } from '../config';
+import { AI_CHOICES_PREFIX, hasByokKey, setByokHealth } from './byok';
 
-// Who may use AI, and how (BYOK-first, guest-friendly):
-//  byok        - user saved their own Gemini key (works signed in OR as guest, overrides shared key)
-//  byok-error  - user's saved Gemini key failed mid-session (invalid/revoked/referrer-blocked)
-//  server      - optional allowlist fallback (signed-in allowlisted account with no BYOK key)
-//  needs-key   - signed in, no BYOK key and not using shared fallback
-//  guest       - not signed in and no BYOK key yet (can still add a BYOK key anytime)
-//  checking    - resolving optional shared-key fallback
+// Who may use AI. Two separate questions:
+//  - aiReady: Backpocket's own AI. Needs an account that agreed (a user_ai
+//    row) and hasn't switched AI off.
+//  - ownKeyReady: the person's saved Gemini key, for plans and nudges. Needs
+//    all of the above, and a key Google accepts.
+// Not knowing the answer never counts as a yes.
 
-export type AiMode = 'unavailable' | 'guest' | 'checking' | 'server' | 'byok' | 'byok-error' | 'needs-key';
+//  unavailable - this build has no accounts
+//  guest       - not signed in
+//  checking    - signed in, but the choice isn't known yet (or couldn't be read)
+//  not-agreed  - never said yes
+//  off / on    - agreed, with the account's AI switch off or on
+export type AiMode = 'unavailable' | 'guest' | 'checking' | 'not-agreed' | 'off' | 'on';
 
-const ACCESS_CACHE_MS = 12 * 3600_000;
-const cacheKey = (uid: string) => 'backpocket_ai_access:' + uid;
+interface AiChoices { enabled: boolean; weeklySort: boolean }
+interface ChoicesRow { ai_enabled: boolean; weekly_sort: boolean }
+const COLUMNS = 'ai_enabled,weekly_sort';
+const fromRow = (r: ChoicesRow): AiChoices => ({ enabled: r.ai_enabled, weeklySort: r.weekly_sort });
 
-let mode: AiMode = hasByokKey() ? 'byok' : 'guest';
-let userId: string | null = null;
-let lastByokError: string | null = null;
+/** undefined until the saved session has been read. */
+let userId: string | null | undefined = hasStoredSession() ? undefined : null;
+/** undefined: not known. null: the server says there is no agreement. */
+let choices: AiChoices | null | undefined;
+let checkFailed = false;
+let keyError: string | null = null;
+let checkSeq = 0;
+let saving = 0;
+
 const listeners = new Set<(m: AiMode) => void>();
+const notify = () => listeners.forEach((fn) => fn(aiMode()));
 
 // Features that pick between AI and non-AI paths at startup wait for the first
 // access check to resolve.
 let settle!: () => void;
 const settled = new Promise<void>((resolve) => { settle = resolve; });
-if (!CLOUD_CONFIGURED || hasByokKey()) settle();
+if (!CLOUD_CONFIGURED) settle();
 
 /** Resolves once the first access check has finished (or after 10 s). */
 export function aiSettled(): Promise<void> {
   return Promise.race([settled, new Promise<void>((resolve) => setTimeout(resolve, 10_000))]);
 }
 
-export function aiMode(): AiMode { return mode; }
-export function byokErrorReason(): string | null { return lastByokError; }
+export function aiMode(): AiMode {
+  if (!CLOUD_CONFIGURED) return 'unavailable';
+  if (userId === null) return 'guest';
+  if (userId === undefined || choices === undefined) return 'checking';
+  if (!choices) return 'not-agreed';
+  return choices.enabled ? 'on' : 'off';
+}
 
+/** Signed in, agreed and switched on. */
+export function aiReady(): boolean { return aiMode() === 'on'; }
+/** AI is on and the person's own Gemini key works. */
+export function ownKeyReady(): boolean { return aiReady() && hasByokKey() && !keyError; }
+/** The last look at the account's choice didn't get an answer. */
+export function aiCheckFailed(): boolean { return checkFailed; }
+export function byokErrorReason(): string | null { return keyError; }
+
+/** Runs when the mode or the state of the own key changes. */
 export function onAiModeChange(fn: (m: AiMode) => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
 
-function set(next: AiMode): void {
-  if (next === mode) return;
-  mode = next;
-  listeners.forEach((fn) => fn(mode));
-}
-
-/** AI can run right now (access + the user's on/off toggle). */
-export function aiReady(): boolean {
-  return (mode === 'server' || mode === 'byok') && store.settings.aiEnabled;
-}
-
-function readCache(uid: string): 'server' | 'not_allowlisted' | null {
+function readCache(uid: string): AiChoices | undefined {
   try {
-    const c = JSON.parse(localStorage.getItem(cacheKey(uid)) || 'null') as { mode: 'server' | 'not_allowlisted'; at: number } | null;
-    return c && Date.now() - c.at < ACCESS_CACHE_MS ? c.mode : null;
-  } catch { return null; }
-}
-function writeCache(uid: string, m: 'server' | 'not_allowlisted'): void {
-  try { localStorage.setItem(cacheKey(uid), JSON.stringify({ mode: m, at: Date.now() })); } catch { /* ignore */ }
+    const c = JSON.parse(localStorage.getItem(AI_CHOICES_PREFIX + uid) || 'null') as Partial<AiChoices> | null;
+    return typeof c?.enabled === 'boolean' && typeof c.weeklySort === 'boolean'
+      ? { enabled: c.enabled, weeklySort: c.weeklySort } : undefined;
+  } catch { return undefined; }
 }
 
-/** Re-evaluates access for the current user. BYOK always takes priority over the shared key. */
-export async function refreshAiAccess(user: AuthUser | null, force = false): Promise<void> {
-  try { await checkAccess(user, force); } finally { settle(); }
-}
-
-async function checkAccess(user: AuthUser | null, force: boolean): Promise<void> {
-  userId = user?.id ?? null;
-
-  // User's own key always wins over the shared fallback (and works for guests too).
-  if (hasByokKey() && (store.settings.aiPreferByok || !user || !SHARED_AI_ENABLED || !CLOUD_CONFIGURED)) {
-    set(lastByokError ? 'byok-error' : 'byok');
-    return;
-  }
-
-  if (!user) {
-    set('guest');
-    return;
-  }
-
-  if (!CLOUD_CONFIGURED || !SHARED_AI_ENABLED) {
-    set('needs-key');
-    return;
-  }
-
-  const cached = force ? null : readCache(user.id);
-  if (cached) {
-    set(cached === 'server' ? 'server' : 'needs-key');
-    return;
-  }
-
-  set('checking');
+function setChoices(uid: string, next: AiChoices | null): void {
+  choices = next;
   try {
-    const { serverCall, AiError } = await import('./client');
+    if (next) localStorage.setItem(AI_CHOICES_PREFIX + uid, JSON.stringify(next));
+    else localStorage.removeItem(AI_CHOICES_PREFIX + uid);
+  } catch { /* ignore */ }
+}
+
+/** Reads the account's choice again. Until it answers, the last known choice counts. */
+export async function refreshAiAccess(user: AuthUser | null): Promise<void> {
+  const uid = user?.id ?? null;
+  const changed = uid !== userId;
+  // A save in progress knows better than a read that may have missed it.
+  if (!changed && saving) return;
+  const mine = ++checkSeq;
+  if (changed) {
+    userId = uid;
+    choices = uid ? readCache(uid) : undefined;
+    checkFailed = false;
+    notify();
+  }
+  try {
+    if (!uid || !CLOUD_CONFIGURED) return;
+    let row: ChoicesRow | null = null;
+    let failed = false;
     try {
-      await serverCall('status', {} as Record<string, never>);
-      writeCache(user.id, 'server');
-      set('server');
-    } catch (e) {
-      if (e instanceof AiError && (e.code === 'not_allowlisted' || e.code === 'shared_disabled')) {
-        writeCache(user.id, 'not_allowlisted');
-        set(hasByokKey() ? 'byok' : 'needs-key');
-      } else {
-        set(hasByokKey() ? 'byok' : 'needs-key');
-      }
-    }
-  } catch {
-    set(hasByokKey() ? 'byok' : 'needs-key');
+      const sb = await getSupabase();
+      const { data, error } = await sb.from('user_ai').select(COLUMNS).eq('user_id', uid).maybeSingle();
+      if (error) failed = true;
+      else row = data as ChoicesRow | null;
+    } catch { failed = true; }
+    if (mine !== checkSeq) return;
+    checkFailed = failed;
+    if (!failed) setChoices(uid, row && fromRow(row));
+    notify();
+  } finally { settle(); }
+}
+
+/**
+ * Saves the account's AI choices. The first `enabled: true` is the agreement
+ * and creates the row; nothing else can. Throws when the choice wasn't saved,
+ * with the old one back in place.
+ */
+export async function setAiChoices(p: { enabled?: boolean; weeklySort?: boolean }): Promise<void> {
+  const uid = userId;
+  if (!uid) throw new Error('Sign in to use AI.');
+  const before = choices;
+  if (!before && !p.enabled) throw new Error('AI isn\'t turned on for this account.');
+
+  checkSeq++; // a check already under way may have read the old choice
+  saving++;
+  if (before && p.enabled === false) {
+    // Stop using AI right away; turning it on waits for the server.
+    choices = { ...before, enabled: false };
+    notify();
+  }
+  try {
+    const row = await saveChoices(uid, p, !before);
+    if (userId === uid) { checkFailed = false; setChoices(uid, fromRow(row)); }
+  } catch (e) {
+    if (userId === uid) choices = before;
+    throw e;
+  } finally {
+    saving--;
+    if (userId === uid) notify();
   }
 }
 
-/** The server said 403 not_allowlisted or shared_disabled mid-session. */
-export function markNotAllowlisted(): void {
-  if (userId) writeCache(userId, 'not_allowlisted');
-  set(hasByokKey() ? (lastByokError ? 'byok-error' : 'byok') : (userId ? 'needs-key' : 'guest'));
+async function saveChoices(uid: string, p: { enabled?: boolean; weeklySort?: boolean }, first: boolean): Promise<ChoicesRow> {
+  const table = (await getSupabase()).from('user_ai');
+  // Not an upsert: clients may not update user_id, so Postgres would refuse it.
+  if (first) {
+    const { data, error } = await table
+      .insert({ user_id: uid, ai_enabled: true, weekly_sort: p.weeklySort ?? true }).select(COLUMNS).single();
+    if (!error) return data as ChoicesRow;
+    if (error.code !== '23505') throw error; // 23505: already agreed on another device
+  }
+  const patch: Partial<ChoicesRow> = {};
+  if (p.enabled !== undefined) patch.ai_enabled = p.enabled;
+  if (p.weeklySort !== undefined) patch.weekly_sort = p.weeklySort;
+  const { data, error } = await table.update(patch).eq('user_id', uid).select(COLUMNS).maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error('Your AI choice is no longer there.');
+  return data as ChoicesRow;
 }
 
-/** A BYOK call failed with bad_key mid-session: pause background calls and surface recovery UI. */
+/** Google rejected the saved key mid-session: stop using it and offer a fix. */
 export function markByokInvalid(reason: string): void {
-  lastByokError = reason;
+  keyError = reason;
   setByokHealth({ ok: false, code: 'invalid_key', message: reason, checkedAt: Date.now() });
-  if (hasByokKey()) set('byok-error');
+  notify();
 }
 
-/** Clears a mid-session BYOK error after a key passes validation again. */
+/** The key passed a check again. */
 export function clearByokInvalid(): void {
-  lastByokError = null;
-  if (hasByokKey()) set('byok');
+  keyError = null;
+  notify();
 }
 
-/** After the user adds, updates, or removes their own key. */
-export function byokKeyChanged(user: AuthUser | null = null): void {
-  lastByokError = null;
-  if (hasByokKey()) {
-    set('byok');
-    return;
-  }
-  // Key was removed: fall back to cached shared status if signed in, otherwise needs-key/guest.
-  if (userId) {
-    const cached = SHARED_AI_ENABLED && CLOUD_CONFIGURED ? readCache(userId) : null;
-    if (cached === 'server') { set('server'); return; }
-    if (user && SHARED_AI_ENABLED && CLOUD_CONFIGURED) { void refreshAiAccess(user, false); return; }
-    set('needs-key');
-  } else {
-    set('guest');
-  }
+/** After the person adds, updates or removes their own key. */
+export function byokKeyChanged(): void {
+  clearByokInvalid();
 }

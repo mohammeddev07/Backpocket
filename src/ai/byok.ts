@@ -22,6 +22,11 @@ import { quantizeVector, searchLocalVectors } from './localVectors';
 const KEY = 'backpocket_gemini_key';
 const BUCKET = 'backpocket_byok_bucket';
 const DAILY = 'backpocket_byok_daily';
+/** The account's cached AI choices; the account id follows. */
+export const AI_CHOICES_PREFIX = 'backpocket_ai_choices:';
+/** Set once an account has been asked to agree to AI; the account id follows. */
+export const AI_ASKED_PREFIX = 'backpocket_ai_asked:';
+const PER_ACCOUNT = [AI_CHOICES_PREFIX, AI_ASKED_PREFIX, 'backpocket_ai_access:' /* older versions */];
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 export type KeyCheckCode =
@@ -54,7 +59,7 @@ export function setByokKey(key: string | null): void {
   if (!key) lastCheck = null;
 }
 
-/** Removes the Gemini key, local rate-limit counters, and cached access checks from this browser. */
+/** Removes the Gemini key, local rate-limit counters, and cached AI choices from this browser. */
 export function clearByokStorage(): void {
   lastCheck = null;
   queryCache.clear();
@@ -64,7 +69,7 @@ export function clearByokStorage(): void {
     localStorage.removeItem(DAILY);
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('backpocket_ai_access:')) localStorage.removeItem(k);
+      if (k && PER_ACCOUNT.some((p) => k.startsWith(p))) localStorage.removeItem(k);
     }
   } catch { /* ignore */ }
 }

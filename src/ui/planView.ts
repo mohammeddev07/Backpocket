@@ -1,5 +1,5 @@
 import { AI_CONFIG } from '@shared/config.ts';
-import { aiReady } from '../ai/access';
+import { aiMode, ownKeyReady } from '../ai/access';
 import { aiCall, aiErrorMessage } from '../ai/client';
 import { showAiNoticeOnce } from '../ai/notice';
 import { uid } from '../data/ids';
@@ -8,7 +8,7 @@ import { ACTIVE_PLAN_META_KEY } from '../data/queue';
 import { store } from '../data/store';
 import type { Folder, Link, Plan } from '../data/types';
 import { displayTitle } from '../data/urlMeta';
-import { requireAi } from './aiUi';
+import { aiLabel, requireOwnKey } from './aiUi';
 import { confirmDialog } from './confirmDialog';
 import { plural, svgIcon } from './dom';
 import { collapseAndRemove, handoffFromSkeleton } from './interactions';
@@ -72,7 +72,7 @@ export function createManualPlan(folder: Folder): void {
 }
 
 export async function makePlan(folder: Folder, confirmReplace = true): Promise<void> {
-  if (!requireAi('make AI plans')) return;
+  if (!requireOwnKey('make AI plans')) return;
   const links = folderLinks(folder.id);
   if (links.length < 2) { showToast('A plan needs at least 2 links in the folder.', false); return; }
   const existing = currentPlan(folder.id);
@@ -208,22 +208,26 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
     t.className = 'empty-title';
     t.textContent = 'Turn this folder into a plan';
     const p = document.createElement('p');
-    p.textContent = aiReady()
+    const ready = ownKeyReady();
+    p.textContent = ready
       ? 'Use AI to turn these saves into an ordered step-by-step plan, or start a free manual checklist right away.'
-      : 'Start a free manual checklist from these saves right now, or connect your free Gemini key to generate a smart step-by-step plan.';
+      : 'Start a free manual checklist from these saves right now'
+        + (aiMode() === 'unavailable' ? '.' : aiMode() === 'guest' ? ', or sign in and add your free Gemini key to get a step-by-step plan.'
+          : ', or use your own free Gemini key to get a step-by-step plan.');
     const row = document.createElement('div');
     row.className = 'empty-actions';
     const aiBtn = document.createElement('button');
     aiBtn.type = 'button';
-    aiBtn.className = aiReady() ? 'btn-primary empty-cta' : 'btn-ghost empty-cta';
-    aiBtn.textContent = aiReady() ? 'Make a plan with AI' : 'Generate with AI (free key)';
+    aiBtn.className = ready ? 'btn-primary empty-cta' : 'btn-ghost empty-cta';
+    aiBtn.textContent = aiLabel('Make a plan with AI');
     aiBtn.onclick = () => void makePlan(folder, false);
     const manualBtn = document.createElement('button');
     manualBtn.type = 'button';
-    manualBtn.className = aiReady() ? 'btn-ghost empty-cta' : 'btn-primary empty-cta';
+    manualBtn.className = ready ? 'btn-ghost empty-cta' : 'btn-primary empty-cta';
     manualBtn.textContent = 'Start free checklist';
     manualBtn.onclick = () => createManualPlan(folder);
-    if (aiReady()) row.append(aiBtn, manualBtn);
+    if (ready) row.append(aiBtn, manualBtn);
+    else if (aiMode() === 'unavailable') row.append(manualBtn);
     else row.append(manualBtn, aiBtn);
     empty.append(t, p, row);
     listEl.appendChild(empty);
@@ -368,7 +372,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
       showToast(pinned ? 'Unpinned from Daily Queue' : 'Next step will lead your Daily Queue', true);
     });
   }, pinned ? 'btn-primary' : 'btn-ghost');
-  act(plan.model === 'manual' ? 'Upgrade with AI' : 'Regenerate', () => void makePlan(folder, true));
+  if (aiMode() !== 'unavailable') act(aiLabel(plan.model === 'manual' ? 'Upgrade with AI' : 'Regenerate'), () => void makePlan(folder, true));
   act('Copy as text', () => copyText(planAsText(plan)));
   act('Share', () => void sharePlan(plan));
   act('Delete', async () => {
@@ -435,7 +439,7 @@ export function initPlans(): void {
     return [{
       label: has ? 'Open plan' : 'Make a plan',
       onClick: () => {
-        if (!has && !aiReady()) {
+        if (!has && !ownKeyReady()) {
           if (view.mode !== 'folder' || view.folderId !== folder.id) go('folder', folder.id);
           planTabFor = folder.id;
           renderMain();

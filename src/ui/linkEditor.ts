@@ -164,7 +164,7 @@ function renderAiTrace(link: Link): void {
   const sourceLabel = meta.source === 'byok' ? 'Your Gemini key'
     : meta.source === 'rule' ? 'Local rule'
     : meta.source === 'local' ? 'Local hint'
-    : 'Shared key';
+    : 'Backpocket\'s AI';
   const out = (meta.output && typeof meta.output === 'object' ? meta.output : {}) as { reason?: string; confidence?: number };
   const conf = typeof out.confidence === 'number' ? Math.round(out.confidence * 100) + '% confidence' : '';
   const bits = [

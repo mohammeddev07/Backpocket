@@ -8,7 +8,7 @@ import { displayTitle } from '../data/urlMeta';
 import { addLinkMenuItems, deleteLinksWithUndo } from '../ui/list';
 import { showToast } from '../ui/toast';
 import { go, renderMain, view } from '../ui/view';
-import { aiMode, aiReady } from './access';
+import { aiReady } from './access';
 import { relatedLocalVectors, revisitLocalPicks } from './localVectors';
 
 // Features built on the embeddings the app already stores - database lookups
@@ -19,7 +19,7 @@ import { relatedLocalVectors, revisitLocalPicks } from './localVectors';
 interface Neighbour { id: string; similarity: number }
 
 export function relatedAvailable(): boolean {
-  return aiReady() && (!!currentUser() || aiMode() === 'byok');
+  return aiReady();
 }
 
 async function rpc(name: 'related_links' | 'revisit_picks', args: Record<string, unknown>): Promise<Neighbour[]> {
