@@ -23,14 +23,15 @@ vi.mock('../cloud/auth', () => ({
 vi.mock('../cloud/supabase', () => {
   const channel = { on: () => channel, subscribe: () => channel };
   const from = (kind: string) => {
+    let asked: string[] = [];
     const q = {
-      select: () => q, eq: () => q, order: () => q, limit: () => q, gte: () => q, in: () => q,
+      select: () => q, eq: () => q, order: () => q, limit: () => q, gte: () => q, in: (_col: string, ids: string[]) => { asked = ids; return q; },
       maybeSingle: async () => ({ data: kind === 'user_ai' ? { ai_enabled: true, weekly_sort: true } : null, error: null }),
       upsert: async (rows: Array<Record<string, unknown>>) => {
         for (const row of rows) net.uploads.push({ kind, as: (auth.user as AuthUser | null)?.id ?? '', row });
         return { error: null };
       },
-      then: (done: (v: unknown) => void) => done({ data: [], error: null }),
+      then: (done: (v: unknown) => void) => done({ data: asked.map((id) => ({ id })), error: null }),
     };
     return q;
   };
@@ -139,8 +140,6 @@ it('when another tab switched the account, this tab shows the new saves, stays w
   auth.user = ann;
   const app = await load();
   await app.ready;
-  // A sync still running here would drop the other tab's outbox entry as an orphan.
-  await vi.waitFor(() => expect(app.sync.syncState().status).toBe('synced'));
   app.view.query = 'typed';
   await otherTabHolds('bob', savesFor('bob'));
   await other.putRows('links', [link('bob-new', 'bob')], [{ key: 'links:bob-new', kind: 'links', id: 'bob-new', at: 1 }]);

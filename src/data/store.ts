@@ -162,11 +162,19 @@ export class Store {
     this.emit({ kind, ids: rows.map((r) => r.id), remote: true });
   }
 
-  /** Replace everything (import "Replace", sign-out wipe, account switch). */
-  async replaceAll(s: Snapshot): Promise<void> {
+  /** Shows a row another tab stored, if it is newer than the one here. It is in the database already. */
+  adopt(kind: Kind, row: AnyRow): void {
+    const map = this.map(kind) as Map<string, AnyRow>;
+    if ((map.get(row.id)?.updatedAt ?? -1) >= row.updatedAt) return;
+    map.set(row.id, row);
+    this.emit({ kind, ids: [row.id], remote: true });
+  }
+
+  /** Replace everything (import "Replace", sign-out wipe, account switch), setting `meta` keys in the same step. */
+  async replaceAll(s: Snapshot, meta?: Record<string, unknown>): Promise<void> {
     this.held = null;
     this.setSnapshot(s);
-    await this.db.replaceSnapshot(s);
+    await this.db.replaceSnapshot(s, meta);
     this.emit({ kind: 'all', ids: [], remote: false });
   }
 

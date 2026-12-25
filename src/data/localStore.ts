@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { Folder, Kind, Link, Ms, Plan, RowByKind, Snapshot } from './types';
+import type { AnyRow, Folder, Kind, Link, Ms, Plan, RowByKind, Snapshot } from './types';
 
 // The v2 local store: IndexedDB, one object store per table plus `meta`
 // (settings, migration flags, sync cursors), `outbox` (rows changed locally
@@ -33,6 +33,9 @@ interface BackpocketDB extends DBSchema {
   vectors: { key: string; value: StoredVector };
 }
 
+/** An outbox entry with its row as stored, which another tab may have written. */
+export interface QueuedRow { entry: OutboxEntry; row: AnyRow | undefined }
+
 export interface LocalDb {
   /** false when IndexedDB couldn't be opened and data only lives in memory. */
   readonly persistent: boolean;
@@ -43,6 +46,8 @@ export interface LocalDb {
   getMeta<T>(key: string): Promise<T | undefined>;
   setMeta(key: string, value: unknown): Promise<void>;
   outboxAll(): Promise<OutboxEntry[]>;
+  /** The outbox with its rows, and one meta value, all as of the same moment. */
+  outboxRows(metaKey: string): Promise<{ queued: QueuedRow[]; meta: unknown }>;
   outboxRemove(entries: OutboxEntry[]): Promise<void>;
   outboxClear(): Promise<void>;
   vectorsAll(): Promise<StoredVector[]>;
@@ -103,6 +108,13 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
     getMeta: (key) => db.get('meta', key) as never,
     async setMeta(key, value) { await db.put('meta', value, key); },
     outboxAll: () => db.getAll('outbox'),
+    async outboxRows(metaKey) {
+      const tx = db.transaction([...KINDS, 'meta', 'outbox'] as Array<Kind | 'meta' | 'outbox'>, 'readonly');
+      const [entries, meta] = await Promise.all([tx.objectStore('outbox').getAll(), tx.objectStore('meta').get(metaKey)]);
+      const queued = await Promise.all(entries.map(async (entry) => ({ entry, row: await tx.objectStore(entry.kind).get(entry.id) })));
+      await tx.done;
+      return { queued, meta };
+    },
     async outboxRemove(entries) {
       const tx = db.transaction('outbox', 'readwrite');
       // Only drop an entry if the row wasn't edited again (newer `at`) while pushing.
@@ -156,6 +168,10 @@ export function memoryDb(): LocalDb {
     async getMeta(key) { return meta.get(key) as never; },
     async setMeta(key, value) { meta.set(key, value); },
     async outboxAll() { return [...outbox.values()]; },
+    async outboxRows(metaKey) {
+      const queued = [...outbox.values()].map((entry) => ({ entry, row: rows[entry.kind].get(entry.id) as AnyRow | undefined }));
+      return { queued, meta: meta.get(metaKey) };
+    },
     async outboxRemove(entries) {
       for (const e of entries) { const cur = outbox.get(e.key); if (cur && cur.at <= e.at) outbox.delete(e.key); }
     },

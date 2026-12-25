@@ -1,5 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LocalDb } from './localStore';
+import type { Kind, RowByKind } from './types';
 
 // In-memory stand-in for Supabase/PostgREST with the same last-write-wins
 // rule as the bp_sync_row trigger (older updated_at is ignored; a newer one
@@ -21,6 +23,8 @@ class FakeServer {
   refuse: ((table: string, rows: Row[]) => string | { code: string; message: string } | null) | null = null;
   upserts: Array<{ table: string; ids: string[] }> = [];
   lookups = 0;
+  failLookup = false;
+  asked: string[] = [];
   /** Holds a refusal back until it resolves, to act while the request is in flight. */
   gate: Promise<void> | null = null;
   write(table: string, row: Row): void {
@@ -68,14 +72,15 @@ class FakeServer {
       select() { return builder; },
       order() { return builder; },
       limit(n: number) { limit = n; return builder; },
-      in(_col: string, ids: string[]) { server.lookups++; only = ids; return builder; },
+      in(_col: string, ids: string[]) { server.lookups++; server.asked.push(...ids); only = ids; return builder; },
       gte(_col: string, v: string) { since = v; return builder; },
-      then(resolve: (v: { data: Row[]; error: null }) => void) {
+      then(resolve: (v: { data: Row[]; error: null | { code: string } }) => void) {
         server.reads.range++;
         const data = [...server.tables[table].values()]
           .filter((r) => (!since || String(r.synced_at) >= since) && (!only || only.includes(r.id)))
           .sort((a, b) => String(a.synced_at).localeCompare(String(b.synced_at)))
           .slice(0, limit);
+        if (only && server.failLookup) return resolve({ data: [], error: { code: '500' } });
         resolve({ data, error: null });
       },
     };
@@ -268,6 +273,7 @@ describe('storage limits', () => {
 
   beforeEach(async () => {
     await store.db.outboxClear();
+    await store.db.setMeta('linkedUserId', USER);
     startSync(USER); // forgets rows refused in the previous test
     await syncNow();
     await syncNow();
@@ -693,6 +699,7 @@ describe('storage limits', () => {
     const run = syncNow();
     await vi.waitFor(() => expect(server.upserts).toHaveLength(1));
     server.refuse = null;
+    await store.db.setMeta('linkedUserId', 'another-user');
     startSync('another-user');
     setSyncState({ status: 'syncing', message: 'Connecting' });
     open();
@@ -700,7 +707,7 @@ describe('storage limits', () => {
     server.gate = null;
     expect(syncState()).toMatchObject({ status: 'syncing', message: 'Connecting' });
     await syncNow();
-    expect(await waiting()).toEqual([]); // no pause carried over
+    expect(await waiting()).not.toContain('theirs'); // no pause carried over
     expect(syncState().status).toBe('synced');
   });
 
@@ -924,17 +931,160 @@ describe('a push still running at sign-out', () => {
     startSync(USER);
     await syncNow();
     await store.db.putRows('links', [], [{ key: 'links:next-edit', kind: 'links', id: 'next-edit', at: 1 }]);
-    const read = store.db.outboxAll;
-    const spy = vi.spyOn(store.db, 'outboxAll').mockImplementationOnce(async () => {
-      const entries = await read();
+    const read = store.db.outboxRows;
+    const spy = vi.spyOn(store.db, 'outboxRows').mockImplementationOnce(async (key) => {
+      const all = await read(key);
       stopSync('signed-out');
-      return entries;
+      return all;
     });
     await syncNow();
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
     expect((await store.db.outboxAll()).map((e) => e.id)).toEqual(['next-edit']);
     await store.db.outboxClear();
+  });
+});
+
+describe('two tabs on one account', () => {
+  let tabB: LocalDb;
+  /** Tab B writes a row and queues it, as its store would. */
+  const inTabB = <K extends Kind>(kind: K, ...rows: RowByKind[K][]) =>
+    tabB.putRows(kind, rows, rows.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: r.updatedAt })));
+  const waiting = async () => (await tabB.outboxAll()).map((e) => e.id).sort();
+  const onServer = (id: string) => server.tables.links.get(id);
+
+  beforeEach(async () => {
+    tabB = await openLocalDb('sync-test');
+    await tabB.outboxClear();
+    startSync(USER);
+    await syncNow();
+    await syncNow();
+    server.upserts = [];
+  });
+
+  it('a link just saved in the other tab goes up, and shows here', async () => {
+    await inTabB('links', link({ id: 'b-new', title: 'Saved in B', updatedAt: Date.now() }));
+    await syncNow();
+    expect(onServer('b-new')?.title).toBe('Saved in B');
+    expect(store.link('b-new')?.title).toBe('Saved in B');
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('new nested folders from the other tab go up parent first, then what is in them', async () => {
+    const folder = (id: string, parentId: string | null) => ({ id, parentId, name: id, color: '', isSystem: false, position: 1, createdAt: 1, updatedAt: Date.now(), deletedAt: null });
+    await inTabB('folders', folder('b-a-child', 'b-parent'), folder('b-parent', null));
+    await inTabB('links', link({ id: 'b-inside', folderId: 'b-a-child', updatedAt: Date.now() }));
+    await syncNow();
+    expect(server.upserts.map((u) => u.ids)).toEqual([['b-parent'], ['b-a-child'], ['b-inside']]);
+  });
+
+  it('a newer edit from the other tab goes up instead of the older copy here', async () => {
+    const [mine] = store.write('links', [link({ id: 'b-edit', title: 'old' })]);
+    await syncNow();
+    await inTabB('links', { ...mine!, title: 'Edited in B', updatedAt: mine!.updatedAt + 5 });
+    await syncNow();
+    expect(onServer('b-edit')?.title).toBe('Edited in B');
+    expect(store.link('b-edit')?.title).toBe('Edited in B');
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('a delete in the other tab goes up', async () => {
+    const [mine] = store.write('links', [link({ id: 'b-delete' })]);
+    await syncNow();
+    await inTabB('links', { ...mine!, deletedAt: mine!.updatedAt + 5, updatedAt: mine!.updatedAt + 5 });
+    await syncNow();
+    expect(onServer('b-delete')?.deleted_at).toBeTruthy();
+    expect(store.link('b-delete')).toBeUndefined();
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('an entry the other tab rewrites during the push stays, and goes up next', async () => {
+    const [mine] = store.write('links', [link({ id: 'b-during', title: 'first' })]);
+    let written: Promise<void> | undefined;
+    server.onUpsert = () => { written = inTabB('links', { ...mine!, title: 'second', updatedAt: mine!.updatedAt + 5 }); };
+    await syncNow();
+    await written;
+    expect(await waiting()).toEqual(['b-during']);
+    await syncNow();
+    expect(onServer('b-during')?.title).toBe('second');
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('an entry for a row that exists nowhere is dropped, unless its row turns up meanwhile', async () => {
+    const entry = (id: string) => ({ key: 'links:' + id, kind: 'links' as const, id, at: 1 });
+    await tabB.putRows('links', [], [entry('nowhere'), entry('late')]);
+    const remove = store.db.outboxRemove;
+    const spy = vi.spyOn(store.db, 'outboxRemove').mockImplementationOnce(async (entries) => {
+      await inTabB('links', link({ id: 'late', updatedAt: Date.now() }));
+      return remove(entries);
+    });
+    await syncNow();
+    spy.mockRestore();
+    expect(await waiting()).toEqual(['late']);
+    await syncNow();
+    expect(onServer('nowhere')).toBeUndefined();
+    expect(onServer('late')).toBeDefined();
+  });
+
+  it('sends nothing once another tab gave this device to another account', async () => {
+    await tabB.setMeta('linkedUserId', 'someone-else');
+    await inTabB('links', link({ id: 'not-yours', updatedAt: Date.now() }));
+    await syncNow();
+    await tabB.setMeta('linkedUserId', USER);
+    expect(server.upserts).toEqual([]);
+    expect(store.link('not-yours')).toBeUndefined();
+    expect(await waiting()).toEqual(['not-yours']);
+    await tabB.outboxClear();
+  });
+});
+
+describe('saves an older version left behind', () => {
+  const waiting = async () => (await store.db.outboxAll()).map((e) => e.id).sort();
+  const restart = async () => { stopSync('signed-out'); server.asked = []; startSync(USER); await syncNow(); };
+  beforeEach(async () => {
+    await store.db.outboxClear();
+    await restart();
+    await store.db.outboxClear();
+    await store.db.setMeta('strandedCheckedAt:' + USER, null);
+  });
+
+  it('live saves the server never got are queued again, not ones deleted elsewhere', async () => {
+    store.applyRemote('links', [
+      link({ id: 'stranded', updatedAt: 2000 }), link({ id: 'gone-elsewhere', updatedAt: 2000 }), link({ id: 'stranded-deleted', updatedAt: 2000, deletedAt: 2000 }),
+    ]);
+    // Deleted on another device long ago, but this one never heard: the server still says so.
+    server.tables.links.set('gone-elsewhere', { id: 'gone-elsewhere', updated_at: new Date(3000).toISOString(), deleted_at: new Date(3000).toISOString(), synced_at: '2020-01-01T00:00:00Z' });
+    await restart();
+    expect(await waiting()).toContain('stranded');
+    expect(await waiting()).not.toContain('gone-elsewhere');
+    expect(await waiting()).not.toContain('stranded-deleted');
+    await syncNow();
+    expect(server.tables.links.get('stranded')?.deleted_at).toBeNull();
+    expect(server.tables.links.get('gone-elsewhere')?.deleted_at).toBeTruthy();
+  });
+
+  it('looks at everything once, then only at what changed since', async () => {
+    server.tables.links.set('old-known', toServer('links', link({ id: 'old-known', updatedAt: 2000 }), USER) as Row);
+    store.applyRemote('links', [link({ id: 'old-known', updatedAt: 2000 })]);
+    await restart();
+    expect(server.asked).toContain('old-known');
+    await restart();
+    expect(server.asked).not.toContain('old-known');
+    store.applyRemote('links', [link({ id: 'stranded-later', updatedAt: Date.now() })]);
+    await restart();
+    expect(server.asked).not.toContain('old-known');
+    expect(await waiting()).toContain('stranded-later');
+  });
+
+  it('a check that fails is tried again on the next start and does not disturb syncing', async () => {
+    store.applyRemote('links', [link({ id: 'stranded-offline', updatedAt: 2000 })]);
+    server.failLookup = true;
+    await restart();
+    expect(syncState().status).toBe('synced');
+    expect(await waiting()).toEqual([]);
+    server.failLookup = false;
+    await restart();
+    expect(await waiting()).toContain('stranded-offline');
   });
 });
 

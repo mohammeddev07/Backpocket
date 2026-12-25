@@ -30,6 +30,7 @@ const LEFTOVER_RETRY_MS = 60_000;
 const META_LINKED = 'linkedUserId';
 const cursorKey = (uid: string, kind: Kind) => `syncCursor:${uid}:${kind}`;
 const changedKey = (uid: string) => `syncChangedAt:${uid}`;
+const strandedKey = (uid: string) => `strandedCheckedAt:${uid}`;
 
 /** Retry delay after `failures` in a row: 15 s doubling to 5 min, spread so devices don't retry in step. */
 export function backoffDelay(failures: number, rand = Math.random): number {
@@ -85,6 +86,8 @@ let failures = 0;
 let idleStreak = 0;
 /** Pull everything regardless of the change marker (first sync after linking). */
 let forcePull = false;
+/** Look for stranded rows after the next sync that works (once per start). */
+let checkStranded = false;
 /** Set once the server answers that sync_state / pull_changes don't exist (migration not applied). */
 let fastUnavailable = false;
 
@@ -154,8 +157,8 @@ export async function adoptAccount(userId: string, account: AccountData, merge?:
     throw why ? new Error(REFUSAL_MESSAGE[why], { cause: e }) : e;
   }
   await store.db.outboxClear();
-  await store.replaceAll(snapshot);
-  await store.db.setMeta(META_LINKED, userId);
+  // In one step, so another tab never sees these rows under the last account.
+  await store.replaceAll(snapshot, { [META_LINKED]: userId });
   for (const kind of KINDS) await store.db.setMeta(cursorKey(userId, kind), account.cursors[kind]);
   startSync(userId);
 }
@@ -167,6 +170,7 @@ export async function unlinkAccount(): Promise<void> {
   if (uid) {
     for (const kind of KINDS) await store.db.setMeta(cursorKey(uid, kind), null);
     await store.db.setMeta(changedKey(uid), null);
+    await store.db.setMeta(strandedKey(uid), null);
   }
   await store.db.outboxClear();
   store.trackOutbox = false;
@@ -178,6 +182,7 @@ export function startSync(userId: string): void {
   failures = 0;
   idleStreak = 0;
   forcePull = true;
+  checkStranded = true;
   refused.clear();
   onServer.clear();
   pushPausedUntil = 0;
@@ -237,6 +242,10 @@ async function runOnce(): Promise<void> {
     // Refused rows are not a failure: `failures` stays 0, so the normal poll keeps pulling.
     if (refusal) setSyncState({ status: 'error', message: REFUSAL_MESSAGE[refusal], refused: refusal });
     else setSyncState({ status: 'synced', lastSyncedAt: Date.now(), message: undefined });
+    if (checkStranded) {
+      checkStranded = false;
+      await requeueStranded(uid!).catch(() => {}); // the next start tries again
+    }
   } catch (e) {
     if (activeUser !== uid) return; // signed out or switched account meanwhile
     failures++;
@@ -245,6 +254,34 @@ async function runOnce(): Promise<void> {
     // Back off: 15s, 30s, 60s … capped at 5 min, with jitter.
     if (activeUser) timer = setTimeout(() => void run(), backoffDelay(failures));
   }
+}
+
+/**
+ * Older versions could drop another tab's outbox entry before its row went up.
+ * A live row that isn't queued and that the server doesn't know never got
+ * there: the server keeps deleted rows, so one deleted elsewhere is still
+ * known. (If it ever starts purging those, this must go, or it revives them.)
+ * Asks about every row once, then only about rows changed since the last check.
+ */
+async function requeueStranded(uid: string): Promise<void> {
+  const startedAt = Date.now();
+  const since = (await store.db.getMeta<number | null>(strandedKey(uid))) ?? 0;
+  const { queued, meta } = await store.db.outboxRows(META_LINKED);
+  if (meta !== uid) return;
+  const waiting = new Set(queued.map((q) => q.entry.key));
+  const sb = await getSupabase();
+  let found = false;
+  for (const kind of KINDS) {
+    const rows = [...store.map(kind).values()].filter((r) => r.deletedAt == null && r.updatedAt >= since && !waiting.has(kind + ':' + r.id));
+    const known = await knownIds(sb, kind, rows.map((r) => r.id));
+    if (activeUser !== uid || (await linkedUserId()) !== uid) return;
+    const lost = rows.filter((r) => !known.has(r.id));
+    if (!lost.length) continue;
+    found = true;
+    await store.db.putRows(kind, [], lost.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: r.updatedAt })));
+  }
+  await store.db.setMeta(strandedKey(uid), startedAt);
+  if (found) requestSync(1000);
 }
 
 interface Waiting { entry: OutboxEntry; row: RowByKind[Kind] }
@@ -259,9 +296,10 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   const retry = retryHeld;
   retryHeld = false;
   if (retry) pushPausedUntil = 0;
-  const entries = await store.db.outboxAll();
-  // Entries of an account just switched to would look like orphans below.
-  if (activeUser !== uid) throw new Error('The account changed during a sync');
+  const { queued: stored, meta: linked } = await store.db.outboxRows(META_LINKED);
+  // Another tab may have switched the account before this one heard of it.
+  if (activeUser !== uid || linked !== uid) throw new Error('The account changed during a sync');
+  const entries = stored.map((s) => s.entry);
   const keys = new Set(entries.map((e) => e.key));
   for (const key of refused.keys()) if (!keys.has(key)) refused.delete(key);
   if (!entries.length) return { sent: false, refusal: null };
@@ -271,7 +309,8 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   const deletes: Waiting[] = [];
   const live: Waiting[] = [];
   const orphans: OutboxEntry[] = [];
-  for (const entry of entries) {
+  for (const { entry, row: theirs } of stored) {
+    if (theirs) store.adopt(entry.kind, theirs);
     const row = store.map(entry.kind).get(entry.id);
     if (row) (row.deletedAt == null ? live : deletes).push({ entry, row }); else orphans.push(entry);
   }
