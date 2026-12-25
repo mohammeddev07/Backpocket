@@ -79,14 +79,14 @@ export function parseClassify(text: string, folderIds: string[]): ClassifyOutput
   const o = replies.at(-1);
   if (!o) return null;
   const folder = folderOf(o, folderIds);
-  // One of the objects may be copied from a caption, so never move when they differ.
+  // One of the objects may be copied from a caption, so name no folder when they differ.
   const agreed = replies.every((r) => folderOf(r, folderIds) === folder);
   const confidence = typeof o.confidence === 'string' ? Number(o.confidence) : o.confidence;
   const path = o.new_folder_path;
   return validateClassify({
     ...o,
     folder_id: agreed ? folder : null,
-    // 90 is not 0.9: a model off its scale isn't trusted to move anything.
+    // 90 is not 0.9: a model off its scale isn't sure of anything.
     confidence: agreed && typeof confidence === 'number' && confidence <= 1 ? confidence : 0,
     new_folder_path: typeof path === 'string' && /^(null|none)$/i.test(path.trim()) ? null : path,
   }, new Set(folderIds));

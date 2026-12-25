@@ -67,6 +67,8 @@ const switchOff = (user: string) => db.asUser(user, () => db.pg.query('update pu
 const save = (user: string, p?: Record<string, unknown>) => db.asUser(user, () => db.addLink(user, p));
 const edit = (user: string, id: string, set: string) =>
   db.asUser(user, () => db.pg.query(`update public.links set updated_at = now(), ${set} where id = $1`, [id]));
+/** How a link looks once the model has named a folder for it. */
+const suggests = (folderId: string) => ({ outcome: 'suggested', suggestion: { folderId } });
 /** Saves already in a folder and embedded, for the vote. */
 async function filed(user: string, folder: string, count: number) {
   for (let i = 0; i < count; i++) {
@@ -108,7 +110,7 @@ async function runAll(ai: Upstream, using = api) {
 
 // ---------------------------------------------------------------- sorting
 describe('sorting a save', () => {
-  it('a new Inbox link is embedded, classified and moved', async () => {
+  it('a new Inbox link is embedded, titled and tagged, and gets a suggested folder however sure the model is', async () => {
     const user = await person();
     const folder = await db.addFolder(user, { name: 'Recipes' });
     const id = await save(user, { shared_text: 'Creamy pasta', note: 'for Sunday' });
@@ -119,10 +121,10 @@ describe('sorting a save', () => {
 
     expect(result).toEqual({ done: [id], waiting: 0, limit: null });
     const l = await link(id);
-    expect(l).toMatchObject({ folder_id: folder, title: 'Creamy pasta', title_source: 'ai', tags: ['pasta'] });
+    expect(l).toMatchObject({ folder_id: user, title: 'Creamy pasta', title_source: 'ai', tags: ['pasta'] });
     expect((l.updated_at as Date).getTime() - before.getTime()).toBe(1);
     expect(l.ai_meta).toMatchObject({
-      source: 'server', model: SHARED_AI.chatModel, outcome: 'moved', suggestion: null,
+      source: 'server', model: SHARED_AI.chatModel, ...suggests(folder),
       output: { folder_id: folder, confidence: 0.9, reason: 'Fits' },
     });
     expect(Math.abs(Date.now() - l.ai_meta.at)).toBeLessThan(MINUTE);
@@ -139,6 +141,7 @@ describe('sorting a save', () => {
   it("an old row pushed over the result is sorted again by the next run, and an Undo isn't", async () => {
     const user = await person();
     const folder = await db.addFolder(user, { name: 'Recipes' });
+    await filed(user, folder, 3);
     const ai = fake({ chat: () => answer({ folder_id: 1, title: 'Creamy pasta' }) });
     for (const late of ['opened_at = now(), title = null', `title = 'From YouTube', title_source = 'oembed'`]) {
       const id = await save(user);
@@ -185,19 +188,48 @@ describe('sorting a save', () => {
     expect(await link(id)).toMatchObject({ folder_id: voted, title: 'Named' });
   });
 
-  it('a forced job asks the model even when the vote is clear', async () => {
+  it('a forced job asks the model even when the vote is clear, and the vote decides', async () => {
     const user = await person();
-    await filed(user, await db.addFolder(user, { name: 'Voted' }), 3);
-    const other = await db.addFolder(user, { name: 'Other' });
+    const voted = await db.addFolder(user, { name: 'Voted' });
+    await filed(user, voted, 3);
+    await db.addFolder(user, { name: 'Other' });
     const id = await save(user, { title: 'Pasta', ai_meta: { outcome: 'kept' } });
     await api.rpc('queue_sort', { p_user: user, p_links: [id] });
     const ai = fake({ chat: (p) => answer({ folder_id: numberOf(p, 'Other') }) });
     await runFor(user, ai);
     expect(ai.chats).toHaveLength(1);
-    expect((await link(id)).folder_id).toBe(other);
+    expect((await link(id)).folder_id).toBe(voted);
   });
 
-  it('confidence 0.79 or a new folder becomes a suggestion', async () => {
+  it('a forced job with a clear vote and nothing to fill in costs no model call', async () => {
+    const user = await person();
+    const voted = await db.addFolder(user);
+    await filed(user, voted, 3);
+    const id = await save(user, { title: 'Pasta', tags: ['x'], ai_meta: { outcome: 'kept' } });
+    await api.rpc('queue_sort', { p_user: user, p_links: [id] });
+    const ai = fake();
+    await runFor(user, ai);
+    expect(ai.chats).toEqual([]);
+    expect((await link(id)).folder_id).toBe(voted);
+  });
+
+  it('taps after an Undo or a dismissed suggestion never let the vote move it back', async () => {
+    const user = await person();
+    await filed(user, await db.addFolder(user, { name: 'Voted' }), 3);
+    const other = await db.addFolder(user, { name: 'Other' });
+    // 'moved': the person dragged it back to the Inbox.
+    for (const outcome of ['undone', 'rejected', 'moved']) {
+      const id = await save(user, { title: 'Pasta', ai_meta: { outcome } });
+      for (const named of [true, false, true]) {
+        await db.pg.exec('truncate public.ai_usage'); // more taps than the burst of 5 allows
+        await api.rpc('queue_sort', { p_user: user, p_links: [id] });
+        await runFor(user, fake({ chat: (p) => answer({ folder_id: named ? numberOf(p, 'Other') : null }) }));
+        expect(await link(id)).toMatchObject({ folder_id: user, ai_meta: named ? suggests(other) : { outcome: 'kept' } });
+      }
+    }
+  });
+
+  it('an unsure answer or a new folder becomes a suggestion too', async () => {
     const user = await person();
     const folder = await db.addFolder(user, { name: 'Recipes' });
     const unsure = await save(user, { title: 'Unsure' });
@@ -304,7 +336,7 @@ describe('a tapped link that waits for the reset', () => {
     const ai = fake({ chat: () => answer({ folder_id: 1 }) });
     expect((await runFor(user, ai)).done).toEqual([id]);
     expect(ai.chats).toHaveLength(1);
-    expect(await link(id)).toMatchObject({ folder_id: folder, ai_meta: { source: 'server', outcome: 'moved' } });
+    expect(await link(id)).toMatchObject({ folder_id: user, ai_meta: { source: 'server', ...suggests(folder) } });
   });
 });
 
@@ -374,7 +406,7 @@ describe('embedding', () => {
     const result = await runFor(user, ai);
     expect(result).toEqual({ done: [id], waiting: 0, limit: null });
     expect(ai.embeds).toEqual([]);
-    expect((await link(id)).folder_id).toBe(folder);
+    expect((await link(id)).ai_meta).toMatchObject(suggests(folder));
     const left = await jobs(user);
     expect(left.map((j) => [j.kind, j.link_id])).toEqual([['embed', old], ['embed', id]]);
     for (const j of left) expect(j).toMatchObject({ attempts: 0, leased_until: null, run_after: new Date(midnight()) });
@@ -410,7 +442,7 @@ describe('changes during a run', () => {
     await runFor(user, ai);
     expect(ai.chats).toHaveLength(2);
     expect(ai.chats[1]!.prompt).toContain('title the user gave: Mine');
-    expect(await link(id)).toMatchObject({ folder_id: folder, title: 'Mine', title_source: 'user' });
+    expect(await link(id)).toMatchObject({ title: 'Mine', title_source: 'user', ai_meta: suggests(folder) });
     expect(await jobs(user)).toEqual([]);
   });
 
@@ -423,7 +455,7 @@ describe('changes during a run', () => {
     expect(ai.chats).toHaveLength(1);
     expect(result.done).toEqual([id]);
     const l = await link(id);
-    expect(l.folder_id).toBe(folder);
+    expect(l.ai_meta).toMatchObject(suggests(folder));
     expect(l.opened_at).not.toBeNull();
   });
 
@@ -476,6 +508,7 @@ describe('changes during a run', () => {
   it('a folder deleted during the call means another try later, not a loop', async () => {
     const user = await person();
     const folder = await db.addFolder(user);
+    await filed(user, folder, 3);
     const id = await save(user);
     const ai = fake({
       chat: async () => {
@@ -718,7 +751,7 @@ describe('failures', () => {
 
     await db.pg.exec(`update public.ai_breaker set open_until = now() - interval '1 second'`);
     expect((await runFor(user, fake({ chat: () => answer({ folder_id: 1 }) }))).done).toEqual([id]);
-    expect((await link(id)).folder_id).toBe(folder);
+    expect((await link(id)).ai_meta).toMatchObject(suggests(folder));
     expect((await usage(user)).model_calls).toBe(1);
   });
 
@@ -747,7 +780,7 @@ describe('failures', () => {
         await due();
       }
       expect(ai.chats).toHaveLength(1);
-      expect(await link(id)).toMatchObject({ folder_id: folder, ai_meta: { outcome: 'moved' } });
+      expect(await link(id)).toMatchObject({ folder_id: user, ai_meta: suggests(folder) });
       // Only the embedding is still tried, and not for ever.
       expect((await jobs(user)).map((j) => j.kind)).toEqual(['embed']);
       for (let i = 0; i < 7; i++) {
@@ -806,7 +839,7 @@ describe('failures', () => {
     const ai = fake({ chat: () => answer({ folder_id: 1 }) });
     expect((await runFor(user, ai, { db: shaky })).done).toEqual([id]);
     expect(ai.chats).toHaveLength(1);
-    expect((await link(id)).folder_id).toBe(folder);
+    expect((await link(id)).ai_meta).toMatchObject(suggests(folder));
   });
 
   it('asks the model at most twice for one link, then keeps it in the Inbox', async () => {
@@ -815,7 +848,7 @@ describe('failures', () => {
     const id = await save(user);
     const refusing: ServerDb = {
       ...api,
-      rpc: (name, args) => (name === 'apply_sort' && args.p_folder ? Promise.reject(new Error('no')) : api.rpc(name, args)),
+      rpc: (name, args) => (name === 'apply_sort' && (args.p_ai_meta as { output: unknown }).output ? Promise.reject(new Error('no')) : api.rpc(name, args)),
     };
     const ai = fake({ chat: () => answer({ folder_id: 1 }) });
     for (let i = 0; i < 3; i++) {

@@ -23,6 +23,7 @@ Features, data model, commands and file layout are in README.md. This file is on
 - Backpocket's AI runs on Cloudflare and only for signed-in people who agreed. Gate it on `aiReady()`, and await `aiSettled()` before choosing an AI or non-AI path at startup. Guests get no AI.
 - The person's own Gemini key is for plans and nudges (`ownKeyReady()`, no agreement needed), and for sorting and the recap only after the server reports a daily limit.
 - `supabase/functions/_shared/` drives both the server and the browser's own-key path. Change AI behaviour there, not in one caller.
+- Only the person's own rules and the neighbour vote (`_shared/vote.ts`) may move a link. A model's folder is a suggestion, whatever confidence it gives: in the model test they were right on fewer than half.
 - Only the server writes embeddings (`link_embeddings`). Background uses (duplicate warnings, reminder picks) must fail silently.
 - Everyone shares 10,000 Cloudflare neurons a day. Every Workers AI call goes through `ai_charge` first (`_server/meter.ts`); limits live in `SHARED_AI` in `_shared/config.ts`. New AI features reuse embeddings or cost about one call per user per day.
 - SQL functions set an empty `search_path`, so qualify pgvector (`operator(extensions.<=>)`, `extensions.avg`). Client-callable ones are `security invoker` and filter on `auth.uid()`; use `security definer` only for triggers writing rows clients may not.

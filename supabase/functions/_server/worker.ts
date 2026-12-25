@@ -3,10 +3,10 @@
 // is finished, put off or released before it returns.
 
 import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify } from '../_shared/classify.ts';
-import { AI_CONFIG, SHARED_AI } from '../_shared/config.ts';
+import { SHARED_AI } from '../_shared/config.ts';
 import { textHash } from '../_shared/prompts.ts';
 import type { ClassifyOutput, FolderContext } from '../_shared/schemas.ts';
-import { neighbourVote } from '../_shared/vote.ts';
+import { neighbourVote, personDecided } from '../_shared/vote.ts';
 import { estimateChars, estimateNeurons, UpstreamError, type Upstream, type UpstreamCode } from './cloudflare.ts';
 import { rpc, type Db, type LinkRow } from './db.ts';
 import { charge, metered, tryRpc, type Charge, type Grant } from './meter.ts';
@@ -253,9 +253,11 @@ async function sortLink(run: Run, job: Job, link: LinkRow): Promise<void> {
   // Not judged by time: the device's clock may be wrong.
   if (!job.forced && (link.ai_meta || (!inInbox && !untitled))) return finishSort(run, job, link);
 
-  const vote = inInbox && !job.forced && isEmbedded(link) ? await askNeighbours(run, link) : null;
+  // Tapped again after an Undo: the same vote could move it straight back.
+  const vote = inInbox && !personDecided(link.ai_meta) && isEmbedded(link) ? await askNeighbours(run, link) : null;
   let reply: ClassifyOutput | null = null;
-  if (!vote || untitled) {
+  // A tapped link still gets the tags it lacks.
+  if (!vote || untitled || (job.forced && !link.tags.length)) {
     const answer = await askModel(run, job, link);
     if (!answer) return;
     reply = answer.reply;
@@ -325,14 +327,17 @@ async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: Cla
 
 interface Decision { folder: string | null; title: string | null; tags: string[] | null; meta: Record<string, unknown> }
 
-/** The same result, in the same shape, as applyResult in src/ai/sortResult.ts. */
+/**
+ * Only a vote moves a link. The model's own folder is a suggestion however sure it says it is: on
+ * real links it was sure of nearly all and right on fewer than half. Same shape as applyResult in
+ * src/ai/sortResult.ts.
+ */
 function decide(link: LinkRow, vote: { folderId: string; share: number } | null, reply: ClassifyOutput | null, at: number): Decision {
-  const sure = vote || (reply && reply.confidence >= AI_CONFIG.autoApplyConfidence);
   const output = vote
     ? { ...reply, folder_id: vote.folderId, new_folder_path: null, confidence: vote.share, reason: 'Similar to your other saves there' }
     : reply;
   const inInbox = link.folder_id === link.user_id;
-  const folder = inInbox && sure ? output!.folder_id : null;
+  const folder = inInbox && vote ? vote.folderId : null;
   const suggested = inInbox && !folder && !!(output?.folder_id || output?.new_folder_path);
   return {
     folder,
@@ -344,6 +349,7 @@ function decide(link: LinkRow, vote: { folderId: string; share: number } | null,
       at,
       output,
       outcome: folder ? 'moved' : suggested ? 'suggested' : 'kept',
+      ...(personDecided(link.ai_meta) && { decided: true }),
       suggestion: suggested
         ? { folderId: output!.folder_id, newFolderPath: output!.new_folder_path, reason: output!.reason, confidence: output!.confidence }
         : null,

@@ -13,3 +13,13 @@ export function neighbourVote(near: Array<{ folderId: string; similarity: number
   }
   return null;
 }
+
+/**
+ * Whether the person has undone, dismissed or moved on from a result, so no vote may move the link
+ * again. `decided` keeps that through later results, whose own outcome replaces the old one.
+ */
+export function personDecided(meta: unknown): boolean {
+  if (!meta || typeof meta !== 'object') return false;
+  const { decided, outcome } = meta as { decided?: unknown; outcome?: unknown };
+  return decided === true || (typeof outcome === 'string' && outcome !== 'kept' && outcome !== 'suggested');
+}

@@ -35,8 +35,9 @@ const { createFolder, createLink } = await import('../actions');
 const { addAutoRule, loadAutoRules } = await import('../data/rules');
 const { hideToast } = await import('../ui/toast');
 const { AiError } = await import('./client');
+const { setOutcome } = await import('./sortResult');
 const { initServerSort, limitMessage, requestSort, showLimit } = await import('./serverSort');
-const { initSortOnSave } = await import('./sortOnSave');
+const { initSortOnSave, needsSort } = await import('./sortOnSave');
 
 const INBOX = 'inbox-id';
 const RESET = '2026-12-26T00:00:00Z';
@@ -223,11 +224,21 @@ describe('when another tab switched the account, so the write is refused', () =>
     const l = link();
     answer({ done: [], waiting: 1, limit: LIMIT });
     await requestSort([l.id]);
-    expect(store.link(l.id)!.folderId).toBe(job.id); // shown, but not stored
+    expect(store.link(l.id)!.aiMeta?.outcome).toBe('suggested'); // shown, but not stored
     state.ready = false;
     await save(link({ url: 'https://work.example/2' }));
     expect(messages()).toEqual([]);
   });
+});
+
+it('Sort Inbox includes a save whose suggested folder is gone', () => {
+  const job = createFolder('Job', '#fff', null);
+  const suggested = sorted(link(), INBOX, { outcome: 'suggested', suggestion: { folderId: job.id, newFolderPath: null } });
+  expect(needsSort(suggested)).toBe(false);
+  store.patch('folders', job.id, { deletedAt: Date.now() });
+  expect(needsSort(suggested)).toBe(true);
+  expect(needsSort(sorted(link(), INBOX, { outcome: 'undone' }))).toBe(false);
+  expect(needsSort(link())).toBe(true);
 });
 
 describe('the limit message', () => {
@@ -285,8 +296,8 @@ describe('at the limit', () => {
     byokCall.mockImplementation(async () => { expect(fetchMock).toHaveBeenCalled(); return gemini({ folder_id: job.id }); });
     const l = link();
     await save(l);
-    expect(store.link(l.id)).toMatchObject({ folderId: job.id, title: 'T', aiMeta: { source: 'byok', outcome: 'moved' } });
-    expect(messages()).toEqual(['Moved to Job']);
+    expect(store.link(l.id)).toMatchObject({ folderId: INBOX, title: 'T', aiMeta: { source: 'byok', outcome: 'suggested' } });
+    expect(messages()).toEqual([]);
     const tapped = link();
     byokCall.mockResolvedValue(gemini({ folder_id: job.id, confidence: 0.5 }));
     await expect(requestSort([tapped.id])).resolves.toEqual({ done: [tapped.id], waiting: 1, limit: null });
@@ -472,18 +483,18 @@ describe('sorting with the own key after a limit', () => {
     expect(messages()).toEqual([]);
   });
 
-  it('a tap on the link being sorted waits for that result, and an Undo of it stays', async () => {
+  it('a tap on the link being sorted waits for that result, and dismissing it stays', async () => {
     const job = createFolder('Job', '#fff', null);
     const [a, b, c] = await backlog();
     const tap1 = requestSort([c.id]);
     await reply({ folder_id: job.id });
     await expect(tap1).resolves.toMatchObject({ done: [c.id], limit: null });
-    expect(messages()).toEqual(['Moved to Job']);
-    tap('Undo');
+    expect(meta(c)).toMatchObject({ outcome: 'suggested', suggestion: { folderId: job.id } });
+    setOutcome(c.id, 'rejected');
     await reply();
     await reply();
     expect(order).toEqual([c, b, a].map(name));
-    expect(store.link(c.id)).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'undone' } });
+    expect(store.link(c.id)).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'rejected' } });
   });
 
   it('a waiting link that is tapped moves to the front and is sorted once', async () => {
@@ -633,12 +644,14 @@ describe('sorting with the own key after a limit', () => {
     expect(messages()).toEqual([]);
   });
 
-  it('sorts at most 20 saves, with one message for all moves', async () => {
+  it('sorts at most 20 saves, without a message', async () => {
     const job = createFolder('Job', '#fff', null);
     byokCall.mockImplementation(async (_a, { input }) => { order.push(input.url); return gemini({ folder_id: job.id }); });
     for (const l of Array.from({ length: 22 }, () => link())) state.saved!({ link: l, explicitFolder: false });
-    await vi.waitFor(() => expect(messages()).toEqual(['Moved 20 saves to Job']));
+    await vi.waitFor(() => expect(order).toHaveLength(20));
+    await flush(30);
     expect(order).toHaveLength(20);
+    expect(messages()).toEqual([]);
   });
 
   it('waits when the key is used too fast, then reads the link again', async () => {

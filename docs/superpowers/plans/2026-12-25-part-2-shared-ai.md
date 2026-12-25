@@ -21,7 +21,7 @@
 - Automatic changes set `updated_at` to the old value plus 1 ms, never to now, and apply only if the link is unchanged since it was read.
 - Limits, exactly: 30 model calls a day per person, burst 5 then 1 every 6 s; 200 searches a day; 500 embedded links a day; accounts under 24 hours old get 10 model calls a day and 25% of the live budget together; 6,000 neurons a day live and 4,000 batch, and from 20:00 UTC batch may use what is left. Days are UTC.
 - Retries, exactly: 30 s, 2 min, 10 min, 1 h, 6 h, with up to 20% randomness. Lease 3 minutes. 5 upstream failures in a row pause all calls for 5 minutes, then one test call.
-- Confidence to move: 0.8. Neighbour vote: 8 nearest, at least 3 in one folder holding at least 70% of the similarity weight.
+- Only the neighbour vote moves a link; the model's folder is a suggestion (changed after the first model test). Neighbour vote: 8 nearest, at least 3 in one folder holding at least 70% of the similarity weight.
 - No new packages. Node 22. `npm test`, `npm run typecheck` and `npm run check:functions` pass after every task.
 - Copy is plain and friendly, with no em or en dashes. Styles only in `src/styles/app.css` with its tokens. Touch targets 44px. Comments only for a non-obvious "why".
 - `src/sw.ts` never creates the DB or writes user rows.
@@ -227,12 +227,12 @@ function runJobs(deps: { db: Db; ai: Upstream; now?: () => number; rand?: () => 
 
 Someone who hasn't agreed, or has AI off, gets 403 `not_agreed` for the first three. A limit is 429 with `{ code: 'limit', scope, resets_at }`.
 
-Per claimed batch: load links and drop missing ones; check again, right before anything is sent, that each person still has AI on; skip links whose stored hash and model are current; charge and embed the rest in one call; then skip a `sort` job that isn't `forced` if the link already has `ai_meta` (for one, the app sorted it with the person's own key); then for each remaining `sort` job vote, or charge and call the model if the vote is null, the link has no title, or the job is `forced`; then `apply_sort`. Jobs created less than 10 minutes ago use the live budget, others the batch budget.
+Per claimed batch: load links and drop missing ones; check again, right before anything is sent, that each person still has AI on; skip links whose stored hash and model are current; charge and embed the rest in one call; then skip a `sort` job that isn't `forced` if the link already has `ai_meta` (for one, the app sorted it with the person's own key); then for each remaining `sort` job vote (never after the person undid or dismissed a result), and charge and call the model if the vote is null, the link has no title, or the job is `forced` and the link has no tags; then `apply_sort`. Jobs created less than 10 minutes ago use the live budget, others the batch budget.
 
 - [ ] **Step 1:** Write failing tests that run `runJobs` against the real migrations in PGlite, with a fake `Upstream`:
-  - `a new Inbox link is embedded, classified and moved`
+  - `a new Inbox link is embedded, titled and tagged, and gets a suggested folder however sure the model is`
   - `a clear vote moves it without a model call`
-  - `confidence 0.79 or a new folder becomes a suggestion`
+  - `an unsure answer or a new folder becomes a suggestion too`
   - `an edit during the model call wins, and the job runs again`
   - `a link moved out of the Inbox during the call is left alone`
   - `each failure delays by 30 s, 2 min, 10 min, 1 h, 6 h, then fails` (rand fixed)
@@ -263,7 +263,7 @@ The mode comes from the person's `user_ai` row, cached per account in `localStor
 The sheet, shown once after sign-in and whenever an AI feature is tapped without agreement:
 
 > **Let Backpocket sort your saves?**
-> New saves get a folder, a title and tags, and you can search by meaning. To do this, Backpocket sends each link with its title, caption, note, tags and site, plus your folder names, to Cloudflare's AI. Cloudflare doesn't train on it. You can turn this off anytime in Settings.
+> New saves get a folder or a suggested one, a title and tags, and you can search by meaning. To do this, Backpocket sends each link with its title, caption, note, tags and site, plus your folder names, to Cloudflare's AI. Cloudflare doesn't train on it. You can turn this off anytime in Settings.
 > (Only with a saved Gemini key:) When you reach the daily limit, Backpocket uses your own Gemini key instead, and those links go to Google.
 > [Turn on AI] [Not now]
 
@@ -303,7 +303,7 @@ function showLimit(o: { scope; resetAt; saving }): void
 
 The owner runs it with `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and a backup file. It first prints how many links it will send and the neurons this should cost, and asks for a yes.
 
-- [ ] **Step 1:** Failing tests for `sampleLinks(backup, n)` (filed links only, even across folders, the tested link's folder examples exclude it) and `score(results)` (share of moves at confidence 0.8 or more that are correct, share moved, invalid replies, neurons per link).
+- [ ] **Step 1:** Failing tests for `sampleLinks(backup, n)` (filed links only, even across folders, the tested link's folder examples exclude it) and `score(results)` (share of placed links that are right, share placed, invalid replies, neurons per link).
 - [ ] **Step 2:** Implement with `cloudflare.ts`, `classify.ts` and `vote.ts`, so it tests the code that ships. 100 links by default. Compare the three models, the vote alone, and 768 against 256 dimensions. Print one table and no link text. Stop cleanly at the daily allowance.
 - [ ] **Step 3:** Run tests and typecheck. Commit: `feat: add a model test on your own links`
 
@@ -319,13 +319,13 @@ The owner runs it with `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and a bac
 ## Handover to the owner, in order
 
 1. Create a free Cloudflare account and an API token with only the Workers AI permissions. Check that Cloudflare and Supabase are on their free plans, or have a spending limit.
-2. Run the model test (`npm run ai:eval -- <backup file>`). If no model reaches 90% correct at confidence 0.8, stop here and decide together. Otherwise set `chatModel` to the cheapest that passes. If 256 dimensions cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` in the migrations and tests now, because it can't be changed cheaply after step 4.
+2. Run the model test (`npm run ai:eval -- <backup file>`). The first run ruled out moving on a model's word. If the vote isn't right on 90% of its moves, stop here and decide together. Under 20 moves is too few to tell: use a newer backup with more filed links, or accept that and rely on Undo. Set `chatModel` to the cheapest model with good suggestions. If 256 dimensions cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` in the migrations and tests now, because it can't be changed cheaply after step 4.
 3. Part 1 was released on 2026-12-25. Let it run for a few days.
 4. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then push. Do it at a quiet hour, because it locks `links` for a moment.
 5. Check in Supabase Auth that Google is the only sign-in method (email and anonymous sign-ups off), because the limits count per account. Then set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string). `AI_SHARED_ENABLED` must be unset or not `false`.
 6. Deploy the `ai`, `jobs` and `delete-account` functions with `--use-api`. Shared AI for old app versions stops at step 4 and returns with the new app. A POST to `/functions/v1/jobs` without a token should answer `{"code":"unauthorized"}`.
 7. Add the Vault secrets `project_url` and `jobs_token` (the same string). Sorting in the background starts here.
-8. Release the app, agree on one device, save a link and watch it move on a phone. Check `select public.ai_status();` (waiting, oldest_waiting, failed, last_error, neurons_today, breaker), `cron.job` and `cron.job_run_details`, and the latest row in `net._http_response`: `status_code` 202 is right, 401 means the two `JOBS_TOKEN` values differ or the function secret is missing, 503 means a Cloudflare secret is missing or shared AI is switched off.
+8. Release the app, agree on one device, save a link and watch it get a folder or a suggested one on a phone. Check `select public.ai_status();` (waiting, oldest_waiting, failed, last_error, neurons_today, breaker), `cron.job` and `cron.job_run_details`, and the latest row in `net._http_response`: `status_code` 202 is right, 401 means the two `JOBS_TOKEN` values differ or the function secret is missing, 503 means a Cloudflare secret is missing or shared AI is switched off.
 9. On day one, compare `neurons_today` with Cloudflare's dashboard. They should be close.
 10. Once you are sure you won't go back, remove the old `GEMINI_API_KEY` secret.
 

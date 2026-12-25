@@ -66,7 +66,7 @@ export function requireOwnKey(what: string): boolean {
 function accountStatus(): { dot: string; title: string; desc: string } {
   switch (aiMode()) {
     case 'on':
-      return { dot: 'synced', title: 'AI is on', desc: 'New saves get a folder, a title and tags, and you can search by meaning.' };
+      return { dot: 'synced', title: 'AI is on', desc: 'New saves get a folder or a suggested one, a title and tags, and you can search by meaning.' };
     case 'off':
       return { dot: 'local', title: 'AI is off', desc: 'Nothing is sent to AI while this is off. Everything else still works.' };
     case 'not-agreed':

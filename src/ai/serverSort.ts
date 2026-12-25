@@ -193,16 +193,13 @@ function join(b: Backlog, tapped: Tapped, saves: string[]): Promise<Answer> {
 /** Runs until the list is empty, the limit resets or the first failure. `first`: the tap that already asked the server. */
 async function work(b: Backlog, first: Tap | undefined): Promise<void> {
   const allowed = () => aiReady() && currentUser()?.id === b.uid;
-  const moved = new Set<string>();
-  const announce = (ids: Iterable<string>) => announceMoved([...ids].filter((id) => moved.delete(id)));
   const done = (t: Tap) => [...t.tapped.keys()].filter((id) => !t.left.has(id));
   /** Answers every tap whose links are all done. */
-  const settle = async (sorted?: string) => {
+  const settle = (sorted?: string) => {
     for (const t of [...b.taps]) {
       for (const id of t.left) if (id === sorted || changed(id, t.tapped.get(id))) t.left.delete(id);
       if (t.left.size) continue;
       b.taps = b.taps.filter((x) => x !== t);
-      await announce(t.tapped.keys());
       t.resolve({ done: done(t), waiting: 0, limit: null });
     }
   };
@@ -211,7 +208,7 @@ async function work(b: Backlog, first: Tap | undefined): Promise<void> {
   try {
     let sorted: string | undefined;
     while (allowed()) {
-      await settle(sorted);
+      settle(sorted);
       sorted = undefined;
       const job = Date.now() < b.endsAt ? b.jobs.shift() : undefined;
       if (!job) break;
@@ -221,14 +218,13 @@ async function work(b: Backlog, first: Tap | undefined): Promise<void> {
       b.current = undefined;
       // Another result, or an Undo, arrived meanwhile: leave the link alone.
       if (!allowed() || !answer || changed(job.id, job.meta)) continue;
-      if (applyResult(job.id, answer.result, answer.model) === 'moved') moved.add(job.id);
+      applyResult(job.id, answer.result, answer.model);
       b.jobs = b.jobs.filter((j) => j.id !== job.id);
       sorted = job.id;
     }
   } catch (e) { error = e; }
   if (backlog === b) backlog = null;
 
-  await announce([...moved]);
   if (!allowed()) { for (const t of b.taps) t.resolve(null); return; }
   const rejected = showKeyRejected(error);
   // Its own tap has asked the server already, so a failure ends here for it.

@@ -29,6 +29,8 @@ export interface AiMeta {
   output: unknown;
   /** What happened with the suggestion: moved, suggested, accepted, rejected, skipped. */
   outcome?: string;
+  /** The person turned an earlier result down (personDecided in _shared/vote.ts). */
+  decided?: boolean;
   suggestion?: { folderId: string | null; newFolderPath: string | null; reason: string; confidence: number } | null;
 }
 

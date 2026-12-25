@@ -1,9 +1,10 @@
 // Tests the server's sorting on the owner's own filed links, from a backup file:
 //   node scripts/ai-eval.ts <backup.json> [--links 100]
 // Uses the code that ships. Never prints a title, address, note or folder name,
-// so every message below is fixed text and counts.
+// so every message below is fixed text and counts. Saves the answers as ids and
+// numbers, so other rules can be compared without sending anything again.
 
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -17,8 +18,13 @@ import type { FolderContext } from '../supabase/functions/_shared/schemas.ts';
 import { neighbourVote } from '../supabase/functions/_shared/vote.ts';
 
 const USAGE = 'Usage: node scripts/ai-eval.ts <backup.json> [--links 100]';
+/** Git ignores ai-eval-*.json. */
+const ANSWERS_FILE = 'ai-eval-answers.json';
+const PARTIAL_FILE = 'ai-eval-partial.json';
 const FREE_NEURONS = 10_000;
 const BAR = 0.9;
+/** Models whose suggestions are this close count as equally good. */
+const CLOSE = 0.05;
 const FEW_MOVES = 20;
 const MAX_REPLY_TOKENS = SHARED_AI.maxReplyTokens;
 const TIMEOUT_MS = SHARED_AI.timeoutsMs.chat;
@@ -159,31 +165,33 @@ export function sampleLinks(backup: unknown, n: number): Sample[] {
 export interface Result {
   expected: string;
   folderId: string | null;
-  confidence: number;
   invalid: boolean;
   neurons: number;
 }
 
 export interface Score {
   total: number;
-  moved: number;
+  placed: number;
   right: number;
+  /** Right, or elsewhere under the same top folder. */
+  near: number;
   precision: number | null;
-  movedShare: number;
+  placedShare: number;
   invalid: number;
   neuronsPerLink: number;
 }
 
-export function score(results: Result[]): Score {
-  const moves = results.filter((r) => !r.invalid && r.folderId && r.confidence >= AI_CONFIG.autoApplyConfidence);
-  const right = moves.filter((r) => r.folderId === r.expected).length;
+export function score(results: Result[], topOf: (folderId: string) => string = (id) => id): Score {
+  const placed = results.filter((r) => !r.invalid && r.folderId);
+  const right = placed.filter((r) => r.folderId === r.expected).length;
   const total = results.length;
   return {
     total,
-    moved: moves.length,
+    placed: placed.length,
     right,
-    precision: moves.length ? right / moves.length : null,
-    movedShare: total ? moves.length / total : 0,
+    near: placed.filter((r) => topOf(r.folderId!) === topOf(r.expected)).length,
+    precision: placed.length ? right / placed.length : null,
+    placedShare: total ? placed.length / total : 0,
     invalid: results.filter((r) => r.invalid).length,
     neuronsPerLink: total ? results.reduce((sum, r) => sum + r.neurons, 0) / total : 0,
   };
@@ -201,35 +209,43 @@ function cosine(a: number[], b: number[]): number {
 
 type Vectors = Map<string, number[]>;
 
-function voteResults(filed: EvalLink[], tested: EvalLink[], vectors: Vectors, asSaved: Vectors, neurons: number): Result[] {
-  return tested.map((link) => {
-    const own = asSaved.get(link.id)!;
-    const vote = neighbourVote(others(filed, link).map((l) => ({ folderId: l.folderId, similarity: cosine(own, vectors.get(l.id)!) })));
-    // A vote that passes its own thresholds always moves.
-    return { expected: link.folderId, folderId: vote?.folderId ?? null, confidence: vote ? 1 : 0, invalid: false, neurons };
-  });
+type Near = Array<{ folderId: string; similarity: number }>;
+
+/** The most similar filed links, closest first, as sort_neighbours gives them. */
+function nearest(filed: EvalLink[], link: EvalLink, vectors: Vectors, asSaved: Vectors): Near {
+  const own = asSaved.get(link.id)!;
+  return others(filed, link).map((l) => ({ folderId: l.folderId, similarity: cosine(own, vectors.get(l.id)!) }))
+    .sort((a, b) => b.similarity - a.similarity).slice(0, SHARED_AI.vote.count);
+}
+
+/** The folder with most of the similarity, however little that is. */
+export function leadingFolder(near: Near): string | null {
+  const sums = new Map<string, number>();
+  for (const n of near) if (n.similarity > 0) sums.set(n.folderId, (sums.get(n.folderId) ?? 0) + n.similarity);
+  return [...sums].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 
 // ---------------------------------------------------------------- report
 
 const percent = (x: number) => Math.floor(x * 100 + 1e-9) + '%';
 const count = (n: number) => Math.round(n).toLocaleString('en-US');
-const rightWhenMoved = (s: Score) => (s.precision === null ? 'no moves' : `${percent(s.precision)} (${s.right} of ${s.moved})`);
-const enough = (s: Score) => s.moved >= FEW_MOVES;
+const rightWhenPlaced = (s: Score) => (s.precision === null ? 'none' : `${percent(s.precision)} (${s.right} of ${s.placed})`);
+const enough = (s: Score) => s.placed >= FEW_MOVES;
 const passes = (s: Score) => s.precision !== null && s.precision >= BAR - 1e-9;
 
 interface Row {
   name: string;
   s: Score;
-  /** Only for models: the vote makes no calls of its own. */
+  /** Only for models: the others make no calls of their own. */
   calls?: { failed: number; dropped: boolean };
 }
 
 function table(rows: Row[]): string {
   const cells = [
-    ['Way of sorting', 'Links', 'Moved', 'Right when moved', 'Unusable', 'Failed', 'Neurons a link'],
+    ['Way of sorting', 'Links', 'Placed', 'Right', 'Same top folder', 'Unusable', 'Failed', 'Neurons a link'],
     ...rows.map(({ name, s, calls }) => [
-      name + (calls?.dropped ? ' (left out)' : ''), String(s.total), percent(s.movedShare), rightWhenMoved(s),
+      name + (calls?.dropped ? ' (left out)' : ''), String(s.total), percent(s.placedShare), rightWhenPlaced(s),
+      s.placed ? percent(s.near / s.placed) : '-',
       calls ? String(s.invalid) : '-', calls ? String(calls.failed) : '-', s.neuronsPerLink.toFixed(s.neuronsPerLink < 0.1 ? 3 : 2),
     ]),
   ];
@@ -237,35 +253,31 @@ function table(rows: Row[]): string {
   return cells.map((row) => row.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
 }
 
-function modelVerdict(models: Row[]): string {
-  const usable = models.filter((m) => !m.calls!.dropped);
-  const best = usable.filter((m) => enough(m.s) && passes(m.s)).sort((a, b) => a.s.neuronsPerLink - b.s.neuronsPerLink)[0];
-  if (best) {
-    // MODELS runs from cheap to expensive; one that dropped out has too few answers to compare its cost.
-    const unclear = models.slice(0, models.indexOf(best)).filter((m) => m.calls!.dropped || !enough(m.s)).map((m) =>
-      ` ${m.name} is cheaper but ${m.calls!.dropped ? 'was left out' : `made too few confident moves (${m.s.moved})`}, so it isn't decided.`);
-    return `Pick ${best.name}: the cheapest model where at least 90% of confident moves were right (${best.s.right} of ${best.s.moved}).`
-      + unclear.join('') + (unclear.length ? ' Run the test again, or with more links, to know.' : '');
-  }
-  if (usable.length === models.length && models.every((m) => enough(m.s))) {
-    return 'No model reached 90% on confident moves. Stop and talk it over before going on.';
-  }
-  return `There is not enough to choose a model yet: each needs to answer to the end and make at least ${FEW_MOVES} confident moves.`;
+/** The rows hold only the links the vote leaves in the Inbox: that is where a suggestion shows. */
+function suggestionVerdict(models: Row[], closest: Row): string {
+  const usable = models.filter((r) => !r.calls?.dropped && enough(r.s));
+  if (!usable.length) return 'There are not enough suggestions to choose a model yet.';
+  // Of all links, not of those it placed: no suggestion doesn't help either.
+  const share = (r: Row) => r.s.right / r.s.total;
+  const best = Math.max(...usable.map(share));
+  const pick = usable.filter((r) => share(r) >= best - CLOSE - 1e-9).reduce((a, b) => (b.s.neuronsPerLink < a.s.neuronsPerLink ? b : a));
+  return `Where the vote is unclear, the best model suggests the right folder for ${percent(best)} of the links. `
+    + `Cheapest within ${CLOSE * 100} points: ${pick.name}, ${percent(share(pick))}. Closest saves, without a model: ${percent(share(closest))}.`;
 }
 
 function voteVerdict(vote: Score): string {
-  if (!enough(vote)) return `The vote alone moved ${vote.moved} links, too few to judge it. At least ${FEW_MOVES} are needed.`;
-  return `The vote alone was right on ${rightWhenMoved(vote)} moves, which ${passes(vote) ? 'meets' : 'is below'} the 90% bar.`;
+  if (!enough(vote)) return `The vote moved ${vote.placed} links, too few to judge it. At least ${FEW_MOVES} are needed.`;
+  return `The vote was right on ${rightWhenPlaced(vote)} moves, which ${passes(vote) ? 'meets' : 'is below'} the 90% bar.`;
 }
 
 function sizeVerdict(full: Score, small: Score): string {
   if (!enough(full) || !enough(small)) {
-    return `Not enough confident moves to decide between ${SMALL_DIMS} and ${SHARED_AI.embedDims} numbers `
-      + `(${small.moved} and ${full.moved}, at least ${FEW_MOVES} are needed on each).`;
+    return `Not enough moves to decide between ${SMALL_DIMS} and ${SHARED_AI.embedDims} numbers `
+      + `(${small.placed} and ${full.placed}, at least ${FEW_MOVES} are needed on each).`;
   }
   const close = (full.precision! - small.precision!) * 100 <= 2 + 1e-9;
   return `${SMALL_DIMS} numbers: right ${percent(small.precision!)} when moving, against ${percent(full.precision!)} at ${SHARED_AI.embedDims} `
-    + `(moved ${percent(small.movedShare)} against ${percent(full.movedShare)}). `
+    + `(moved ${percent(small.placedShare)} against ${percent(full.placedShare)}). `
     + (close ? `Within 2 points, so halfvec(${SMALL_DIMS}) is good enough.` : `More than 2 points lower, so keep halfvec(${SHARED_AI.embedDims}).`);
 }
 
@@ -275,6 +287,7 @@ export interface Deps {
   args: string[];
   env: Record<string, string | undefined>;
   readFile: (path: string) => Promise<string>;
+  writeFile: (path: string, text: string) => Promise<unknown>;
   print: (line: string) => void;
   ask: (question: string) => Promise<string>;
   fetchImpl?: typeof fetch;
@@ -393,6 +406,8 @@ export async function run(deps: Deps): Promise<number> {
   const results = new Map<string, Result[]>(MODELS.map((m) => [m, []]));
   const failed = new Map<string, number>(MODELS.map((m) => [m, 0]));
   const inARow = new Map<string, number>(MODELS.map((m) => [m, 0]));
+  /** Per link, each model's folder and how sure it was. */
+  const picks = new Map<string, Record<string, unknown>>(tested.map((t) => [t.link.id, {}]));
   const dropped = (model: string) => inARow.get(model)! >= 3;
   let stopped = '';
   // Every model sorts a link before the next link, so partial results stay comparable.
@@ -400,7 +415,7 @@ export async function run(deps: Deps): Promise<number> {
     const input = prompt(link, folders);
     for (const model of MODELS) {
       if (dropped(model)) continue;
-      const base = { expected: folderId, folderId: null, confidence: 0, invalid: true };
+      const base = { expected: folderId, folderId: null, invalid: true };
       const cost = estimateNeurons(model, estimateChars(NUMBERED_SYSTEM + input.prompt), MAX_REPLY_TOKENS);
       try {
         await sleep(GAP_MS);
@@ -409,8 +424,9 @@ export async function run(deps: Deps): Promise<number> {
         }));
         const parsed = parseClassify(reply.text, input.folderIds);
         results.get(model)!.push(parsed
-          ? { ...base, folderId: parsed.folder_id, confidence: parsed.confidence, invalid: false, neurons: reply.neurons }
+          ? { ...base, folderId: parsed.folder_id, invalid: false, neurons: reply.neurons }
           : { ...base, neurons: reply.neurons });
+        picks.get(link.id)![NAMES[model]] = parsed && [parsed.folder_id, parsed.confidence];
         inARow.set(model, 0);
       } catch (e) {
         const code = e instanceof UpstreamError ? e.code : null;
@@ -418,6 +434,7 @@ export async function run(deps: Deps): Promise<number> {
           // Counted as a result, so not also as lost.
           lost -= cost;
           results.get(model)!.push({ ...base, neurons: cost });
+          picks.get(link.id)![NAMES[model]] = null;
           inARow.set(model, 0);
           continue;
         }
@@ -433,23 +450,71 @@ export async function run(deps: Deps): Promise<number> {
     if ((index + 1) % 10 === 0) print(`Sorted ${index + 1} of ${tested.length} links.`);
   }
 
+  const topOf = (id: string): string => {
+    const seen = new Set<string>();
+    for (let f = lib.folders.get(id); f && !seen.has(f.id); f = f.parentId ? lib.folders.get(f.parentId) : undefined) { seen.add(f.id); id = f.id; }
+    return id;
+  };
   const perLink = embedNeurons / texts.length;
-  const vote = score(voteResults(lib.filed, voteTested, vectors, asSaved, perLink));
   const cut = (all: Vectors): Vectors => new Map([...all].map(([id, v]) => [id, v.slice(0, SMALL_DIMS)]));
-  const small = score(voteResults(lib.filed, voteTested, cut(vectors), cut(asSaved), perLink));
+  const nears = (v: Vectors, saved: Vectors) => new Map(voteTested.map((l) => [l.id, nearest(lib.filed, l, v, saved)]));
+  const [near, nearSmall] = [nears(vectors, asSaved), nears(cut(vectors), cut(asSaved))];
+  const scored = (from: Map<string, Near>, pick: (near: Near, id: string) => string | null, links = voteTested, neurons = perLink) =>
+    score(links.map((l) => ({ expected: l.folderId, folderId: pick(from.get(l.id)!, l.id), invalid: false, neurons })), topOf);
+  const byVote = (n: Near) => neighbourVote(n)?.folderId ?? null;
+  const vote = scored(near, byVote);
+  const small = scored(nearSmall, byVote);
   const models: Row[] = MODELS.map((m) => ({
-    name: NAMES[m], s: score(results.get(m)!), calls: { failed: failed.get(m)!, dropped: dropped(m) },
+    name: NAMES[m], s: score(results.get(m)!, topOf), calls: { failed: failed.get(m)!, dropped: dropped(m) },
   }));
+  // On the links the models got, so the shares can be compared.
+  const sampled = voteTested.filter((l) => picks.has(l.id));
+  const left = sampled.filter((l) => !byVote(near.get(l.id)!));
+  const closest: Row = { name: 'Closest saves', s: scored(near, leadingFolder, sampled) };
+  const closestUnclear: Row = { name: closest.name, s: scored(near, leadingFolder, left) };
+  /** A model's row for the links it answered, unusable replies included; `rule` decides from its folder. */
+  const rowsFor = (links: EvalLink[], name: (model: string) => string, rule: (picked: string | null, near: Near) => string | null): Row[] =>
+    models.map((m) => {
+      const pickOf = (id: string) => picks.get(id)![m.name] as [string | null, number] | null | undefined;
+      const answered = links.filter((l) => pickOf(l.id) !== undefined);
+      const s = scored(near, (n, id) => rule(pickOf(id)?.[0] ?? null, n), answered, m.s.neuronsPerLink);
+      return { name: name(m.name), s: { ...s, invalid: answered.filter((l) => !pickOf(l.id)).length }, calls: m.calls };
+    });
+  const unclear = rowsFor(left, (n) => n, (picked) => picked);
+  const agreeing = rowsFor(sampled, (n) => 'Closest + ' + n, (picked, n) => (leadingFolder(n) === picked ? picked : null));
   const spent = embedNeurons + lost + [...results.values()].flat().reduce((sum, r) => sum + r.neurons, 0);
 
   print('');
   if (stopped) print(`Stopped early. ${stopped} These are partial results.`);
-  print(table([...models, { name: `Vote, ${SHARED_AI.embedDims} numbers`, s: vote }, { name: `Vote, ${SMALL_DIMS} numbers`, s: small }]));
+  print('Moves a link by itself:');
+  print(table([{ name: `Vote, ${SHARED_AI.embedDims} numbers`, s: vote }, { name: `Vote, ${SMALL_DIMS} numbers`, s: small }]));
   print('');
-  print(`Moved means confidence ${AI_CONFIG.autoApplyConfidence} or more. About ${count(spent)} neurons used.`);
+  print('Suggests a folder, all links:');
+  print(table([...models, closest]));
+  print('');
+  print('Suggests a folder, only links the vote does not move:');
+  print(table([...unclear, closestUnclear]));
+  print('');
+  print('Not in use yet, places a link only when both name the same folder:');
+  print(table(agreeing));
+  print('');
+  print(`About ${count(spent)} neurons used.`);
   print('The sample is spread evenly over folders, so everyday results can differ.');
   if (stopped) print('The run stopped early, so nothing is decided yet. Run it again later.');
-  else for (const line of [modelVerdict(models), voteVerdict(vote), sizeVerdict(vote, small)]) print(line);
+  else for (const line of [voteVerdict(vote), suggestionVerdict(unclear, closestUnclear), sizeVerdict(vote, small)]) print(line);
+  const list = (n: Near | undefined) => n?.map((x) => [x.folderId, Number(x.similarity.toFixed(4))]);
+  // A run that stopped early must not replace a complete one.
+  const file = stopped ? PARTIAL_FILE : ANSWERS_FILE;
+  const answers = JSON.stringify({
+    folders: [...lib.folders.values()].map(({ id, parentId }) => ({ id, parentId })),
+    links: voteTested.map((l) => ({ id: l.id, folderId: l.folderId, near: list(near.get(l.id)), nearSmall: list(nearSmall.get(l.id)), models: picks.get(l.id) })),
+  });
+  try {
+    await deps.writeFile(file, answers);
+    print(`The answers are in ${file}, as ids and numbers without any text. Git ignores that file.`);
+  } catch {
+    print(`Could not save the answers in ${file}. The results above are complete.`);
+  }
   return 0;
 }
 
@@ -488,6 +553,7 @@ export async function main(): Promise<void> {
       args: process.argv.slice(2),
       env: process.env,
       readFile: (path) => readFile(path, 'utf8'),
+      writeFile: (path, content) => writeFile(path, content),
       print: (line) => console.log(line),
       ask,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

@@ -99,13 +99,19 @@ function suggestionChip(link: Link, main: HTMLElement): void {
 }
 
 // ---- Batch Inbox Sort (up to 5 unsorted items at a time) ----
+/** Without a result, or with a suggestion whose folder is gone. */
+export function needsSort(l: Link): boolean {
+  const { outcome, suggestion } = l.aiMeta ?? {};
+  return l.folderId === inboxId() && (!l.aiMeta || outcome === 'kept'
+    || (outcome === 'suggested' && !!suggestion?.folderId && !pathLabel(store.liveFolders(), suggestion.folderId)));
+}
+
 let batchSorting = false;
 
 async function sortInboxBatch(): Promise<void> {
   if (batchSorting || !aiReady()) return;
-  const inbox = inboxId();
   const todo = store.liveLinks()
-    .filter((l) => l.folderId === inbox && (!l.aiMeta || l.aiMeta.outcome === 'kept'))
+    .filter(needsSort)
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, 5);
   if (!todo.length) { showToast('Everything in Inbox is already sorted or suggested.', true); return; }
@@ -117,7 +123,8 @@ async function sortInboxBatch(): Promise<void> {
     const result = await requestSort(ids);
     if (!result) { showToast(sortFailedMessage(), false); return; }
     if (result.limit) return; // it has its own message
-    const done = ids.filter((id) => result.done.includes(id)).length;
+    // Only results that have arrived here: the sync after the sort may have failed.
+    const done = todo.map((l) => store.link(l.id)).filter((l, i) => l !== undefined && l.aiMeta !== null && l.aiMeta.at !== todo[i].aiMeta?.at) as Link[];
     showToast(inboxSortMessage(ids.length, done, result.waiting), true);
   } finally {
     batchSorting = false;
@@ -127,7 +134,7 @@ async function sortInboxBatch(): Promise<void> {
 
 function inboxSortHeaderButton(container: HTMLElement): void {
   if (view.mode !== 'folder' || view.folderId !== inboxId() || !aiReady()) return;
-  const unsorted = store.liveLinks().filter((l) => l.folderId === view.folderId && (!l.aiMeta || l.aiMeta.outcome === 'kept'));
+  const unsorted = store.liveLinks().filter(needsSort);
   if (!unsorted.length && !batchSorting) return;
   const btn = document.createElement('button');
   btn.type = 'button';

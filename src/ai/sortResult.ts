@@ -1,4 +1,5 @@
 import { AI_CONFIG } from '@shared/config.ts';
+import { personDecided } from '@shared/vote.ts';
 import type { ClassifyOutput, FolderContext } from '@shared/schemas.ts';
 import { inboxId, moveLinks } from '../actions';
 import { addAutoRule, getAutoRules, shouldOfferDomainRule } from '../data/rules';
@@ -28,10 +29,13 @@ export function folderContext(): FolderContext[] {
     .map((f) => ({ id: f.id, path: pathLabel(store.liveFolders(), f.id), examples: examples.get(f.id) || [] }));
 }
 
-/** Writes a result from the person's own key. Its aiMeta also tells the server's waiting job to skip the link. */
-export function applyResult(id: string, result: ClassifyOutput, model: string): AiMeta['outcome'] {
+/**
+ * Writes a result from the person's own key. A folder is only suggested, as for the server's model
+ * (see decide in _server/worker.ts). Its aiMeta also tells the server's waiting job to skip the link.
+ */
+export function applyResult(id: string, result: ClassifyOutput, model: string): void {
   const cur = store.link(id);
-  if (!cur) return undefined;
+  if (!cur) return;
   const patch: Partial<Link> = {};
   // Never overwrite what the user typed.
   if (!cur.title && result.title) { patch.title = result.title; patch.titleSource = 'ai'; }
@@ -39,14 +43,12 @@ export function applyResult(id: string, result: ClassifyOutput, model: string): 
 
   const meta: AiMeta = {
     source: 'byok', model, at: Date.now(), output: result, outcome: 'kept', suggestion: null,
+    ...(personDecided(cur.aiMeta) && { decided: true }),
   };
   const target = result.folder_id ? store.folder(result.folder_id) : undefined;
   // The user chose a folder (at save time or since): keep it.
   const stillInInbox = cur.folderId === inboxId();
-  if (stillInInbox && target && !target.isSystem && result.confidence >= AI_CONFIG.autoApplyConfidence) {
-    patch.folderId = target.id;
-    meta.outcome = 'moved';
-  } else if (stillInInbox && ((target && !target.isSystem) || result.new_folder_path)) {
+  if (stillInInbox && ((target && !target.isSystem) || result.new_folder_path)) {
     meta.outcome = 'suggested';
     meta.suggestion = {
       folderId: target && !target.isSystem ? target.id : null,
@@ -55,7 +57,6 @@ export function applyResult(id: string, result: ClassifyOutput, model: string): 
     };
   }
   store.patch('links', id, { ...patch, aiMeta: meta });
-  return meta.outcome;
 }
 
 /** "Moved to X" with Undo and Change; one message with Undo for several links. Not for links the person has moved on since. */
@@ -118,17 +119,25 @@ export function missingText(l: Pick<Link, 'title' | 'tags'>): string {
 
 export const SORTING_SLOW = 'Sorting takes longer than usual. It continues in the background.';
 
-/** What to say after Sort Inbox. `waiting`: how many the server still has to sort. */
-export function inboxSortMessage(total: number, done: number, waiting: number): string {
-  if (!done && waiting) return SORTING_SLOW;
-  return `Sorted ${done} of ${total} Inbox saves` + (done < total && waiting >= total - done ? '. The rest will follow.' : '');
+/** What to say after Sort Inbox. `done`: the saves with a new result; `waiting`: how many the server still has to sort. */
+export function inboxSortMessage(total: number, done: Link[], waiting: number): string {
+  if (!done.length) return SORTING_SLOW;
+  const having = (outcome: string) => done.filter((l) => l.aiMeta?.outcome === outcome).length;
+  const moved = having('moved'), suggested = having('suggested');
+  const found = [moved && moved + ' moved', suggested && suggested + ' with a suggested folder'].filter(Boolean).join(', ');
+  return `Checked ${done.length} of ${total} Inbox saves: ` + (found || 'no folder fits yet')
+    + (done.length < total && waiting >= total - done.length ? '. The rest will follow.' : '');
 }
 
 /** What to say after a tapped re-sort. null: the move has its own message. */
 export function resortMessage(before: Link, after: Link): string | null {
   if (!after.aiMeta || after.aiMeta.at === before.aiMeta?.at) return SORTING_SLOW;
   if (after.aiMeta.outcome === 'moved') return null;
-  if (after.aiMeta.outcome === 'suggested') return 'Updated with AI suggestion';
+  if (after.aiMeta.outcome === 'suggested') {
+    const s = after.aiMeta.suggestion;
+    const label = s?.folderId ? pathLabel(store.liveFolders(), s.folderId) : s?.newFolderPath;
+    return 'AI suggests ' + (label || 'a folder') + '. You can accept it in your Inbox.';
+  }
   const filled = [!before.title && after.title && 'title', !before.tags.length && after.tags.length && 'tags'].filter(Boolean).join(' and ');
   if (filled) return 'AI filled in the ' + filled;
   return after.folderId === inboxId() ? 'AI didn\'t find a folder that fits' : 'AI had nothing to add';

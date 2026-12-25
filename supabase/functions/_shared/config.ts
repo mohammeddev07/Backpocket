@@ -11,8 +11,6 @@ export const AI_CONFIG = {
   /** Must match the vector(768) column in supabase/migrations. */
   embeddingDims: 768,
 
-  /** Sort-on-save: move automatically at or above this confidence, otherwise suggest. */
-  autoApplyConfidence: 0.8,
   /** Semantic search: drop matches below this cosine similarity. */
   minSimilarity: 0.3,
   searchResults: 30,
