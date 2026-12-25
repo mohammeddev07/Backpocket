@@ -68,7 +68,7 @@ function renderStatus(s: SyncState = syncState()): void {
     b.className = 'text-btn inline';
     b.textContent = label;
     b.onclick = fn;
-    el.append(' · ', b);
+    el.append(b);
   };
   el.dataset.status = s.status;
   byId('storageDot').dataset.status = s.status;
