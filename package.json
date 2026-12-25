@@ -15,7 +15,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.sw.json",
     "check:functions": "cd supabase/functions && npx -y deno check --node-modules-dir=none */index.ts",
     "test:e2e": "playwright test",
-    "ai:eval": "node scripts/ai-eval.ts"
+    "ai:eval": "node scripts/ai-eval.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",

@@ -8,6 +8,7 @@ import { realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { normalizeUrl } from '../src/data/normalizeUrl.ts';
 import { cloudflare, estimateChars, estimateNeurons, UpstreamError, type Upstream } from '../supabase/functions/_server/cloudflare.ts';
 import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify } from '../supabase/functions/_shared/classify.ts';
 import { AI_CONFIG, SHARED_AI } from '../supabase/functions/_shared/config.ts';
@@ -42,8 +43,11 @@ export interface EvalLink {
   id: string;
   folderId: string;
   url: string;
+  /** The address as the app compares copies. */
+  address: string;
   platform: string;
   title: string | null;
+  titleSource: 'user' | 'oembed' | 'ai' | null;
   note: string | null;
   caption: string | null;
   tags: string[];
@@ -79,9 +83,11 @@ function library(backup: unknown): Library {
       id: l.id,
       folderId: l.folderId,
       url: l.url,
+      address: normalizeUrl(l.url),
       platform: text(l.platform) ?? 'Link',
-      // A link being sorted for the first time has no title from the AI yet.
-      title: l.titleSource === 'ai' ? null : text(l.title),
+      title: text(l.title),
+      // As the app's import reads it: a title of unknown origin was typed.
+      titleSource: l.titleSource ?? (text(l.title) ? 'user' : null),
       note: text(l.note),
       caption: text(l.sharedText),
       tags: Array.isArray(l.tags) ? l.tags.filter((t: unknown) => typeof t === 'string') : [],
@@ -92,7 +98,10 @@ function library(backup: unknown): Library {
 }
 
 /** Another copy of the same address would give the answer away. */
-const others = (links: EvalLink[], tested: EvalLink) => links.filter((l) => l.id !== tested.id && l.url !== tested.url);
+const others = (links: EvalLink[], tested: EvalLink) => links.filter((l) => l.id !== tested.id && l.address !== tested.address);
+
+/** The tested link before any sorting: no title or tags the AI may have written. */
+const firstSaved = (l: EvalLink): EvalLink => ({ ...l, title: l.titleSource === 'ai' ? null : l.title, tags: [] });
 
 function pathOf(folders: Map<string, Folder>, id: string): string {
   const names: string[] = [];
@@ -142,7 +151,7 @@ function evenly(filed: EvalLink[], n: number): EvalLink[] {
 
 export function sampleLinks(backup: unknown, n: number): Sample[] {
   const lib = library(backup);
-  return evenly(lib.filed, n).map((link) => ({ link, folderId: link.folderId, folders: folderContext(lib, link) }));
+  return evenly(lib.filed, n).map((link) => ({ link: firstSaved(link), folderId: link.folderId, folders: folderContext(lib, link) }));
 }
 
 // ---------------------------------------------------------------- scoring
@@ -190,9 +199,11 @@ function cosine(a: number[], b: number[]): number {
   return aa && bb ? dot / Math.sqrt(aa * bb) : 0;
 }
 
-function voteResults(filed: EvalLink[], tested: EvalLink[], vectors: Map<string, number[]>, neurons: number): Result[] {
+type Vectors = Map<string, number[]>;
+
+function voteResults(filed: EvalLink[], tested: EvalLink[], vectors: Vectors, asSaved: Vectors, neurons: number): Result[] {
   return tested.map((link) => {
-    const own = vectors.get(link.id)!;
+    const own = asSaved.get(link.id)!;
     const vote = neighbourVote(others(filed, link).map((l) => ({ folderId: l.folderId, similarity: cosine(own, vectors.get(l.id)!) })));
     // A vote that passes its own thresholds always moves.
     return { expected: link.folderId, folderId: vote?.folderId ?? null, confidence: vote ? 1 : 0, invalid: false, neurons };
@@ -204,42 +215,52 @@ function voteResults(filed: EvalLink[], tested: EvalLink[], vectors: Map<string,
 const percent = (x: number) => Math.floor(x * 100 + 1e-9) + '%';
 const count = (n: number) => Math.round(n).toLocaleString('en-US');
 const rightWhenMoved = (s: Score) => (s.precision === null ? 'no moves' : `${percent(s.precision)} (${s.right} of ${s.moved})`);
+const enough = (s: Score) => s.moved >= FEW_MOVES;
 const passes = (s: Score) => s.precision !== null && s.precision >= BAR - 1e-9;
-const smallSample = (s: Score) => (s.moved < FEW_MOVES ? ' That is a small sample, so treat it as a hint.' : '');
 
-function table(rows: Array<{ name: string; s: Score; unusable: boolean }>): string {
+interface Row {
+  name: string;
+  s: Score;
+  /** Only for models: the vote makes no calls of its own. */
+  calls?: { failed: number; dropped: boolean };
+}
+
+function table(rows: Row[]): string {
   const cells = [
-    ['Way of sorting', 'Links', 'Moved', 'Right when moved', 'Unusable', 'Neurons a link'],
-    ...rows.map(({ name, s, unusable }) => [
-      name, String(s.total), percent(s.movedShare), rightWhenMoved(s), unusable ? String(s.invalid) : '-', s.neuronsPerLink.toFixed(s.neuronsPerLink < 0.1 ? 3 : 2),
+    ['Way of sorting', 'Links', 'Moved', 'Right when moved', 'Unusable', 'Failed', 'Neurons a link'],
+    ...rows.map(({ name, s, calls }) => [
+      name + (calls?.dropped ? ' (left out)' : ''), String(s.total), percent(s.movedShare), rightWhenMoved(s),
+      calls ? String(s.invalid) : '-', calls ? String(calls.failed) : '-', s.neuronsPerLink.toFixed(s.neuronsPerLink < 0.1 ? 3 : 2),
     ]),
   ];
   const widths = cells[0].map((_, i) => Math.max(...cells.map((row) => row[i].length)));
   return cells.map((row) => row.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
 }
 
-function verdict(models: Array<{ name: string; s: Score }>, vote: Score, small: Score): string[] {
-  const best = models.filter((m) => passes(m.s)).sort((a, b) => a.s.neuronsPerLink - b.s.neuronsPerLink)[0];
-  const out = [
-    models.every((m) => !m.s.total)
-      ? 'No model sorted any links, so there is nothing to choose between yet.'
-      : best
-      ? `Pick ${best.name}: the cheapest model where at least 90% of confident moves were right (${best.s.right} of ${best.s.moved}).${smallSample(best.s)}`
-      : 'No model reached 90% on confident moves. Stop and talk it over before going on.',
-    vote.precision === null
-      ? 'The vote alone moved nothing.'
-      : `The vote alone was right on ${rightWhenMoved(vote)} moves, which ${passes(vote) ? 'meets' : 'is below'} the 90% bar.${smallSample(vote)}`,
-  ];
-  if (vote.precision === null || small.precision === null) {
-    out.push(`Too few moves to compare ${SMALL_DIMS} numbers with ${SHARED_AI.embedDims}, so keep halfvec(${SHARED_AI.embedDims}).`);
-  } else {
-    const close = (vote.precision - small.precision) * 100 <= 2 + 1e-9;
-    out.push(`${SMALL_DIMS} numbers: right ${percent(small.precision)} when moving, against ${percent(vote.precision)} at ${SHARED_AI.embedDims} `
-      + `(moved ${percent(small.movedShare)} against ${percent(vote.movedShare)}). `
-      + (close ? `Within 2 points, so halfvec(${SMALL_DIMS}) is good enough.` : `More than 2 points lower, so keep halfvec(${SHARED_AI.embedDims}).`)
-      + smallSample(small));
+function modelVerdict(models: Row[]): string {
+  const usable = models.filter((m) => !m.calls!.dropped);
+  const best = usable.filter((m) => enough(m.s) && passes(m.s)).sort((a, b) => a.s.neuronsPerLink - b.s.neuronsPerLink)[0];
+  if (best) return `Pick ${best.name}: the cheapest model where at least 90% of confident moves were right (${best.s.right} of ${best.s.moved}).`;
+  if (usable.length === models.length && models.every((m) => enough(m.s))) {
+    return 'No model reached 90% on confident moves. Stop and talk it over before going on.';
   }
-  return out;
+  return `There is not enough to choose a model yet: each needs to answer to the end and make at least ${FEW_MOVES} confident moves.`;
+}
+
+function voteVerdict(vote: Score): string {
+  if (!enough(vote)) return `The vote alone moved ${vote.moved} links, too few to judge it. At least ${FEW_MOVES} are needed.`;
+  return `The vote alone was right on ${rightWhenMoved(vote)} moves, which ${passes(vote) ? 'meets' : 'is below'} the 90% bar.`;
+}
+
+function sizeVerdict(full: Score, small: Score): string {
+  if (!enough(full) || !enough(small)) {
+    return `Not enough confident moves to decide between ${SMALL_DIMS} and ${SHARED_AI.embedDims} numbers `
+      + `(${small.moved} and ${full.moved}, at least ${FEW_MOVES} are needed on each).`;
+  }
+  const close = (full.precision! - small.precision!) * 100 <= 2 + 1e-9;
+  return `${SMALL_DIMS} numbers: right ${percent(small.precision!)} when moving, against ${percent(full.precision!)} at ${SHARED_AI.embedDims} `
+    + `(moved ${percent(small.movedShare)} against ${percent(full.movedShare)}). `
+    + (close ? `Within 2 points, so halfvec(${SMALL_DIMS}) is good enough.` : `More than 2 points lower, so keep halfvec(${SHARED_AI.embedDims}).`);
 }
 
 // ---------------------------------------------------------------- the run
@@ -265,11 +286,12 @@ function options(args: string[]): { file: string; links: number } | null {
 }
 
 /** Waits and retries a few times when Cloudflare is busy or slow. */
-async function patiently<T>(sleep: Deps['sleep'], call: () => Promise<T>): Promise<T> {
+async function patiently<T>(sleep: Deps['sleep'], onFail: () => void, call: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await call();
     } catch (e) {
+      onFail();
       const passing = e instanceof UpstreamError && ['busy', 'timeout', 'unavailable'].includes(e.code);
       if (!passing || i >= RETRY_WAITS_MS.length) throw e;
       await sleep(RETRY_WAITS_MS[i]);
@@ -302,9 +324,17 @@ export async function run(deps: Deps): Promise<number> {
     return 1;
   }
 
+  // Every link as it is now, for when it is a neighbour, and each tested link as
+  // it was first saved where that reads differently.
+  const voteTested = evenly(lib.filed, VOTE_LINKS);
   const texts = lib.filed.map((l) => linkEmbedText(l));
-  const embedEstimate = estimateNeurons(SHARED_AI.embedModel, estimateChars(texts.join('')), 0);
-  let estimate = embedEstimate;
+  const fullText = new Map(lib.filed.map((l, i) => [l.id, texts[i]]));
+  const extras = voteTested
+    .map((l) => ({ id: l.id, text: linkEmbedText(firstSaved(l)) }))
+    .filter((e) => e.text !== fullText.get(e.id));
+  texts.push(...extras.map((e) => e.text));
+  const embedCost = (batch: string[]) => estimateNeurons(SHARED_AI.embedModel, estimateChars(batch.join('')), 0);
+  let estimate = embedCost(texts);
   const tested: Sample[] = [];
   const wanted = evenly(lib.filed, opts.links);
   for (const link of wanted) {
@@ -313,7 +343,7 @@ export async function run(deps: Deps): Promise<number> {
     const cost = MODELS.reduce((sum, m) => sum + estimateNeurons(m, chars, MAX_REPLY_TOKENS), 0);
     if (estimate + cost > FREE_NEURONS) break;
     estimate += cost;
-    tested.push({ link, folderId: link.folderId, folders });
+    tested.push({ link: firstSaved(link), folderId: link.folderId, folders });
   }
   if (!tested.length) {
     print('This library is too big to test within the free 10,000 neurons a day. Nothing was sent.');
@@ -333,81 +363,98 @@ export async function run(deps: Deps): Promise<number> {
   }
 
   const client = (chatModel?: string): Upstream => cloudflare({ accountId, token, chatModel, fetchImpl: deps.fetchImpl });
-  const vectors = new Map<string, number[]>();
+  const embedded: number[][] = [];
   let embedNeurons = 0;
+  // Calls that failed may still be billed, so they count as their estimate.
+  let lost = 0;
   try {
     for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+      const batch = texts.slice(i, i + EMBED_BATCH);
       await sleep(GAP_MS);
-      const batch = await patiently(sleep, () => client().embed(texts.slice(i, i + EMBED_BATCH), TIMEOUT_MS));
-      batch.vectors.forEach((v, j) => vectors.set(lib.filed[i + j].id, v));
-      embedNeurons += batch.neurons;
+      const reply = await patiently(sleep, () => { lost += embedCost(batch); }, () => client().embed(batch, TIMEOUT_MS));
+      embedded.push(...reply.vectors);
+      embedNeurons += reply.neurons;
     }
   } catch (e) {
     print(failure(e) + ' The links could not be compared, so there are no results.');
+    print(`About ${count(embedNeurons + lost)} neurons used.`);
     return 1;
   }
+  const vectors: Vectors = new Map(lib.filed.map((l, i) => [l.id, embedded[i]]));
+  const asSaved: Vectors = new Map(vectors);
+  extras.forEach((e, i) => asSaved.set(e.id, embedded[lib.filed.length + i]));
 
   const results = new Map<string, Result[]>(MODELS.map((m) => [m, []]));
-  const failures = new Map<string, number>();
+  const failed = new Map<string, number>(MODELS.map((m) => [m, 0]));
+  const inARow = new Map<string, number>(MODELS.map((m) => [m, 0]));
+  const dropped = (model: string) => inARow.get(model)! >= 3;
   let stopped = '';
   // Every model sorts a link before the next link, so partial results stay comparable.
   sorting: for (const [index, { link, folderId, folders }] of tested.entries()) {
     const input = prompt(link, folders);
     for (const model of MODELS) {
-      if ((failures.get(model) ?? 0) >= 3) continue;
+      if (dropped(model)) continue;
       const base = { expected: folderId, folderId: null, confidence: 0, invalid: true };
+      const cost = estimateNeurons(model, estimateChars(NUMBERED_SYSTEM + input.prompt), MAX_REPLY_TOKENS);
       try {
         await sleep(GAP_MS);
-        const reply = await patiently(sleep, () => client(model).chat({
+        const reply = await patiently(sleep, () => { lost += cost; }, () => client(model).chat({
           system: NUMBERED_SYSTEM, prompt: input.prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: TIMEOUT_MS,
         }));
         const parsed = parseClassify(reply.text, input.folderIds);
         results.get(model)!.push(parsed
           ? { ...base, folderId: parsed.folder_id, confidence: parsed.confidence, invalid: false, neurons: reply.neurons }
           : { ...base, neurons: reply.neurons });
-        failures.delete(model);
+        inARow.set(model, 0);
       } catch (e) {
         const code = e instanceof UpstreamError ? e.code : null;
         if (code === 'bad_output') {
-          results.get(model)!.push({ ...base, neurons: estimateNeurons(model, estimateChars(NUMBERED_SYSTEM + input.prompt), MAX_REPLY_TOKENS) });
+          // Counted as a result, so not also as lost.
+          lost -= cost;
+          results.get(model)!.push({ ...base, neurons: cost });
+          inARow.set(model, 0);
           continue;
         }
         if (code === null || code === 'quota' || code === 'busy') {
           stopped = failure(e);
           break sorting;
         }
-        const failed = (failures.get(model) ?? 0) + 1;
-        failures.set(model, failed);
-        if (failed === 3) print(`${NAMES[model]} stopped answering, so it was left out from here on. ${failure(e)}`);
+        failed.set(model, failed.get(model)! + 1);
+        inARow.set(model, inARow.get(model)! + 1);
+        if (dropped(model)) print(`${NAMES[model]} stopped answering, so it was left out from here on. ${failure(e)}`);
       }
     }
     if ((index + 1) % 10 === 0) print(`Sorted ${index + 1} of ${tested.length} links.`);
   }
 
-  const voteTested = evenly(lib.filed, VOTE_LINKS);
-  const perLink = embedNeurons / lib.filed.length;
-  const vote = score(voteResults(lib.filed, voteTested, vectors, perLink));
-  const smallVectors = new Map([...vectors].map(([id, v]) => [id, v.slice(0, SMALL_DIMS)]));
-  const small = score(voteResults(lib.filed, voteTested, smallVectors, perLink));
-  const models = MODELS.map((m) => ({ name: NAMES[m], s: score(results.get(m)!) }));
-  const spent = embedNeurons + [...results.values()].flat().reduce((sum, r) => sum + r.neurons, 0);
+  const perLink = embedNeurons / texts.length;
+  const vote = score(voteResults(lib.filed, voteTested, vectors, asSaved, perLink));
+  const cut = (all: Vectors): Vectors => new Map([...all].map(([id, v]) => [id, v.slice(0, SMALL_DIMS)]));
+  const small = score(voteResults(lib.filed, voteTested, cut(vectors), cut(asSaved), perLink));
+  const models: Row[] = MODELS.map((m) => ({
+    name: NAMES[m], s: score(results.get(m)!), calls: { failed: failed.get(m)!, dropped: dropped(m) },
+  }));
+  const spent = embedNeurons + lost + [...results.values()].flat().reduce((sum, r) => sum + r.neurons, 0);
 
   print('');
   if (stopped) print(`Stopped early. ${stopped} These are partial results.`);
-  print(table([
-    ...models.map((m) => ({ ...m, unusable: true })),
-    { name: `Vote, ${SHARED_AI.embedDims} numbers`, s: vote, unusable: false },
-    { name: `Vote, ${SMALL_DIMS} numbers`, s: small, unusable: false },
-  ]));
+  print(table([...models, { name: `Vote, ${SHARED_AI.embedDims} numbers`, s: vote }, { name: `Vote, ${SMALL_DIMS} numbers`, s: small }]));
   print('');
-  print(`Moved means confidence ${AI_CONFIG.autoApplyConfidence} or more. Test links were taken evenly from your folders. About ${count(spent)} neurons used.`);
-  for (const line of verdict(models, vote, small)) print(line);
+  print(`Moved means confidence ${AI_CONFIG.autoApplyConfidence} or more. About ${count(spent)} neurons used.`);
+  print('The sample is spread evenly over folders, so everyday results can differ.');
+  if (stopped) print('The run stopped early, so nothing is decided yet. Run it again later.');
+  else for (const line of [modelVerdict(models), voteVerdict(vote), sizeVerdict(vote, small)]) print(line);
   return 0;
 }
 
+/** The same fields the app sends (src/ai/sortOnSave.ts). */
 function prompt(link: EvalLink, folders: FolderContext[]) {
-  const { url, platform, title, note, caption } = link;
-  return numberedPrompt({ url, platform, title, note, caption, folders });
+  const { url, platform, title, titleSource, note, caption } = link;
+  return numberedPrompt({
+    url, platform, note, caption, folders,
+    title: titleSource === 'user' ? title : null,
+    oembedTitle: titleSource === 'oembed' ? title : null,
+  });
 }
 
 /** Only fixed text: any other error could quote the file or the request. */
@@ -429,7 +476,7 @@ async function ask(question: string): Promise<string> {
   }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export async function main(): Promise<void> {
   try {
     process.exitCode = await run({
       args: process.argv.slice(2),
@@ -444,3 +491,5 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
