@@ -77,5 +77,8 @@ export const SHARED_AI = {
     batchNeurons: 4000,
     batchLeftoverHourUtc: 20,
   },
+  /** Sorting one link. scripts/ai-eval.ts tests with the same numbers. */
+  maxReplyTokens: 300,
+  timeoutsMs: { chat: 30_000, embed: 15_000 },
   vote: { count: 8, minSame: 3, minShare: 0.7 },
 } as const;

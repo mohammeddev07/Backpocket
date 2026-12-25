@@ -37,6 +37,8 @@
   ],
   "exclude": [
     "src/sw.ts",
-    "supabase/functions/_server/http.ts"
+    "supabase/functions/_server/http.ts",
+    "supabase/functions/_server/env.ts",
+    "supabase/functions/_server/supabase.ts"
   ]
 }

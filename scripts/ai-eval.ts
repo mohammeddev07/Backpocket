@@ -20,8 +20,8 @@ const USAGE = 'Usage: node scripts/ai-eval.ts <backup.json> [--links 100]';
 const FREE_NEURONS = 10_000;
 const BAR = 0.9;
 const FEW_MOVES = 20;
-const MAX_REPLY_TOKENS = 300;
-const TIMEOUT_MS = 30_000;
+const MAX_REPLY_TOKENS = SHARED_AI.maxReplyTokens;
+const TIMEOUT_MS = SHARED_AI.timeoutsMs.chat;
 const EMBED_BATCH = 50;
 /** Cloudflare allows 300 text requests a minute. */
 const GAP_MS = 210;

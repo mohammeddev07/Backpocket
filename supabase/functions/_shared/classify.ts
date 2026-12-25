@@ -14,7 +14,7 @@ export const NUMBERED_SYSTEM = [
 ].join('\n');
 
 /** Untrusted text can't open or close the data section without angle brackets. */
-const safe = (s: string) => s.replace(/</g, '‹').replace(/>/g, '›');
+export const safe = (s: string) => s.replace(/</g, '‹').replace(/>/g, '›');
 const safeOpt = (s: string | null | undefined) => s && safe(s);
 
 export function numberedPrompt(input: ClassifyInput): { prompt: string; folderIds: string[] } {
@@ -54,12 +54,13 @@ function* braced(text: string): Generator<string> {
 
 const KEYS = ['folder_id', 'new_folder_path', 'confidence', 'title'];
 
-function findReplies(text: string): Record<string, unknown>[] {
+/** Every JSON object in a reply that has at least one of the keys. */
+export function jsonReplies(text: string, keys: string[]): Record<string, unknown>[] {
   const found: Record<string, unknown>[] = [];
   for (const candidate of braced(text)) {
     try {
       const o = JSON.parse(candidate) as Record<string, unknown>;
-      if (KEYS.some((k) => k in o)) found.push(o);
+      if (keys.some((k) => k in o)) found.push(o);
     } catch { /* braces in prose */ }
   }
   return found;
@@ -73,7 +74,7 @@ function folderOf(o: Record<string, unknown>, folderIds: string[]): string | und
 
 /** Null when the reply holds no usable JSON at all. */
 export function parseClassify(text: string, folderIds: string[]): ClassifyOutput | null {
-  const replies = findReplies(text);
+  const replies = jsonReplies(text, KEYS);
   // The answer comes after anything the model quoted.
   const o = replies.at(-1);
   if (!o) return null;
