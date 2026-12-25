@@ -88,6 +88,8 @@ export interface Snapshot {
 export interface Settings {
   theme: 'light' | 'dark' | null;
   localIconsOnly: boolean;
+  /** This device's AI switch from before accounts had one. False keeps a saved Gemini key off until a new yes. */
+  aiEnabled: boolean;
   aiNoticeSeen: boolean;
   iosHelpShown: boolean;
   /** Opt-in "forgotten save" nudges (in-app, plus system notifications where supported). */
@@ -101,6 +103,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   theme: null,
   localIconsOnly: false,
+  aiEnabled: true,
   aiNoticeSeen: false,
   iosHelpShown: false,
   remindersEnabled: false,

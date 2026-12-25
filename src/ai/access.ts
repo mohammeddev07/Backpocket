@@ -1,6 +1,7 @@
 import type { AuthUser } from '../cloud/auth';
 import { getSupabase, hasStoredSession } from '../cloud/supabase';
 import { CLOUD_CONFIGURED } from '../config';
+import { store } from '../data/store';
 import { AI_CHOICES_PREFIX, hasByokKey, setByokHealth } from './byok';
 
 // Who may use AI. Two separate questions:
@@ -8,7 +9,8 @@ import { AI_CHOICES_PREFIX, hasByokKey, setByokHealth } from './byok';
 //    row) and hasn't switched AI off.
 //  - ownKeyReady: the person's saved Gemini key, for plans and nudges. Adding
 //    a key is its own choice, so this needs an account and a key Google
-//    accepts, but not the agreement. Switching AI off stops it too.
+//    accepts, but not the agreement. Switching AI off stops it too, and so
+//    does an "AI off" from before accounts had a switch.
 // Not knowing the answer never counts as a yes.
 
 //  unavailable - this build has no accounts
@@ -59,7 +61,14 @@ export function aiReady(): boolean { return aiMode() === 'on'; }
 /** The account may use an own Gemini key, whether or not there is one. */
 export function ownKeyAllowed(): boolean { const m = aiMode(); return m === 'on' || m === 'not-agreed'; }
 /** The person's own Gemini key can be used now. Says nothing about the agreement: that's aiReady. */
-export function ownKeyReady(): boolean { return ownKeyAllowed() && hasByokKey() && !keyError; }
+export function ownKeyReady(): boolean { return ownKeyAllowed() && !ownKeyPaused() && hasByokKey() && !keyError; }
+/** AI was switched off on this device before the account had a switch, and there has been no new yes since. */
+export function ownKeyPaused(): boolean { return aiMode() === 'not-agreed' && !store.settings.aiEnabled; }
+/** A new yes to using the saved key. */
+export function allowOwnKey(): void {
+  if (!store.settings.aiEnabled) store.setSettings({ aiEnabled: true });
+  notify();
+}
 /** The last look at the account's choice didn't get an answer. */
 export function aiCheckFailed(): boolean { return checkFailed; }
 export function byokErrorReason(): string | null { return keyError; }
@@ -137,6 +146,7 @@ export async function setAiChoices(p: { enabled?: boolean; weeklySort?: boolean 
   try {
     const row = await saveChoices(uid, p, !before);
     if (userId === uid) { checkFailed = false; setChoices(uid, fromRow(row)); }
+    if (p.enabled && !store.settings.aiEnabled) store.setSettings({ aiEnabled: true });
   } catch (e) {
     if (userId === uid) choices = before;
     throw e;

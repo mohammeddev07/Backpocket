@@ -1,6 +1,6 @@
 import { AI_CONFIG } from '@shared/config.ts';
 import {
-  aiCheckFailed, aiMode, byokErrorReason, byokKeyChanged, clearByokInvalid, onAiModeChange, ownKeyAllowed, ownKeyReady, refreshAiAccess, setAiChoices,
+  aiCheckFailed, aiMode, allowOwnKey, byokErrorReason, byokKeyChanged, clearByokInvalid, onAiModeChange, ownKeyAllowed, ownKeyPaused, ownKeyReady, refreshAiAccess, setAiChoices,
 } from '../ai/access';
 import {
   getByokHealth, getByokKey, getByokUsage, hasByokKey, looksLikeGeminiKey, setByokHealth, setByokKey, testByokKey,
@@ -78,6 +78,9 @@ function keyStatus(): { desc: string; usage: string } {
     : (hasByokKey() ? 'Used for' : 'For') + ' plans and playful reminders. Turn on AI above to also sort with it when you reach the daily limit.';
   if (!hasByokKey()) return { desc: covers, usage: '' };
   if (aiMode() === 'guest') return { desc: 'Saved on this device. It works again after you sign in.', usage: '' };
+  if (ownKeyPaused()) {
+    return { desc: 'Saved on this device but switched off, because you turned AI off earlier. You can use it for plans and playful reminders without turning on AI above.', usage: '' };
+  }
   const used = getByokUsage();
   const usage = `${AI_CONFIG.model} · ${used.used} of ${used.limit} calls today`;
   const error = byokErrorReason();
@@ -180,7 +183,8 @@ function renderAiSettings(): void {
     !saved ? [{ label: 'Add free Gemini key', cls: 'accent', run: () => openByokModal() }]
       : mode === 'guest' ? [remove]
         : [
-          { label: testingInSettings ? 'Testing…' : 'Test connection', disabled: testingInSettings, run: () => void runSettingsConnectionTest() },
+          ownKeyPaused() ? { label: 'Use this key', cls: 'accent', run: allowOwnKey }
+            : { label: testingInSettings ? 'Testing…' : 'Test connection', disabled: testingInSettings, run: () => void runSettingsConnectionTest() },
           byokErrorReason() ? { label: 'Fix key', cls: 'accent', run: () => openByokModal() } : { label: 'Change key', run: () => openByokModal() },
           remove,
         ]);
@@ -202,9 +206,11 @@ export function openByokModal(opts: ByokModalOptions = {}): void {
   byId('byokRevealBtn').setAttribute('aria-label', 'Show key');
 
   const error = byokErrorReason();
-  byId('byokTitle').textContent = error ? 'Update your Gemini key' : existing ? 'Change your Gemini key' : 'Add your free Gemini key';
+  const paused = !!existing && ownKeyPaused();
+  byId('byokTitle').textContent = error ? 'Update your Gemini key' : paused ? 'Use your Gemini key again?' : existing ? 'Change your Gemini key' : 'Add your free Gemini key';
   byId('byokIntro').textContent = error
-    || (opts.reason && !existing ? `Add a free Gemini key from Google AI Studio to ${opts.reason}. ` : '')
+    || (paused ? 'It\'s switched off because you turned AI off earlier. Save it again to use it. ' : '')
+      + (opts.reason && !existing ? `Add a free Gemini key from Google AI Studio to ${opts.reason}. ` : '')
       + 'Backpocket uses your key for plans and playful reminders, and with AI on, for sorting when you reach the daily limit.';
   byId('byokCancelBtn').textContent = existing ? 'Cancel' : 'Not now';
 
@@ -244,6 +250,7 @@ async function saveByok(): Promise<void> {
   setByokKey(key);
   setByokHealth(res);
   byokKeyChanged();
+  allowOwnKey();
   setTestResult(res.message, true);
   okEl.textContent = res.message;
   okEl.hidden = false;

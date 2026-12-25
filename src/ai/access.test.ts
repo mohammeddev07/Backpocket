@@ -13,7 +13,10 @@ const server = vi.hoisted(() => ({
 const config = vi.hoisted(() => ({ CLOUD_CONFIGURED: true }));
 const session = vi.hoisted(() => ({ stored: false }));
 
+const local = vi.hoisted(() => ({ aiEnabled: true }));
+
 vi.mock('../config', () => config);
+vi.mock('../data/store', () => ({ store: { settings: local, setSettings: (p: object) => { Object.assign(local, p); } } }));
 vi.mock('../cloud/supabase', () => {
   const reply = async (work: () => { data: unknown; error: unknown }) => {
     await server.gate;
@@ -64,6 +67,7 @@ beforeEach(() => {
   server.gate = null;
   config.CLOUD_CONFIGURED = true;
   session.stored = false;
+  local.aiEnabled = true;
 });
 
 describe('AI mode', () => {
@@ -293,6 +297,33 @@ describe('your own Gemini key', () => {
     expect(a.ownKeyReady()).toBe(false);
     config.CLOUD_CONFIGURED = false;
     expect((await load()).ownKeyReady()).toBe(false);
+  });
+
+  it('stays off after an earlier "AI off" on this device, until AI is turned on', async () => {
+    local.aiEnabled = false;
+    const a = await load();
+    a.setByokKey(KEY);
+    await a.refreshAiAccess(ann);
+    expect(a.ownKeyReady()).toBe(false);
+    expect(a.ownKeyPaused()).toBe(true);
+    server.down = true;
+    await expect(a.setAiChoices({ enabled: true })).rejects.toThrow();
+    expect(a.ownKeyReady()).toBe(false);
+    server.down = false;
+    await a.setAiChoices({ enabled: true });
+    expect(a.ownKeyReady()).toBe(true);
+    expect(local.aiEnabled).toBe(true);
+  });
+
+  it('a new yes to the key ends an earlier "AI off"', async () => {
+    local.aiEnabled = false;
+    const a = await load();
+    a.setByokKey(KEY);
+    await a.refreshAiAccess(ann);
+    a.allowOwnKey();
+    expect(a.ownKeyReady()).toBe(true);
+    expect(a.ownKeyPaused()).toBe(false);
+    expect(a.aiReady()).toBe(false);
   });
 
   it('a rejected key stops only the key, until it works again', async () => {

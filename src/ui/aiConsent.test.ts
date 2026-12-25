@@ -30,6 +30,7 @@ vi.mock('./toast', () => ({ showToast: (m: string) => { toasts.push(m); } }));
 vi.mock('./view', () => ({ renderMain: () => {}, renderNav: () => {}, view: {} }));
 
 const { store } = await import('../data/store');
+const { DEFAULT_SETTINGS } = await import('../data/types');
 const { openLocalDb } = await import('../data/localStore');
 const { refreshAiAccess, aiMode, byokKeyChanged } = await import('../ai/access');
 const { setByokKey } = await import('../ai/byok');
@@ -67,6 +68,7 @@ beforeEach(async () => {
   toasts.length = 0;
   openSignIn.mockClear();
   setByokKey(null);
+  store.setSettings({ aiEnabled: true });
   byokKeyChanged();
   session.user = null;
   await refreshAiAccess(null);
@@ -248,6 +250,43 @@ describe('Settings', () => {
     db.rows.set('ann', { ...ON, ai_enabled: false });
     await refreshAiAccess(ann);
     expect(byId('aiKeyText').textContent).toContain('Used only while AI is on.');
+  });
+
+  it('a key is on for someone who never touched the old AI switch', async () => {
+    expect(DEFAULT_SETTINGS.aiEnabled).toBe(true);
+    setByokKey(KEY);
+    await signIn(ann);
+    expect(requireOwnKey('make AI plans')).toBe(true);
+  });
+
+  it('a key stays off after an earlier "AI off", says so, and can be used again with one tap', async () => {
+    setByokKey(KEY);
+    store.setSettings({ aiEnabled: false });
+    await signIn(ann);
+    byId('aiConsentLaterBtn').click();
+    expect(byId('aiKeyText').textContent).toBe('Saved on this device but switched off, because you turned AI off earlier. You can use it for plans and playful reminders without turning on AI above.');
+    expect(requireOwnKey('make AI plans')).toBe(false);
+    expect(open('byokModal')).toBe(true);
+    expect(byId('byokTitle').textContent).toBe('Use your Gemini key again?');
+    byId('byokCancelBtn').click();
+    const use = [...byId('aiKeyActions').querySelectorAll('button')].find((b) => b.textContent === 'Use this key')!;
+    use.click();
+    expect(requireOwnKey('make AI plans')).toBe(true);
+    expect(byId('aiKeyText').textContent).toContain('Used for plans and playful reminders.');
+  });
+
+  it('saving a key again also switches it back on', async () => {
+    setByokKey(KEY);
+    store.setSettings({ aiEnabled: false });
+    await signIn(ann);
+    byId('aiConsentLaterBtn').click();
+    requireOwnKey('make AI plans');
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 200 }));
+    byId('byokSaveBtn').click();
+    await vi.waitFor(() => expect(open('byokModal')).toBe(false), 2000);
+    vi.unstubAllGlobals();
+    expect(store.settings.aiEnabled).toBe(true);
+    expect(requireOwnKey('make AI plans')).toBe(true);
   });
 
   it('has no dashes in the AI copy', () => {
