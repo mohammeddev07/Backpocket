@@ -227,7 +227,7 @@ function runJobs(deps: { db: Db; ai: Upstream; now?: () => number; rand?: () => 
 
 Someone who hasn't agreed, or has AI off, gets 403 `not_agreed` for the first three. A limit is 429 with `{ code: 'limit', scope, resets_at }`.
 
-Per claimed batch: load links and drop missing ones; check again, right before anything is sent, that each person still has AI on; skip links whose stored hash and model are current; charge and embed the rest in one call; then skip a `sort` job that isn't `forced` if the link's `ai_meta` was written after the job was created (the app sorted it with the person's own key); then for each remaining `sort` job vote, or charge and call the model if the vote is null, the link has no title, or the job is `forced`; then `apply_sort`. Jobs created less than 10 minutes ago use the live budget, others the batch budget.
+Per claimed batch: load links and drop missing ones; check again, right before anything is sent, that each person still has AI on; skip links whose stored hash and model are current; charge and embed the rest in one call; then skip a `sort` job that isn't `forced` if the link already has `ai_meta` (for one, the app sorted it with the person's own key); then for each remaining `sort` job vote, or charge and call the model if the vote is null, the link has no title, or the job is `forced`; then `apply_sort`. Jobs created less than 10 minutes ago use the live budget, others the batch budget.
 
 - [ ] **Step 1:** Write failing tests that run `runJobs` against the real migrations in PGlite, with a fake `Upstream`:
   - `a new Inbox link is embedded, classified and moved`
@@ -323,7 +323,7 @@ The owner runs it with `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and a bac
 3. Part 1 was released on 2026-12-25. Let it run for a few days.
 4. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then push.
 5. Set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string).
-6. Deploy the `ai` and `jobs` functions with `--use-api`. Shared AI for old app versions stops at step 4 and returns with the new app.
+6. Deploy the `ai`, `jobs` and `delete-account` functions with `--use-api`. Shared AI for old app versions stops at step 4 and returns with the new app.
 7. Add the Vault secrets `project_url` and `jobs_token` (the same string). Sorting in the background starts here.
 8. Release the app, agree on one device, save a link and watch it move on a phone. Check `select public.ai_status();` (waiting, oldest_waiting, failed, last_error, neurons_today, breaker), `cron.job` and `cron.job_run_details`, and one row in `net._http_response`.
 9. Remove the old `GEMINI_API_KEY` secret.

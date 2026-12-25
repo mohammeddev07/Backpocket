@@ -333,6 +333,9 @@ describe('Settings', () => {
     const text = byId('aiConsentText').textContent!;
     expect(text).toContain('plus your folder names and a few titles from each');
     expect(text).toContain('weekly recap');
+    expect(text).toContain('including ones already saved');
+    expect(text).toContain('what you search for');
+    expect(text).toContain('titles, platforms, folders and which links you opened');
   });
 
   it('has no dashes in the AI copy', () => {

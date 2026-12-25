@@ -62,7 +62,7 @@ The saves, titles and thumbnails in both are made up for the videos, and the tim
 - **Duplicate detection**: links are normalised (tracking junk like `utm_*`, `igsh` and `si` is stripped, `youtu.be` expanded), so re-saving shows "Already saved in X · Open / Save anyway". With AI on, near-duplicates from different links get flagged too.
 - **Search, sort and filters**: instant keyword search, a sort menu (newest, oldest, title, platform), and filters for folder scope, status, platform, tags and dates, shown as removable chips.
 - **Bulk select**: move, mark done or delete many at once, with undo.
-- **Reminders and weekly recap** (opt-in): in the app on every device. Notifications while the app is closed work in Chrome on Android or a computer once the app is installed.
+- **Reminders** (opt-in) and a **weekly recap** card that appears by itself: in the app on every device. Notifications while the app is closed work in Chrome on Android or a computer once the app is installed.
 - **Backup & import**: export a JSON backup or a bookmarks HTML file (the format every browser imports), and import either one.
 - **Sync** (signed in): offline-first. Every change saves on the device first and syncs when you're online.
 - **AI** (optional, needs an account): sort on save, search by meaning, More like this, near-duplicate warnings, smarter reminder picks and a weekly recap, plus folder plans and AI-written nudges with your own free Gemini key. See [AI](#ai).
@@ -113,7 +113,7 @@ The Shortcut opens **Safari**, not the home-screen app, and iOS keeps their stor
 
 ## Reminders and weekly recap
 
-Turn them on in **Settings → Reminders**. At most one nudge a day.
+Turn reminders on in **Settings → Reminders**. At most one nudge a day. The weekly recap needs no setting.
 
 - **Which link:** a save you never opened, haven't marked done, and saved at least 7 days ago. With AI on, it's the one closest to what you've saved recently; otherwise the pick rotates daily. Links you were nudged about in the last week are skipped.
 - **What it says:** with your own Gemini key, a short joke written for that link. Otherwise one of the built-in lines, with special ones for YouTube, Instagram, TikTok, X and Facebook.
@@ -122,7 +122,7 @@ Turn them on in **Settings → Reminders**. At most one nudge a day.
 
 ## AI
 
-AI is optional and needs an account. It is off until you choose **Turn on AI**, and one switch in Settings turns it off again. Guests have no AI; everything else, including the reminder and recap rules, works without it.
+AI is optional and needs an account. Backpocket's AI is off until you choose **Turn on AI**, and one switch in Settings turns it off again. Your own Gemini key needs only a signed-in account. Guests have no AI; everything else, including the reminder and recap rules, works without it.
 
 Backpocket's AI runs on [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/), on the server. Your own free Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)) is optional and works from your browser.
 
@@ -130,7 +130,7 @@ Backpocket's AI runs on [Cloudflare Workers AI](https://developers.cloudflare.co
 |---|---|
 | Sort on save, search by meaning, weekly recap | Cloudflare. After a daily limit, sorting and the recap use your own Gemini key, if you added one and the app is open. |
 | More like this, near-duplicate warnings, smarter reminder picks | Database lookups over the stored embeddings. No AI call. |
-| Folder plans, AI-written nudges | Your own Gemini key only. They need an account. You don't have to turn on Backpocket's AI first, but turning AI off stops them too. |
+| Folder plans, AI-written nudges | Your own Gemini key only. They need an account. You don't have to turn on Backpocket's AI. To stop using your key, remove it in Settings; if you turned on Backpocket's AI, turning it off stops your key too. |
 
 - **Sort on save.** Saving never waits for AI. The server embeds the new link and files it by a vote of its most similar links; when that isn't clear it asks a small model. At 0.8 confidence or more the link moves ("Moved to Job › Interview · Undo · Change"), otherwise the card shows a suggestion. Only links saved in the last 7 days are sorted by themselves, and only in the Inbox or without a title. A title or tags you typed are never replaced, and a link you moved or edited meanwhile wins.
 - **Background work.** Saves go into a queue that the server works through, so sorting continues with the app closed. Turning AI off deletes what is waiting.
@@ -141,7 +141,7 @@ The Cloudflare models, limits and timeouts are in `SHARED_AI` in `supabase/funct
 
 ### Limits
 
-Days are UTC. Over a limit, the app shows when it resets and the waiting saves are sorted after that.
+Days are UTC. Over a limit on sorting, search or the recap, the app shows when it resets, and waiting saves are sorted after that. The limit on newly embedded links shows no message.
 
 | Limit | Amount |
 |---|---|
@@ -157,11 +157,11 @@ A titled save that the vote of similar links settles costs no model call. A fail
 
 - **Guests:** your saves are stored only in your browser. Nothing is sent to a Backpocket server, because guests never talk to one, and guests have no AI. Settings shows a plain "Stored on this device" notice.
 - **Signed in:** your folders, links and plans sync to a Supabase database (settings stay on the device), and the Settings notice says so. Row-level security means each account can only read its own rows.
-- **AI:** only for signed-in people who turned it on. Link text and folder names go to Cloudflare; with your own Gemini key, some go to Google. [privacy.html](privacy.html) lists what is sent and when.
+- **AI:** only for signed-in people. With Backpocket's AI turned on, link text and folder names go to Cloudflare. With your own Gemini key, which needs no Turn on AI, some go to Google. [privacy.html](privacy.html) lists what is sent and when.
 - **Your own Gemini key** is stored only on that device (`localStorage`) and is only ever sent to Google.
 - **Third parties the page talks to:** Google Fonts, Google's favicon service, and YouTube/TikTok oEmbed for thumbnails and titles. **Settings → Use local icons only** turns off the favicon, thumbnail and title lookups, so the links you save are never sent to them.
 - **Deleting your account** (Settings → Delete my account and cloud data) removes the account and all its cloud rows. You can choose to keep a local copy on the device.
-- The website bundle holds no server secret. The GitHub Pages deploy fails if a Google API key, a Cloudflare token or the name of a server secret shows up in `dist/`.
+- The website bundle holds no server secret. The GitHub Pages deploy fails if a Google API key, a Cloudflare token or the name `CLOUDFLARE_API_TOKEN` or `JOBS_TOKEN` shows up in `dist/`.
 
 ## Data
 
@@ -227,7 +227,7 @@ Do these once, in this order.
 2. Test the models on your own filed links, from a backup file, with Node 22.18 or newer: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in your shell, then `npm run ai:eval -- <backup file>`. Set `SHARED_AI.chatModel` to the cheapest model that reaches 90% correct when moving. If none does, stop here. If 256 numbers cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` before step 3, because it can't be changed cheaply afterwards.
 3. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then `npx supabase db push --remote`. AI in installed older app versions stops here and returns with the new app.
 4. Set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string), with `npx supabase secrets set` or in the dashboard.
-5. `npx supabase functions deploy ai jobs --use-api`.
+5. `npx supabase functions deploy ai jobs delete-account --use-api`.
 6. Add the Vault secrets `project_url` (the project's URL) and `jobs_token` (the same string as `JOBS_TOKEN`). Sorting in the background starts here.
 7. Release the app.
 8. Check it: turn on AI on a phone, save a link and watch it get sorted. In the SQL editor, `select public.ai_status();` shows the waiting and failed jobs, the oldest wait, the last error, today's neurons and the breaker. `select * from cron.job;` and `select * from cron.job_run_details order by start_time desc limit 5;` show the schedule, and `select * from net._http_response order by created desc limit 1;` shows the last wake-up of `jobs`.
