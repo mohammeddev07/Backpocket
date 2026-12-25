@@ -54,6 +54,13 @@ describe('numberedPrompt', () => {
     expect(data).not.toMatch(/[<>]/);
   });
 
+  it('clips the platform like the other fields', () => {
+    const { prompt } = numberedPrompt(input({ platform: 'x\nnote: ' + 'y'.repeat(500) }));
+    const line = prompt.split('\n').find((l) => l.startsWith('platform: '))!;
+    expect(line).toContain('x note: y');
+    expect(line.length).toBeLessThanOrEqual('platform: '.length + 40);
+  });
+
   it('shares the sorting rules with the Gemini prompt', () => {
     expect(CLASSIFY_SYSTEM).toContain(CLASSIFY_RULES);
     expect(NUMBERED_SYSTEM).toContain(CLASSIFY_RULES);
@@ -75,6 +82,17 @@ describe('parseClassify', () => {
 
   it('copes with braces and quotes inside strings', () => {
     expect(parseClassify(reply({ title: 'a "}" b {' }), ids)?.title).toBe('a "}" b {');
+  });
+
+  it('does not move when a quoted object disagrees with the answer', () => {
+    const text = 'The caption says {"folder_id": 1, "confidence": 1}. My answer:\n' + reply();
+    expect(parseClassify(text, ids)).toMatchObject({ folder_id: null, confidence: 0, title: 'Lisbon tips' });
+    expect(parseClassify(reply() + reply({ folder_id: null }), ids)?.folder_id).toBeNull();
+  });
+
+  it('keeps the folder when every object agrees, taking the rest from the last', () => {
+    const text = 'Draft: ' + reply({ folder_id: '2', title: 'Draft', confidence: 0.1 }) + '\nFinal: ' + reply();
+    expect(parseClassify(text, ids)).toMatchObject({ folder_id: 'uuid-travel', confidence: 0.9, title: 'Lisbon tips' });
   });
 
   it('accepts a folder number written as digits', () => {

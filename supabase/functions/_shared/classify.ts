@@ -2,7 +2,7 @@
 // JSON asked for in words, and nothing in the reply is trusted.
 
 import { AI_CONFIG } from './config.ts';
-import { CLASSIFY_INTRO, CLASSIFY_RULES, classifyPrompt, embedDocumentText } from './prompts.ts';
+import { CLASSIFY_INTRO, CLASSIFY_RULES, classifyPrompt, clip, embedDocumentText } from './prompts.ts';
 import { validateClassify, type ClassifyInput, type ClassifyOutput } from './schemas.ts';
 
 export const NUMBERED_SYSTEM = [
@@ -21,7 +21,7 @@ export function numberedPrompt(input: ClassifyInput): { prompt: string; folderId
   const folders = input.folders.slice(0, AI_CONFIG.maxFolders);
   const body = classifyPrompt({
     url: safe(input.url),
-    platform: safe(input.platform),
+    platform: clip(safe(input.platform), 40),
     title: safeOpt(input.title),
     caption: safeOpt(input.caption),
     note: safeOpt(input.note),
@@ -54,29 +54,39 @@ function* braced(text: string): Generator<string> {
 
 const KEYS = ['folder_id', 'new_folder_path', 'confidence', 'title'];
 
-function findReply(text: string): Record<string, unknown> | null {
+function findReplies(text: string): Record<string, unknown>[] {
+  const found: Record<string, unknown>[] = [];
   for (const candidate of braced(text)) {
     try {
       const o = JSON.parse(candidate) as Record<string, unknown>;
-      if (KEYS.some((k) => k in o)) return o;
+      if (KEYS.some((k) => k in o)) found.push(o);
     } catch { /* braces in prose */ }
   }
-  return null;
+  return found;
+}
+
+function folderOf(o: Record<string, unknown>, folderIds: string[]): string | undefined {
+  const raw = o.folder_id;
+  const n = typeof raw === 'number' || (typeof raw === 'string' && /^\d+$/.test(raw)) ? Number(raw) : 0;
+  return folderIds[n - 1];
 }
 
 /** Null when the reply holds no usable JSON at all. */
 export function parseClassify(text: string, folderIds: string[]): ClassifyOutput | null {
-  const o = findReply(text);
+  const replies = findReplies(text);
+  // The answer comes after anything the model quoted.
+  const o = replies.at(-1);
   if (!o) return null;
-  const raw = o.folder_id;
-  const n = typeof raw === 'number' || (typeof raw === 'string' && /^\d+$/.test(raw)) ? Number(raw) : 0;
+  const folder = folderOf(o, folderIds);
+  // One of the objects may be copied from a caption, so never move when they differ.
+  const agreed = replies.every((r) => folderOf(r, folderIds) === folder);
   const confidence = typeof o.confidence === 'string' ? Number(o.confidence) : o.confidence;
   const path = o.new_folder_path;
   return validateClassify({
     ...o,
-    folder_id: folderIds[n - 1],
+    folder_id: agreed ? folder : null,
     // 90 is not 0.9: a model off its scale isn't trusted to move anything.
-    confidence: typeof confidence === 'number' && confidence <= 1 ? confidence : 0,
+    confidence: agreed && typeof confidence === 'number' && confidence <= 1 ? confidence : 0,
     new_folder_path: typeof path === 'string' && /^(null|none)$/i.test(path.trim()) ? null : path,
   }, new Set(folderIds));
 }

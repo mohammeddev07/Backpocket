@@ -26,6 +26,13 @@ export interface Upstream {
   embed(texts: string[], timeoutMs: number): Promise<{ vectors: number[][]; neurons: number }>;
 }
 
+/** Length for estimateNeurons: CJK, Arabic and the like run nearer a token each, so they count as 3. */
+export function estimateChars(text: string): number {
+  let n = 0;
+  for (const c of text) n += c > '\x7f' ? 3 : 1;
+  return n;
+}
+
 /** About 3 characters a token: on the high side for English, so budgets err safe. */
 export function estimateNeurons(model: string, inputChars: number, maxOutputTokens: number): number {
   const rates = Object.values(SHARED_AI.neuronsPerMillion);
@@ -88,6 +95,7 @@ export function cloudflare(o: { accountId: string; token: string; fetchImpl?: ty
       const result = await run(chatModel, {
         messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
         max_tokens: maxTokens,
+        temperature: 0,
         // GLM thinks by default, which costs output tokens.
         ...(chatModel.includes('/glm-') ? { chat_template_kwargs: { enable_thinking: false } } : {}),
       }, timeoutMs) as { choices?: Array<{ message?: { content?: unknown } }>; response?: unknown; usage?: unknown };
@@ -95,7 +103,7 @@ export function cloudflare(o: { accountId: string; token: string; fetchImpl?: ty
       // Some models hand back JSON already parsed.
       const text = reply && typeof reply === 'object' ? JSON.stringify(reply) : reply;
       if (typeof text !== 'string' || !text) throw new UpstreamError('bad_output');
-      return { text, neurons: used(chatModel, result.usage) ?? estimateNeurons(chatModel, system.length + prompt.length, maxTokens) };
+      return { text, neurons: used(chatModel, result.usage) ?? estimateNeurons(chatModel, estimateChars(system + prompt), maxTokens) };
     },
 
     async embed(texts, timeoutMs) {
@@ -107,7 +115,7 @@ export function cloudflare(o: { accountId: string; token: string; fetchImpl?: ty
       const vectors = Array.isArray(result.data) ? result.data.map((d) => d?.embedding) : [];
       const whole = (v: unknown): v is number[] => Array.isArray(v) && v.length === SHARED_AI.embedDims && v.every((x) => Number.isFinite(x));
       if (vectors.length !== texts.length || !vectors.every(whole)) throw new UpstreamError('bad_output');
-      return { vectors, neurons: used(model, result.usage) ?? estimateNeurons(model, texts.join('').length, 0) };
+      return { vectors, neurons: used(model, result.usage) ?? estimateNeurons(model, estimateChars(texts.join('')), 0) };
     },
   };
 }

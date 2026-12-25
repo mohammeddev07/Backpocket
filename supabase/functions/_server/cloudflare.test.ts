@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SHARED_AI } from '../_shared/config.ts';
-import { cloudflare, estimateNeurons, UpstreamError } from './cloudflare.ts';
+import { cloudflare, estimateChars, estimateNeurons, UpstreamError } from './cloudflare.ts';
 
 const TOKEN = 'test-token-not-real';
 const ok = (result: unknown) => new Response(JSON.stringify({ result, success: true, errors: [] }), { status: 200 });
@@ -35,6 +35,22 @@ describe('estimateNeurons', () => {
   });
 });
 
+describe('estimateChars', () => {
+  it('counts ASCII as characters and anything else as a whole token', () => {
+    expect(estimateChars('abc def\n')).toBe(8);
+    expect(estimateChars('料理のレシピ')).toBe(18);
+    expect(estimateChars('وصفة')).toBe(12);
+    expect(estimateChars('a🍜')).toBe(4);
+  });
+
+  it('raises the estimate for a reply without usage', async () => {
+    const chat = await client(() => ok({ response: 'x' })).ai.chat({ ...ask, system: '', prompt: '料'.repeat(300) });
+    expect(chat.neurons).toBeCloseTo(estimateNeurons(SHARED_AI.chatModel, 900, 200));
+    const embed = await client(() => ok({ data: [{ embedding: vector() }] })).ai.embed(['料'.repeat(300)], 1000);
+    expect(embed.neurons).toBeCloseTo(estimateNeurons(SHARED_AI.embedModel, 900, 0));
+  });
+});
+
 describe('chat', () => {
   it('posts the messages to the model with the token', async () => {
     const { ai, fetchImpl } = client(() => ok({ response: 'hi' }));
@@ -43,7 +59,7 @@ describe('chat', () => {
     expect(url).toBe('https://api.cloudflare.com/client/v4/accounts/acc/ai/run/' + SHARED_AI.chatModel);
     expect(init!.method).toBe('POST');
     expect((init!.headers as Record<string, string>).Authorization).toBe('Bearer ' + TOKEN);
-    expect(sent(fetchImpl)).toEqual({ messages: [{ role: 'system', content: ask.system }, { role: 'user', content: ask.prompt }], max_tokens: 200 });
+    expect(sent(fetchImpl)).toEqual({ messages: [{ role: 'system', content: ask.system }, { role: 'user', content: ask.prompt }], max_tokens: 200, temperature: 0 });
   });
 
   it('turns thinking off for GLM only', async () => {

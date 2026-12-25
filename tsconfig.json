@@ -30,10 +30,12 @@
   "include": [
     "src",
     "supabase/functions/_shared",
+    "supabase/functions/_server",
     "supabase/tests",
     "vite.config.ts"
   ],
   "exclude": [
-    "src/sw.ts"
+    "src/sw.ts",
+    "supabase/functions/_server/http.ts"
   ]
 }
