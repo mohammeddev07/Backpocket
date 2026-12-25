@@ -86,7 +86,7 @@ begin
              then 'sort' else 'embed' end as kind,
            case when recent.yes and cardinality(p_links) <= 20 and (
                   select count(*) from (
-                    select 1 from public.ai_jobs j where j.user_id = l.user_id and j.priority = 0 limit 50
+                    select 1 from public.ai_jobs j where j.user_id = l.user_id and j.priority = 0 and j.failed_at is null limit 50
                   ) waiting
                 ) < 50
              then 0 else 2 end as priority
@@ -133,6 +133,7 @@ declare
   v_edited uuid[];
   v_sorted uuid[];
   v_resort uuid[];
+  v_missed uuid[];
   v_jobs bigint[];
 begin
   select array_agg(t.id) filter (where t.deleted),
@@ -147,10 +148,30 @@ begin
            n.deleted_at is null and o.deleted_at is null
              and (n.title, n.note, n.shared_text, n.tags, n.url)
                is distinct from (o.title, o.note, o.shared_text, o.tags, o.url) as edited,
-           n.ai_meta is distinct from o.ai_meta as sorted
+           n.ai_meta is not null and n.ai_meta is distinct from o.ai_meta as sorted
     from new_rows n
     join old_rows o on o.id = n.id
   ) t;
+
+  -- Usually none. Switching AI on skips links that a save holds at that moment, and
+  -- a lock wait above 500 ms loses a job; both are made good here.
+  select array_agg(n.id) into v_missed
+  from new_rows n
+  join public.user_ai a on a.user_id = n.user_id and a.ai_enabled
+  where n.deleted_at is null
+    and not n.id = any (coalesce(v_restored || v_edited, '{}'))
+    and not exists (
+      select 1 from public.link_embeddings e
+      where e.user_id = n.user_id and e.link_id = n.id and e.embedding is not null
+    )
+    and not exists (select 1 from public.ai_jobs j where j.link_id = n.id);
+  if v_missed is not null then
+    perform public.bp_queue_jobs(
+      v_missed,
+      array_fill('embed'::text, array[cardinality(v_missed)]),
+      array_fill(2, array[cardinality(v_missed)]),
+      false);
+  end if;
   if v_deleted is null and v_restored is null and v_edited is null then
     return null;
   end if;
@@ -183,8 +204,17 @@ begin
       v_edited,
       array(select case when e.id = any (v_resort) then 'sort' else 'embed' end
             from unnest(v_edited) with ordinality as e (id, n) order by e.n),
-      array_fill(1, array[cardinality(v_edited)]),
+      -- Many at once waits like an import does.
+      array_fill(case when cardinality(v_edited) > 20 then 2 else 1 end, array[cardinality(v_edited)]),
       false);
+    -- With AI off nothing is queued, so forget the old text's embedding: switching
+    -- AI on queues links without one.
+    update public.link_embeddings e
+    set embedding = null, hash = null
+    from new_rows n
+    where n.id = any (v_edited) and e.user_id = n.user_id and e.link_id = n.id
+      and e.embedding is not null
+      and not exists (select 1 from public.user_ai a where a.user_id = n.user_id and a.ai_enabled);
   end if;
   return null;
 exception when others then
@@ -230,7 +260,8 @@ begin
 
   if new.ai_enabled then
     -- Links are locked first, and skipped if a save holds them: that save may be
-    -- waiting for us, and the foreign key would wait for it.
+    -- waiting for us, and the foreign key would wait for it. Its own trigger runs
+    -- after this and queues them (see v_missed).
     with todo as materialized (
       select l.id
       from public.links l
@@ -258,7 +289,8 @@ create trigger user_ai_switched after insert or update of ai_enabled on public.u
   for each row execute function public.bp_ai_switched();
 
 -- ---------------------------------------------------------------- working through jobs
--- At most 100 at once. Always planned for the actual p_user: with and without one
+-- At most 100 at once. A lease that ran out means the worker died, which counts as a
+-- failed try, so a job that kills its worker can't go round for ever. Always planned for the actual p_user: with and without one
 -- need different indexes.
 create function public.claim_ai_jobs(
   p_worker uuid,
@@ -281,7 +313,8 @@ begin
     exit when v_left <= 0;
     return query
     with due as materialized (
-      select j.id
+      select j.id, j.leased_until is not null as expired,
+             j.attempts + case when j.leased_until is null then 0 else 1 end as attempts
       from public.ai_jobs j
       where j.priority = v_priority
         and j.failed_at is null
@@ -296,12 +329,16 @@ begin
     ),
     claimed as (
       update public.ai_jobs j
-      set worker = p_worker, leased_until = now() + interval '3 minutes'
+      set attempts = due.attempts,
+          worker = case when due.attempts < 6 then p_worker end,
+          leased_until = case when due.attempts < 6 then now() + interval '3 minutes' end,
+          failed_at = case when due.attempts >= 6 then now() end,
+          last_error = case when due.expired then 'The worker stopped before finishing.' else j.last_error end
       from due
       where j.id = due.id
       returning j.*
     )
-    select * from claimed c order by c.run_after, c.id;
+    select * from claimed c where c.failed_at is null order by c.run_after, c.id;
     get diagnostics v_count = row_count;
     v_left := v_left - v_count;
   end loop;
@@ -354,7 +391,8 @@ as $$
   where j.id = held.id;
 $$;
 
--- Leases stay: a worker that is busy with one of these may still finish it.
+-- Leases end too, or they would run out and count as failed tries. A worker busy with
+-- one of these can't finish it any more, so it is looked at once more later.
 create function public.delay_user_embeds(p_user uuid, p_run_after timestamptz)
 returns void
 language sql
@@ -367,7 +405,10 @@ as $$
     order by j.id
     for update
   )
-  update public.ai_jobs j set run_after = p_run_after from waiting where j.id = waiting.id;
+  update public.ai_jobs j
+  set run_after = p_run_after, leased_until = null, worker = null
+  from waiting
+  where j.id = waiting.id;
 $$;
 
 -- Returns how many were queued. A link that is being saved at this very moment is
@@ -477,7 +518,7 @@ $$;
 
 -- ---------------------------------------------------------------- applying a result
 -- 'applied', 'changed' (the link is not as the caller read it, or the folder can't
--- be used) or 'gone'. Writes nothing unless it answers 'applied'. p_seen is the
+-- be used) or 'gone' (no such link, or the person has AI off). Writes nothing unless it answers 'applied'. p_seen is the
 -- updated_at the caller read, in full precision. Without p_folder the link stays
 -- where it is.
 create function public.apply_sort(
@@ -498,6 +539,10 @@ declare
   v_link public.links;
   v_title text := nullif(btrim(p_title), '');
 begin
+  perform 1 from public.user_ai a where a.user_id = p_user and a.ai_enabled for share;
+  if not found then
+    return 'gone';
+  end if;
   select * into v_link from public.links l
   where l.id = p_link and l.user_id = p_user and l.deleted_at is null
   for no key update;

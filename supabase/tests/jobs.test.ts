@@ -179,6 +179,18 @@ describe('queueing', () => {
     expect(queued).toHaveLength(2);
     expect(queued).toEqual(expect.arrayContaining([['embed', waiting, 2], ['embed', empty, 2]]));
 
+    // Text edited while AI is off makes the old embedding wrong.
+    await clear();
+    await switchAi(user, false);
+    await edit(user, done, 'opened_at = now()');
+    await switchAi(user, true);
+    expect((await brief(user)).map((j) => j[1])).not.toContain(done);
+    await switchAi(user, false);
+    await edit(user, done, `title = 'Edited while off'`);
+    expect(await jobs(user)).toEqual([]);
+    await switchAi(user, true);
+    expect(await brief(user)).toContainEqual(['embed', done, 2]);
+
     // Another choice, or the same one again, queues nothing.
     await clear();
     await db.asUser(user, () => db.pg.query('update public.user_ai set weekly_sort = false, ai_enabled = true'));
@@ -218,14 +230,19 @@ describe('queueing', () => {
   it("one person's flood of single saves can't hold the front of the queue", async () => {
     const user = await person();
     for (let i = 0; i < 52; i++) await save(user);
-    const priorities = (await jobs(user)).map((j) => j.priority);
-    expect(priorities).toEqual([...new Array(50).fill(0), 2, 2]);
+    const priorities = async () => (await jobs(user)).map((j) => j.priority);
+    expect(await priorities()).toEqual([...new Array(50).fill(0), 2, 2]);
+    // Failed jobs aren't waiting.
+    await db.pg.query('update public.ai_jobs set failed_at = now() where user_id = $1', [user]);
+    await save(user);
+    expect((await priorities()).at(-1)).toBe(0);
   });
 
   it("editing title, note, caption, tags or url queues an embed job; opening or moving a link doesn't", async () => {
     const user = await person();
     const folder = await db.addFolder(user);
     const id = await save(user);
+    await embed(user, id);
     await clear();
     for (const set of [
       'opened_at = now()', `status = 'done'`, 'favorite = true', `thumbnail_url = 'https://example.com/i.png'`,
@@ -243,6 +260,34 @@ describe('queueing', () => {
     await db.asUser(user, () =>
       db.pg.query(`update public.links set title = 'late', updated_at = $2 where id = $1`, [id, T0]));
     expect(await jobs(user)).toEqual([]);
+  });
+
+  it('changing the text of more than 20 links at once waits behind single edits', async () => {
+    const user = await person();
+    await addMany(user, 21);
+    await clear();
+    const editMany = (count: number) => db.asUser(user, () => db.pg.query(
+      `update public.links set tags = array[gen_random_uuid()::text], updated_at = now()
+       where id in (select id from public.links order by id limit $1)`, [count]));
+    await editMany(21);
+    expect((await jobs(user)).map((j) => `${j.kind} ${j.priority}`)).toEqual(new Array(21).fill('embed 2'));
+    await clear();
+    await editMany(20);
+    expect((await jobs(user)).map((j) => j.priority)).toEqual(new Array(20).fill(1));
+  });
+
+  it('any update queues a live link that has neither an embedding nor a job', async () => {
+    const user = await person();
+    const missed = await save(user);
+    const empty = await save(user);
+    const failed = await save(user);
+    const deleted = await save(user, { deleted_at: T0 });
+    await db.pg.query('insert into public.link_embeddings (user_id, link_id) values ($1, $2)', [user, empty]);
+    await db.pg.query('update public.ai_jobs set failed_at = now() where link_id = $1', [failed]);
+    await db.pg.query('delete from public.ai_jobs where link_id <> $1', [failed]);
+    for (const id of [missed, empty, failed, deleted]) await edit(user, id, 'opened_at = now()');
+    expect(await brief(user)).toEqual([['sort', failed, 0], ['embed', missed, 2], ['embed', empty, 2]]);
+    expect((await jobs(user))[0]!.failed_at).not.toBeNull();
   });
 
   it('editing twice leaves one job; an edit during a lease keeps the job after finish', async () => {
@@ -288,6 +333,9 @@ describe('queueing', () => {
       { kind: 'sort', run_after: new Date('2099-01-01T00:00:00Z') },
       { kind: 'embed', priority: 1 },
     ]);
+    // Losing the result is not a new one, so the job starts again.
+    await edit(user, id, `title = 'Typed', ai_meta = null`);
+    expect((await jobs(user))[0]!.run_after.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
   });
 
   it('deleting a link removes its jobs and embedding; undo queues it again', async () => {
@@ -340,11 +388,11 @@ describe('working through the queue', () => {
     expect((await claim(W2)).map((j) => j.link_id)).toEqual([b]);
     expect(await claim(W2)).toEqual([]);
     await db.pg.query(`update public.ai_jobs set leased_until = now() - interval '1 second' where link_id = $1`, [a]);
-    expect(await claim(W2)).toMatchObject([{ link_id: a, worker: W2 }]);
+    expect(await claim(W2)).toMatchObject([{ link_id: a, worker: W2, attempts: 1 }]);
     // The first worker comes back late: it no longer holds the job.
     await finish(W1, [first[0]!.id]);
     await delay(W1, [first[0]!.id], ago(-DAY), true, 'late');
-    expect((await jobs(user))[0]).toMatchObject({ link_id: a, worker: W2, attempts: 0 });
+    expect((await jobs(user))[0]).toMatchObject({ link_id: a, worker: W2, attempts: 1 });
   });
 
   it('claims by person, by age and only when due, most urgent first', async () => {
@@ -385,6 +433,23 @@ describe('working through the queue', () => {
     expect(await claim(W1)).toMatchObject([{ link_id: id, attempts: 0, failed_at: null }]);
   });
 
+  it('a job whose worker never comes back fails at the sixth try too', async () => {
+    const user = await person();
+    const id = await save(user);
+    const next = await save(user);
+    const crash = () =>
+      db.pg.query(`update public.ai_jobs set leased_until = now() - interval '1 second' where link_id = $1`, [id]);
+    for (let i = 0; i < 6; i++) {
+      expect(await claim(W1, 1)).toMatchObject([{ link_id: id, attempts: i }]);
+      await crash();
+    }
+    expect((await claim(W1)).map((j) => j.link_id)).toEqual([next]);
+    expect((await jobs(user))[0]).toMatchObject({
+      attempts: 6, failed_at: expect.any(Date), worker: null, leased_until: null, last_error: expect.any(String),
+    });
+    expect(await claim(W1)).toEqual([]);
+  });
+
   it("delaying for a limit doesn't count as a try", async () => {
     const user = await person();
     await save(user);
@@ -407,9 +472,12 @@ describe('working through the queue', () => {
     const theirs = await save(other, { ai_meta: META });
     await db.pg.query('update public.ai_jobs set run_after = $2 where link_id = $1', [b, later]);
     const reset = '2098-01-01T00:00:00.000Z';
+    await claim(W1);
     await db.asService(() => db.pg.query('select public.delay_user_embeds($1, $2)', [user, reset]));
     const times = new Map([...await jobs(user), ...await jobs(other)].map((j) => [j.link_id, j.run_after.toISOString()]));
     expect(times.get(a)).toBe(reset);
+    // Without a lease left behind, which would count as a failed try after the reset.
+    expect((await jobs(user)).find((j) => j.link_id === a)).toMatchObject({ worker: null, leased_until: null });
     expect(times.get(b)).toBe(later);
     expect(times.get(sort)! < reset).toBe(true);
     expect(times.get(theirs)! < reset).toBe(true);
@@ -528,6 +596,16 @@ describe('apply_sort', () => {
       expect(await applySort(user, id)).toBe('gone');
     }
     expect((await link(theirs)).ai_meta).toBeNull();
+  });
+
+  it('writes nothing once the person has switched AI off', async () => {
+    const user = await person();
+    const folder = await db.addFolder(user);
+    const id = await save(user, { updated_at: T0 });
+    await switchAi(user, false);
+    expect(await applySort(user, id, { folder, title: 'AI' })).toBe('gone');
+    expect(await applySort(user, id, { title: 'AI' })).toBe('gone');
+    expect(await link(id)).toMatchObject({ folder_id: user, title: null, ai_meta: null, updated_at: new Date(T0) });
   });
 
   it('keeps a typed title and existing tags', async () => {
