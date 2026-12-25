@@ -245,6 +245,8 @@ function showDup(existing: Link, url: string): void {
   dupFor = url;
   byId('dupFolderName').textContent = pathLabel(store.liveFolders(), existing.folderId);
   byId('dupNotice').hidden = false;
+  // With the keyboard up the form scrolls, and a notice out of view makes Save look dead.
+  byId('dupNotice').scrollIntoView({ block: 'nearest' });
   byId('dupOpenBtn').onclick = () => { openLink(existing); resetSaveForm(); closeModal(sheet); };
 }
 

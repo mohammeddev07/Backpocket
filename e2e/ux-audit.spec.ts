@@ -82,6 +82,75 @@ test('stacked modals: Escape in Folder Picker keeps Save Sheet open', async ({ p
   await expect(page.locator('#saveSheet')).toHaveClass(/show/);
 });
 
+test('save sheet: Save stays above the on-screen keyboard and works without dismissing it', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', 'on-screen keyboards are a phone concern');
+  await page.setViewportSize({ width: 375, height: 667 });
+  await seedLibrary(page);
+  await page.locator('#tabAddBtn').click();
+  await expect(page.locator('#urlInput')).toBeFocused();
+
+  // Playwright has no keyboard to show, so shrink the visual viewport the way one does.
+  const setKeyboard = (height: number) => page.evaluate((h) => {
+    const vv = window.visualViewport!;
+    Object.defineProperty(vv, 'height', { configurable: true, value: window.innerHeight - h });
+    vv.dispatchEvent(new Event('resize'));
+  }, height);
+  const bottomOf = async (sel: string) => {
+    const b = (await page.locator(sel).boundingBox())!;
+    return b.y + b.height;
+  };
+  const sheet = page.locator('#saveSheet .modal');
+  await sheet.evaluate((el) => Promise.all(el.getAnimations().map((x) => x.finished)));
+  const before = await sheet.boundingBox();
+
+  await setKeyboard(300);
+  const keyboardTop = 667 - 300;
+  await page.locator('#urlInput').fill('https://example.com/keyboard');
+  await expect(page.locator('#savePreview')).toBeVisible();
+  for (const field of ['#urlInput', '#titleInput', '#noteInput']) {
+    await page.locator(field).focus();
+    expect(await bottomOf('#saveBtn')).toBeLessThanOrEqual(keyboardTop);
+    const box = (await page.locator(field).boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual((await sheet.boundingBox())!.y);
+    expect(await bottomOf(field)).toBeLessThanOrEqual((await page.locator('#saveBtn').boundingBox())!.y);
+  }
+
+  // Closing the keyboard puts the sheet back exactly as it was.
+  await page.locator('#urlInput').fill('');
+  await expect(page.locator('#savePreview')).toBeHidden();
+  await setKeyboard(0);
+  expect(await sheet.boundingBox()).toEqual(before);
+
+  await setKeyboard(300);
+  await page.locator('#urlInput').fill('https://example.com/keyboard');
+  await page.locator('#saveBtn').click();
+  await expect(page.locator('#saveSheet')).not.toHaveClass(/show/);
+  await page.locator('#tabLibrary').click();
+  await expect(page.locator('.link-item a[href="https://example.com/keyboard"]').first()).toBeAttached();
+});
+
+test('desktop top bar: places centred, nothing overlaps, and saves start as cards', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', 'phones keep the bottom tab bar');
+  await seedLibrary(page);
+  for (const width of [768, 880, 1100, 1340, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const bar = await page.evaluate(() => {
+      const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+      const row = ['.tabbar-brand .brand-mark', '#tabQueue', '#tabInbox', '#tabLibrary', '#tabRevisit', '#tabAddBtn', '#tabCommand', '#sideThemeToggleBtn', '#tabSettings'].map(box);
+      return {
+        gaps: row.slice(1).map((r, i) => r.left - row[i].right),
+        off: Math.abs((row[1].left + row[4].right) / 2 - document.documentElement.clientWidth / 2),
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    expect(Math.min(...bar.gaps), `gaps at ${width}`).toBeGreaterThanOrEqual(0);
+    expect(bar.overflow, `overflow at ${width}`).toBeLessThanOrEqual(0);
+    if (width >= 880) expect(bar.off, `centred at ${width}`).toBeLessThanOrEqual(2);
+  }
+  await page.locator('#tabLibrary').click();
+  await expect(page.locator('#linksList')).toHaveClass(/is-grid/);
+});
+
 test('deleting a non-empty folder uses themed confirm dialog with safe default focus and Undo', async ({ page }) => {
   await seedLibrary(page);
   await page.locator('#tabLibrary').click();

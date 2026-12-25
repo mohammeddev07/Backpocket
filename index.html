@@ -251,6 +251,46 @@
 </div>
 
 <div class="app">
+  <nav class="tabbar" aria-label="Main">
+    <div class="tabbar-brand">
+      <svg class="brand-mark" aria-hidden="true"><use href="#brand-mark"/></svg>
+      <span class="brand" aria-hidden="true">Backpocket</span>
+    </div>
+    <button type="button" class="tab" id="tabInbox" aria-label="Inbox">
+      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg><span class="tab-badge" id="tabInboxBadge" aria-hidden="true" hidden></span></span>
+      <span class="tab-label" data-label="Inbox" aria-hidden="true">Inbox</span>
+    </button>
+    <button type="button" class="tab" id="tabQueue">
+      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-queue"/></svg></span>
+      <span class="tab-label" data-label="Daily Queue"><span><span class="tab-label-long">Daily </span>Queue</span></span>
+    </button>
+    <button type="button" class="tab-add" id="tabAddBtn" aria-label="Save a link" aria-keyshortcuts="n" title="Save a link (N)">
+      <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span class="tab-add-label" aria-hidden="true">Save a link</span>
+    </button>
+    <button type="button" class="tab" id="tabLibrary">
+      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span>
+      <span class="tab-label" data-label="Library">Library</span>
+    </button>
+    <button type="button" class="tab" id="tabRevisit">
+      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg></span>
+      <span class="tab-label" data-label="Revisit">Revisit</span>
+    </button>
+    <div class="tabbar-tools">
+      <button type="button" class="tab-command" id="tabCommand" aria-label="Quick jump" title="Quick jump">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <span class="tab-command-label">Quick jump</span>
+        <kbd class="side-cmd-kbd" id="sideCmdKbd" data-key="⌘K" aria-hidden="true"></kbd>
+      </button>
+      <button type="button" class="theme-toggle" id="sideThemeToggleBtn" aria-label="Switch to dark mode" title="Switch to dark mode" aria-pressed="false">
+        <svg class="icon theme-icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        <svg class="icon theme-icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+      <button type="button" class="me-btn" id="tabSettings" aria-label="Settings" title="Settings">
+        <span class="avatar" id="sideAvatar" aria-hidden="true"><svg class="icon"><use href="#i-user"/></svg></span>
+      </button>
+    </div>
+  </nav>
+
   <main class="main" id="main" tabindex="-1">
     <header class="appbar">
       <svg class="brand-mark" aria-hidden="true"><use href="#brand-mark"/></svg>
@@ -378,45 +418,6 @@
       </nav>
     </footer>
   </main>
-
-  <nav class="tabbar" aria-label="Main">
-    <div class="tabbar-brand">
-      <svg class="brand-mark" aria-hidden="true"><use href="#brand-mark"/></svg>
-      <span class="brand" aria-hidden="true">Backpocket</span>
-      <button type="button" class="theme-toggle" id="sideThemeToggleBtn" aria-label="Switch to dark mode" title="Switch to dark mode" aria-pressed="false">
-        <svg class="icon theme-icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
-        <svg class="icon theme-icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
-      </button>
-    </div>
-    <button type="button" class="tab" id="tabInbox" aria-label="Inbox">
-      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg><span class="tab-badge" id="tabInboxBadge" aria-hidden="true" hidden></span></span>
-      <span class="tab-label" aria-hidden="true">Inbox</span>
-    </button>
-    <button type="button" class="tab" id="tabQueue">
-      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-queue"/></svg></span>
-      <span class="tab-label"><span class="tab-label-long">Daily </span>Queue</span>
-    </button>
-    <button type="button" class="tab-add" id="tabAddBtn" aria-label="Save a link" aria-keyshortcuts="n" title="Save a link (N)">
-      <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span class="tab-add-label" aria-hidden="true">Save a link</span><kbd class="side-add-kbd" data-key="N" aria-hidden="true"></kbd>
-    </button>
-    <button type="button" class="tab" id="tabLibrary">
-      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span>
-      <span class="tab-label">Library</span>
-    </button>
-    <button type="button" class="tab" id="tabRevisit">
-      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg></span>
-      <span class="tab-label">Revisit</span>
-    </button>
-    <button type="button" class="tab tab-command" id="tabCommand" title="Quick jump (Cmd+K)">
-      <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span>
-      <span class="tab-label">Quick jump</span>
-      <kbd class="side-cmd-kbd" id="sideCmdKbd">⌘K</kbd>
-    </button>
-    <button type="button" class="tab tab-settings" id="tabSettings">
-      <span class="avatar" id="sideAvatar" aria-hidden="true"><svg class="icon"><use href="#i-user"/></svg></span>
-      <span class="tab-label">Settings</span>
-    </button>
-  </nav>
 </div>
 
 <div class="modal-backdrop sheet-backdrop" id="saveSheet">
@@ -431,7 +432,7 @@
     <div class="save-preview" id="savePreview" hidden></div>
     <label for="urlInput">Link</label>
     <div class="url-input-wrap">
-      <input type="url" inputmode="url" id="urlInput" placeholder="Paste a link here…" aria-describedby="urlError" autocomplete="off" />
+      <input type="url" inputmode="url" enterkeyhint="done" id="urlInput" placeholder="Paste a link here…" aria-describedby="urlError" autocomplete="off" />
       <button type="button" class="url-paste-btn" id="urlPasteBtn" hidden aria-label="Paste link from clipboard">
         <svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg><span>Paste</span>
       </button>
@@ -445,7 +446,7 @@
       <button type="button" class="icon-btn small" id="dupDismissBtn" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <label for="titleInput">Title</label>
-    <input type="text" id="titleInput" placeholder="Give it a name (optional)" autocomplete="off" />
+    <input type="text" enterkeyhint="done" id="titleInput" placeholder="Give it a name (optional)" autocomplete="off" />
     <label for="noteInput">Description <span class="optional">(Optional)</span></label>
     <textarea id="noteInput" rows="3" placeholder="Add your thoughts or why you are saving this…"></textarea>
     <p class="field-label" id="saveTargetLabel">Save to folder</p>
