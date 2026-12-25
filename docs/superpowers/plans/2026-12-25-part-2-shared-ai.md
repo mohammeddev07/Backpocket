@@ -107,7 +107,7 @@
 - Priorities: 0 new save, 1 changed text, 2 existing library.
 - `claim_ai_jobs(p_worker uuid, p_limit integer, p_user uuid default null, p_min_age interval default '0') returns setof ai_jobs`: due, not failed, not leased, `for update skip locked`, ordered by priority then `run_after`, sets a 3 minute lease.
 - `finish_ai_jobs(p_worker uuid, p_ids bigint[])`: deletes them if this worker still holds them. Queueing a link again clears the lease and worker, so a newer edit is never lost.
-- `delay_ai_jobs(p_worker uuid, p_ids bigint[], p_run_after timestamptz, p_count_try boolean, p_error text)`: after the fifth counted try sets `failed_at`.
+- `delay_ai_jobs(p_worker uuid, p_ids bigint[], p_run_after timestamptz, p_count_try boolean, p_error text)`: after five retries, the sixth counted failure sets `failed_at`.
 - `delay_user_embeds(p_user uuid, p_run_after timestamptz)`: moves all of one person's embed jobs in one update.
 - `queue_sort(p_user uuid, p_links uuid[]) returns integer`: at most 5 of that person's live links, `forced = true`.
 - `sort_context(p_user uuid) returns table (id uuid, path text, examples text[])`: up to 150 live non-Inbox folders, most recently used first, up to 3 example titles each.
@@ -124,7 +124,7 @@
   - `editing title, note, caption, tags or url queues an embed job; opening or moving a link doesn't`
   - `editing twice leaves one job; an edit during a lease keeps the job after finish`
   - `deleting a link removes its jobs and embedding; undo queues it again`
-  - `claimed jobs aren't claimed again until the lease ends` and `the fifth failure marks the job failed`
+  - `claimed jobs aren't claimed again until the lease ends` and `the sixth failure marks the job failed`
   - `delaying for a limit doesn't count as a try`
   - `apply_sort refuses when the link changed, moves by exactly 1 ms otherwise, and an older offline edit still wins`
   - `apply_sort can't use another person's folder, a deleted folder or a filed link`
