@@ -48,7 +48,7 @@ const RETRY_AFTER_MS = [500, 2000];
 /** A failure later than this may come after the server took the request, and sending ids again charges the person again. */
 const QUICK_MS = 5000;
 
-/** Calls the Edge Function, up to twice more after a quick network error or 5xx. */
+/** Calls the Edge Function, up to twice more after a quick network error or 5xx, but not when it says AI is busy. */
 export async function serverCall<A extends keyof ServerIO>(action: A, payload: ServerIO[A]['in']): Promise<ServerIO[A]['out']> {
   const sender = currentUser()?.id;
   for (let tries = 0; ; tries++) {
@@ -106,7 +106,9 @@ async function sendOnce<A extends keyof ServerIO>(action: A, payload: ServerIO[A
   }
   if (res.status === 504 || body.code === 'timeout') throw new AiError('timeout', 'AI took too long.');
   const failed = new AiError('failed', body.message || 'AI request failed (' + res.status + ').');
-  throw res.status >= 500 && quick() && body.code !== 'not_configured' ? passing(failed) : failed;
+  // 'busy' lasts minutes, and each try is another call to Cloudflare.
+  const lasting = body.code === 'not_configured' || body.code === 'busy';
+  throw res.status >= 500 && quick() && !lasting ? passing(failed) : failed;
 }
 
 /** Marks an error that may be gone on the next try. Not a timeout: that call may have been paid for. */

@@ -141,6 +141,12 @@ describe('AI calls', () => {
       }
     });
 
+    it('never when the server says AI is busy, since each try is a call to Cloudflare', async () => {
+      reply(503, { code: 'busy', message: 'Try again in a few minutes.' });
+      expect(await run(serverCall('recap', {}))).toMatchObject({ code: 'failed', message: 'Try again in a few minutes.' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
     it('never after a limit or a refusal', async () => {
       for (const [status, body] of [[429, { code: 'limit', scope: 'you', resets_at: '2026-12-26T00:00:00Z' }], [429, {}], [403, {}], [400, {}]] as const) {
         fetchMock.mockReset();

@@ -28,6 +28,8 @@ export class Store {
   private held: Array<{ kind: Kind; rows: AnyRow[] }> | null = null;
   /** Counts local writes, so `reload` can tell that it missed one. */
   private writes = 0;
+  /** Rows that couldn't be stored (no room, say), so they are only in memory. `reload` keeps them. */
+  private unstored = new Map<string, { kind: Kind; row: AnyRow }>();
 
   get db(): LocalDb {
     if (!this._db) throw new Error('store not initialised');
@@ -50,8 +52,13 @@ export class Store {
   }
 
   private take({ snapshot, owner, settings }: Awaited<ReturnType<LocalDb['load']>>): void {
+    if (owner !== this.owner) this.unstored.clear();
     this.owner = owner;
     this.setSnapshot(snapshot);
+    for (const { kind, row } of this.unstored.values()) {
+      const map = this.map(kind) as Map<string, AnyRow>;
+      if ((map.get(row.id)?.updatedAt ?? -1) < row.updatedAt) map.set(row.id, row);
+    }
     this.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   }
 
@@ -114,7 +121,10 @@ export class Store {
     const outbox: OutboxEntry[] | undefined = this.owner != null
       ? stamped.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: r.updatedAt }))
       : undefined;
-    this.db.putRows(this.owner, kind, stamped, outbox).catch((e) => this.writeFailed(e, lost));
+    this.db.putRows(this.owner, kind, stamped, outbox).catch((e) => {
+      if (!(e instanceof AccountMovedError)) for (const row of stamped) this.unstored.set(kind + ':' + row.id, { kind, row });
+      this.writeFailed(e, lost);
+    });
     this.emit({ kind, ids: stamped.map((r) => r.id), remote: false });
     return stamped;
   }
@@ -171,12 +181,19 @@ export class Store {
     this.emit({ kind, ids: [row.id], remote: true });
   }
 
-  /** Replace everything (sign-out wipe, account switch), and in the same step whose saves these are. */
-  async replaceAll(s: Snapshot, owner = this.owner): Promise<void> {
+  /**
+   * Replace everything (sign-out wipe, account switch), and in the same step whose saves these are.
+   * With `seen`, only if nothing was stored since that was read (see `replaceSnapshot`).
+   */
+  async replaceAll(s: Snapshot, owner = this.owner, seen?: Snapshot): Promise<void> {
     this.writes++;
     const { folders, links, plans } = this;
+    const replaces = seen && { owner: this.owner, seen };
     this.setSnapshot(s);
-    await this.changeOwner(owner, () => this.db.replaceSnapshot(s, { [META_LINKED]: owner }), () => {
+    await this.changeOwner(owner, async () => {
+      await this.db.replaceSnapshot(s, { [META_LINKED]: owner }, replaces);
+      this.unstored.clear();
+    }, () => {
       Object.assign(this, { folders, links, plans });
       this.emit({ kind: 'all', ids: [], remote: true });
     });

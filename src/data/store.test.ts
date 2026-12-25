@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { openLocalDb, type LocalDb } from './localStore';
+import { AccountMovedError, memoryDb, openLocalDb, SavedMeanwhileError, type LocalDb } from './localStore';
 import { freshInboxSnapshot } from './migrate';
 import { Store } from './store';
 import type { Link } from './types';
@@ -83,5 +83,39 @@ describe('a database write that changes whose saves these are', () => {
     expect(ids()).toEqual(['meanwhile', 'mine']);
     await vi.waitFor(async () => expect(await queued()).toEqual(['meanwhile']));
     expect(moved).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(['IndexedDB', 'memory'])('replacing the saves that were read (%s)', (where) => {
+  let n = 0;
+  const home = { ...freshInboxSnapshot(1, 'home'), links: [link('mine', 'home')] };
+  const next = freshInboxSnapshot(1, 'ann');
+  async function setUp() {
+    const db = where === 'memory' ? memoryDb() : await openLocalDb('replaces-' + ++n);
+    await db.replaceSnapshot(home, { linkedUserId: null });
+    return db;
+  }
+
+  it('replaces exactly those, also when more is only in memory', async () => {
+    const db = await setUp();
+    await db.replaceSnapshot(next, {}, { owner: null, seen: { ...home, links: [...home.links, link('unstored', 'home')] } });
+    expect((await db.loadSnapshot()).links).toEqual([]);
+  });
+
+  it('changes nothing after a new save, an edit, a delete or a change of owner', async () => {
+    const changes: Array<[(db: LocalDb) => Promise<void>, new () => Error]> = [
+      [(db) => db.putRows(null, 'links', [link('new', 'home')]), SavedMeanwhileError],
+      [(db) => db.putRows(null, 'links', [{ ...link('mine', 'home'), title: 'Edited', updatedAt: 2 }]), SavedMeanwhileError],
+      [(db) => db.putRows(null, 'links', [{ ...link('mine', 'home'), deletedAt: 2, updatedAt: 2 }]), SavedMeanwhileError],
+      [(db) => db.setMeta('linkedUserId', 'bob'), AccountMovedError],
+    ];
+    for (const [change, error] of changes) {
+      const db = await setUp();
+      await change(db);
+      const before = await db.loadSnapshot();
+      await expect(db.replaceSnapshot(next, { linkedUserId: 'ann' }, { owner: null, seen: home })).rejects.toThrow(error);
+      expect(await db.loadSnapshot()).toEqual(before);
+      expect(await db.getMeta('linkedUserId')).not.toBe('ann');
+    }
   });
 });

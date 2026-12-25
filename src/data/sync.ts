@@ -141,9 +141,10 @@ async function pushSnapshot(userId: string, s: Snapshot): Promise<void> {
 /**
  * Makes this device mirror the account. With a merge outcome (guest upload),
  * the new rows are uploaded first and the local data is only replaced once
- * that succeeded - if the upload fails, nothing local changes.
+ * that succeeded - if the upload fails, nothing local changes. With `seen`, it
+ * throws SavedMeanwhileError instead of replacing anything stored since.
  */
-export async function adoptAccount(userId: string, account: AccountData, merge?: MergeOutcome): Promise<void> {
+export async function adoptAccount(userId: string, account: AccountData, merge?: MergeOutcome, seen?: Snapshot): Promise<void> {
   const snapshot = merge ? merge.merged : account.snapshot;
   const upload: Snapshot = merge ? merge.upload : { folders: [], links: [], plans: [] };
   if (!snapshot.folders.some((f) => f.isSystem && f.deletedAt == null)) {
@@ -158,21 +159,26 @@ export async function adoptAccount(userId: string, account: AccountData, merge?:
   }
   await store.db.outboxClear();
   // In one step, so another tab never sees these rows under the last account.
-  await store.replaceAll(snapshot, userId);
+  await store.replaceAll(snapshot, userId, seen);
   for (const kind of KINDS) await store.db.setMeta(cursorKey(userId, kind), account.cursors[kind]);
   await store.db.setMeta(repairKey(userId), 'done'); // everything here just came from the server
   startSync(userId);
 }
 
-/** Forget the account link (sign out and wipe, account deleted). Local rows stay unless replaced. */
-export async function unlinkAccount(): Promise<void> {
+/**
+ * Forget the account link (sign out and wipe, account deleted). Local rows stay, unless `instead`
+ * replaces them: in the same step, so they are never left here as nobody's. Throws only if neither happened.
+ */
+export async function unlinkAccount(instead?: Snapshot): Promise<void> {
   const uid = await linkedUserId();
-  await store.setOwner(null);
-  if (uid) {
-    for (const kind of KINDS) await store.db.setMeta(cursorKey(uid, kind), null);
-    await store.db.setMeta(changedKey(uid), null);
-  }
-  await store.db.outboxClear();
+  if (instead) await store.replaceAll(instead, null); else await store.setOwner(null);
+  try {
+    if (uid) {
+      for (const kind of KINDS) await store.db.setMeta(cursorKey(uid, kind), null);
+      await store.db.setMeta(changedKey(uid), null);
+    }
+    await store.db.outboxClear();
+  } catch { /* leftovers without saves: the next sign-in replaces them */ }
 }
 
 export function startSync(userId: string): void {

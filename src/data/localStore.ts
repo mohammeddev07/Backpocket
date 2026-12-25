@@ -34,6 +34,20 @@ export const META_LINKED = 'linkedUserId';
 /** Another tab changed whose saves the database holds, so nothing was written. */
 export class AccountMovedError extends Error {}
 
+/** Something was saved after the rows to be replaced were read, so nothing was replaced. */
+export class SavedMeanwhileError extends Error {}
+
+/** What the caller of replaceSnapshot believes it replaces. */
+export interface Replaces { owner: string | null; seen: Snapshot }
+
+function checkReplaces({ owner, seen }: Replaces, storedOwner: unknown, stored: Record<Kind, AnyRow[]>): void {
+  if ((storedOwner ?? null) !== owner) throw new AccountMovedError();
+  for (const kind of KINDS) {
+    const known = new Map((seen[kind] as AnyRow[]).map((r) => [r.id, r.updatedAt]));
+    if (stored[kind].some((r) => !known.has(r.id) || r.updatedAt > known.get(r.id)!)) throw new SavedMeanwhileError();
+  }
+}
+
 /** `owner` in the write calls is whose saves the caller loaded: they throw AccountMovedError unless the database still holds those. */
 export interface LocalDb {
   /** false when IndexedDB couldn't be opened and data only lives in memory. */
@@ -48,8 +62,11 @@ export interface LocalDb {
   requeue(owner: string | null, kind: Kind, ids: string[]): Promise<number>;
   /** Up to `limit` stored rows in id order, after the given id. */
   page(kind: Kind, after: string, limit: number): Promise<AnyRow[]>;
-  /** Atomically replaces every row (and sets the given meta keys). */
-  replaceSnapshot(snapshot: Snapshot, meta?: Record<string, unknown>): Promise<void>;
+  /**
+   * Atomically replaces every row (and sets the given meta keys). With `replaces`, only if the
+   * database still holds just that: otherwise throws AccountMovedError or SavedMeanwhileError.
+   */
+  replaceSnapshot(snapshot: Snapshot, meta?: Record<string, unknown>, replaces?: Replaces): Promise<void>;
   getMeta<T>(key: string): Promise<T | undefined>;
   setMeta(key: string, value: unknown): Promise<void>;
   outboxAll(): Promise<OutboxEntry[]>;
@@ -141,8 +158,17 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
       return added;
     },
     page: (kind, after, limit) => db.getAll(kind, IDBKeyRange.lowerBound(after, true), limit),
-    async replaceSnapshot(snapshot, meta) {
+    async replaceSnapshot(snapshot, meta, replaces) {
       const tx = db.transaction([...KINDS, 'meta'] as Array<Kind | 'meta'>, 'readwrite');
+      if (replaces) {
+        const [owner, folders, links, plans] = await Promise.all([
+          tx.objectStore('meta').get(META_LINKED),
+          tx.objectStore('folders').getAll(),
+          tx.objectStore('links').getAll(),
+          tx.objectStore('plans').getAll(),
+        ]);
+        checkReplaces(replaces, owner, { folders, links, plans });
+      }
       for (const k of KINDS) {
         const store = tx.objectStore(k);
         void store.clear();
@@ -207,7 +233,8 @@ export function memoryDb(): LocalDb {
       return add.length;
     },
     async page() { return []; }, // for repairing what an older version stored, and nothing is stored here
-    async replaceSnapshot(s, m) {
+    async replaceSnapshot(s, m, replaces) {
+      if (replaces) checkReplaces(replaces, meta.get(META_LINKED), await this.loadSnapshot());
       for (const k of KINDS) { rows[k].clear(); for (const r of s[k]) rows[k].set(r.id, structuredClone(r)); }
       if (m) for (const [k, v] of Object.entries(m)) meta.set(k, v);
     },
