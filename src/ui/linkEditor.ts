@@ -1,6 +1,7 @@
-import { markOpened } from '../actions';
+import { inboxId, markOpened } from '../actions';
 import { aiReady } from '../ai/access';
-import { classifyLink } from '../ai/sortOnSave';
+import { requestSort, sortFailedMessage } from '../ai/serverSort';
+import { missingText, resortMessage } from '../ai/sortResult';
 import { store } from '../data/store';
 import type { Link } from '../data/types';
 import { isWebUrl } from '../data/urls';
@@ -21,6 +22,10 @@ let editingId: string | null = null;
 let folderId = '';
 /** The note as the field showed it on opening, to tell whether it was changed. */
 let openedNote = '';
+/** The link as the form was filled, on opening or by a re-sort: a field nobody touched must not undo a sort that finished meanwhile. */
+let opened: Link;
+/** Links whose re-sort is still running, also after the form was closed. */
+const sorting = new Set<string>();
 let tagInput: TagInput;
 let onDelete: (ids: string[]) => void = () => {};
 
@@ -39,6 +44,7 @@ function shortUrlDisplay(raw: string): string {
 
 export function openLinkEditor(link: Link, focus: 'title' | 'note' | 'tags' = 'title'): void {
   editingId = link.id;
+  opened = link;
   folderId = link.folderId;
   const urlEl = byId('editUrl');
   urlEl.textContent = shortUrlDisplay(link.url);
@@ -70,15 +76,17 @@ function save(): void {
   const note = byId<HTMLTextAreaElement>('editNote');
   if (link) {
     if (!checkNote(note, byId('editNoteError'), openedNote)) return;
-    const title = byId<HTMLInputElement>('editTitle').value.trim() || null;
+    const typed = byId<HTMLInputElement>('editTitle').value.trim() || null;
+    const title = typed === opened.title ? link.title : typed;
+    const tags = tagInput.get();
     const titleChanged = title !== link.title;
     store.write('links', [{
       ...link,
       title,
       titleSource: titleChanged ? (title ? 'user' : null) : link.titleSource,
       note: note.value.trim() || null,
-      tags: tagInput.get(),
-      folderId,
+      tags: tags.join() === opened.tags.join() ? link.tags : tags,
+      folderId: folderId === opened.folderId ? link.folderId : folderId,
       status: byId<HTMLInputElement>('editDone').checked ? 'done' : 'unread',
     }]);
     showToast('Saved changes', true);
@@ -126,25 +134,34 @@ export function initLinkEditor(): void {
     setPickerButton(byId('editFolderBtn'), folderId);
   };
   byId('editResortBtn').onclick = async () => {
-    const id = editingId;
-    if (!id) return;
-    const btn = byId<HTMLButtonElement>('editResortBtn');
-    btn.disabled = true;
-    btn.textContent = 'Sorting…';
-    const ok = await classifyLink(id, false, { forceAi: true });
-    btn.disabled = false;
-    btn.textContent = 'Re-sort with AI';
-    const updated = store.link(id);
-    if (updated) {
-      folderId = updated.folderId;
-      setPickerButton(byId('editFolderBtn'), folderId);
+    const before = editingId ? store.link(editingId) : undefined;
+    if (!before) return;
+    sorting.add(before.id);
+    renderAiTrace(before);
+    byId<HTMLDetailsElement>('editAiWrap').open = true;
+    const result = await requestSort([before.id]);
+    sorting.delete(before.id);
+    const updated = store.link(before.id);
+    if (updated && editingId === before.id) {
+      // Only what wasn't changed in the form meanwhile.
+      if (folderId === before.folderId) {
+        folderId = updated.folderId;
+        opened = { ...opened, folderId };
+        setPickerButton(byId('editFolderBtn'), folderId);
+      }
       if (updated.title && !byId<HTMLInputElement>('editTitle').value.trim()) {
         byId<HTMLInputElement>('editTitle').value = updated.title;
+        opened = { ...opened, title: updated.title };
       }
-      if (updated.tags.length && !tagInput.get().length) tagInput.set(updated.tags);
+      if (updated.tags.length && !tagInput.get().length) {
+        tagInput.set(updated.tags);
+        opened = { ...opened, tags: updated.tags };
+      }
       renderAiTrace(updated);
     }
-    if (ok) showToast('Updated with AI suggestion', true);
+    if (!result) { showToast(sortFailedMessage(), false); return; }
+    const message = updated && !result.limit ? resortMessage(before, updated) : null;
+    if (message) showToast(message, true);
   };
 }
 
@@ -153,18 +170,23 @@ function renderAiTrace(link: Link): void {
   const summary = byId('editAiSummary');
   const resortBtn = byId<HTMLButtonElement>('editResortBtn');
   const meta = link.aiMeta;
-  const canAi = aiReady();
+  // A filed link stays where it is; AI can only fill in what's missing.
+  const missing = missingText(link);
+  const canSort = link.folderId === inboxId();
+  const canAi = aiReady() && (canSort || !!missing);
   wrap.hidden = !meta && !canAi;
   wrap.open = false;
   resortBtn.hidden = !canAi;
+  resortBtn.disabled = sorting.has(link.id);
+  resortBtn.textContent = resortBtn.disabled ? 'Sorting…' : canSort ? 'Re-sort with AI' : 'Fill in ' + missing + ' with AI';
   if (!meta) {
-    summary.textContent = 'Not sorted by AI yet. Tap below to suggest a folder, clean title and tags.';
+    summary.textContent = 'Not sorted by AI yet. Tap below to ' + (canSort ? 'find a folder, a title and tags.' : 'fill in the ' + missing + '.');
     return;
   }
   const sourceLabel = meta.source === 'byok' ? 'Your Gemini key'
     : meta.source === 'rule' ? 'Local rule'
     : meta.source === 'local' ? 'Local hint'
-    : 'Shared key';
+    : 'Backpocket\'s AI';
   const out = (meta.output && typeof meta.output === 'object' ? meta.output : {}) as { reason?: string; confidence?: number };
   const conf = typeof out.confidence === 'number' ? Math.round(out.confidence * 100) + '% confidence' : '';
   const bits = [

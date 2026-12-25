@@ -1,14 +1,15 @@
 import { accessToken, currentUser, initAuth, oauthCallbackInfo, onAuthChange, signInWithGoogle, signOut, type AuthUser } from '../cloud/auth';
-import { byokKeyChanged } from '../ai/access';
+import { byokKeyChanged, setAccountLink } from '../ai/access';
 import { clearByokStorage } from '../ai/byok';
 import { functionUrl } from '../cloud/supabase';
 import { CLOUD_CONFIGURED, SUPABASE_ANON_KEY } from '../config';
-import { countLive, hasGuestData, mergeGuestIntoAccount } from '../data/accountMerge';
+import { countLive, hasGuestData, mergeGuestIntoAccount, type MergeOutcome } from '../data/accountMerge';
+import { AccountMovedError, SavedMeanwhileError } from '../data/localStore';
 import { freshInboxSnapshot } from '../data/migrate';
 import { store } from '../data/store';
 import {
   adoptAccount, fetchAccount, installSyncTriggers, linkedUserId, onSyncState, retrySync, setSyncState,
-  startSync, stopSync, syncState, unlinkAccount, type SyncState,
+  startSync, stopSync, syncState, unlinkAccount, type AccountData, type SyncState,
 } from '../data/sync';
 import { isIos, isStandalone } from '../platform';
 import { confirmDialog } from './confirmDialog';
@@ -17,7 +18,7 @@ import { relativeTime } from './format';
 import { runButtonProgress } from './interactions';
 import { closeModal, onModalClose, openModal } from './modal';
 import { showToast } from './toast';
-import { go } from './view';
+import { go, view } from './view';
 
 // Account: Google sign-in, first-sign-in upload of guest data, sign out,
 // account deletion, and the sync status line at the top of Settings.
@@ -27,16 +28,13 @@ const accountListeners: AccountListener[] = [];
 /** Other features (AI) react to the signed-in account. */
 export function onAccountChange(fn: AccountListener): void { accountListeners.push(fn); }
 
-const freshSignInListeners: Array<(u: AuthUser) => void> = [];
-let freshSignInHandled = false;
-/** Runs once right after a Google OAuth redirect finishes connecting the account. */
-export function onFreshSignIn(fn: (u: AuthUser) => void): void { freshSignInListeners.push(fn); }
-function notifyFreshSignIn(u: AuthUser): void {
-  if (freshSignInHandled) return;
-  const cb = oauthCallbackInfo();
-  if (!cb.isCallback || cb.error) return;
-  freshSignInHandled = true;
-  setTimeout(() => freshSignInListeners.forEach((fn) => fn(u)), 250);
+const connectedListeners: Array<(u: AuthUser) => void> = [];
+/** Runs each time this device's saves have been connected to the signed-in account. */
+export function onAccountConnected(fn: (u: AuthUser) => void): void { connectedListeners.push(fn); }
+function connectedTo(u: AuthUser): void {
+  if (currentUser()?.id !== u.id) return; // connectAccount goes on with who is signed in now
+  setAccountLink(u.id);
+  setTimeout(() => connectedListeners.forEach((fn) => fn(u)), 250);
 }
 
 function initials(u: AuthUser): string {
@@ -77,7 +75,7 @@ function renderStatus(s: SyncState = syncState()): void {
     case 'signed-out': text('Signed out · changes stay on this device'); break;
     case 'pending-link':
       text(s.message || 'Your local saves aren\'t in your account yet');
-      action('Upload', () => { const u = currentUser(); if (u) void connectAccount(u, true); });
+      action('Upload', uploadSaves);
       break;
     case 'syncing': text(s.message || 'Syncing…'); break;
     case 'synced': text('Synced · ' + (s.lastSyncedAt ? relativeTime(s.lastSyncedAt) : 'just now')); break;
@@ -182,18 +180,90 @@ function askUpload(localCount: number, added: number, skipped: number): Promise<
   });
 }
 
+/** Another tab changed whose saves this device holds, so what's in memory here is older. */
+async function reloadSaves(): Promise<void> {
+  stopSync('signed-out');
+  setAccountLink(null);
+  setSyncState({ status: 'syncing', message: 'Connecting your account…' });
+  // Runs before the re-render, which stays in the current view.
+  const leave = store.subscribe(() => { if (view.mode === 'folder' && !store.folder(view.folderId)) go('all'); });
+  try { await store.reload(); } finally { leave(); }
+}
+
+/** This tab tried to write or sync the saves of an account this device no longer holds. */
+async function accountMoved(lost: 'save' | 'change' | null): Promise<void> {
+  if (lost === 'save') showToast('Not saved. The account on this device was changed in another tab, so this page was out of date. Please save it again.', false, undefined, 10_000);
+  else if (lost) showToast('The account on this device was changed in another tab. Changes made here since then were not saved.', false, undefined, 6000);
+  try {
+    const linked = await linkedUserId();
+    // Connecting checks for this itself, and store.owner is right again after the first of several refusals.
+    if (connecting || linked === store.owner) return;
+    const u = currentUser();
+    if (u && u.id === linked) { await connectAccount(u); return; }
+    // The sign-in or sign-out that goes with it reaches this tab by itself. Until
+    // then `u` may be the last person, who must not be connected again.
+    await reloadSaves();
+    if (!connecting) stopSync(store.owner ? 'signed-out' : 'local');
+  } catch (e) { store.onPersistError(e); }
+}
+
 let connecting = false;
 /** Links this device's data with the signed-in account (runs on every sign-in). */
 async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
   if (connecting) return;
   connecting = true;
+  let overtaken = false;
+  try { overtaken = await linkAccount(u, forcePrompt); } finally { connecting = false; }
+  // While a question was open here, another tab may have signed out or
+  // switched. That sign-in found this one still busy, so it starts now.
+  const now = currentUser();
+  if (now?.id !== u.id) stopSync(store.owner ? 'signed-out' : 'local');
+  else if (!overtaken) return;
+  if (now) await connectAccount(now);
+}
+
+/**
+ * Uploads the saves on this device and mirrors the account. Another tab, or this one, may save while the
+ * question is open and while the upload runs, so it reads them again and starts over until nothing was missed.
+ */
+async function uploadGuestSaves(userId: string, account: AccountData, overtaken: () => Promise<boolean>): Promise<MergeOutcome> {
+  const ids = new Map<string, string>();
+  const newId = (id: string) => ids.get(id) ?? ids.set(id, crypto.randomUUID()).get(id)!;
+  for (;;) {
+    await store.reload();
+    if (await overtaken()) throw new AccountMovedError();
+    const seen = store.snapshot(true);
+    const merge = mergeGuestIntoAccount(seen, account.snapshot, userId, Date.now(), newId);
+    try {
+      await adoptAccount(userId, account, merge, seen);
+      return merge;
+    } catch (e) { if (!(e instanceof SavedMeanwhileError)) throw e; }
+  }
+}
+
+/** Returns true if the account or the saves here changed meanwhile, and it stopped without acting. */
+async function linkAccount(u: AuthUser, forcePrompt: boolean): Promise<boolean> {
+  let linked = store.owner;
+  const overtaken = async () => (await linkedUserId()) !== linked || currentUser()?.id !== u.id;
   try {
-    const linked = await linkedUserId();
-    if (linked === u.id && !forcePrompt) { startSync(u.id); notifyFreshSignIn(u); return; }
+    if (await linkedUserId() !== linked) await reloadSaves();
+    linked = store.owner;
+    if (await overtaken()) return true;
+    if (linked === u.id && !forcePrompt) {
+      startSync(u.id);
+      connectedTo(u);
+      return false;
+    }
 
     setSyncState({ status: 'syncing', message: 'Connecting your account…' });
     const account = await fetchAccount();
-    const local = store.snapshot();
+    if (await overtaken()) return true;
+    if (!linked) {
+      // Other tabs don't tell this one what a guest saves in them.
+      await store.reload();
+      if (await overtaken()) return true;
+    }
+    const seen = store.snapshot(true);
 
     if (linked && linked !== u.id) {
       // This device mirrors a different account. Its data lives in that
@@ -207,25 +277,27 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
           confirmLabel: 'Switch account',
           danger: true,
         });
+        if (await overtaken()) return true;
         if (!ok) {
           await signOut();
-          return;
+          return false;
         }
       }
       await adoptAccount(u.id, account);
       go('all');
       showToast('Signed in as ' + (u.email || 'your account'), true);
-      notifyFreshSignIn(u);
-      return;
+      connectedTo(u);
+      return false;
     }
 
-    if (hasGuestData(local)) {
-      const merge = mergeGuestIntoAccount(local, account.snapshot, u.id);
-      const ok = await askUpload(countLive(local), merge.addedLinks, merge.skippedDuplicates);
-      if (!ok) { stopSync('pending-link'); return; }
+    if (hasGuestData(seen)) {
+      const expected = mergeGuestIntoAccount(seen, account.snapshot, u.id);
+      const ok = await askUpload(countLive(seen), expected.addedLinks, expected.skippedDuplicates);
+      if (await overtaken()) { closeModal(byId('uploadModal')); return true; }
+      if (!ok) { stopSync('pending-link'); setAccountLink(u.id, 'declined'); return false; }
       const btn = byId<HTMLButtonElement>('uploadConfirmBtn');
       try {
-        await runButtonProgress(btn, () => adoptAccount(u.id, account, merge), {
+        const merge = await runButtonProgress(btn, () => uploadGuestSaves(u.id, account, overtaken), {
           workingLabel: 'Uploading…',
           doneLabel: 'Uploaded',
         });
@@ -233,24 +305,35 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
         go('all');
         showToast('Uploaded ' + plural(merge.addedLinks, 'link') +
           (merge.skippedDuplicates ? ' (' + merge.skippedDuplicates + ' already there)' : ''), true);
-        notifyFreshSignIn(u);
+        connectedTo(u);
       } catch (e) {
+        if (await overtaken()) { closeModal(byId('uploadModal')); return true; }
         const err = byId('uploadError');
         err.textContent = 'Upload failed - nothing was changed on this device. ' + ((e as Error)?.message || '');
         err.hidden = false;
         stopSync('pending-link', 'Upload failed - your saves are still on this device');
+        setAccountLink(u.id, 'declined');
       }
-      return;
+      return false;
     }
 
-    await adoptAccount(u.id, account);
+    await adoptAccount(u.id, account, undefined, seen);
     go('all');
-    notifyFreshSignIn(u);
+    connectedTo(u);
   } catch (e) {
+    // The first saves on this device, just made in another tab: now there is something to ask about.
+    if (e instanceof SavedMeanwhileError) return linkAccount(u, forcePrompt);
+    if (await overtaken().catch(() => false)) return true;
     setSyncState({ status: 'error', message: (e as Error)?.message });
-  } finally {
-    connecting = false;
+    setAccountLink(u.id, 'failed');
   }
+  return false;
+}
+
+/** Asks again to upload the saves on this device, after an earlier "Not now". */
+export function uploadSaves(): void {
+  const u = currentUser();
+  if (u) void connectAccount(u, true);
 }
 
 let handledUserId: string | null | undefined;
@@ -259,15 +342,28 @@ async function onUser(u: AuthUser | null): Promise<void> {
   if (id === handledUserId) return;
   handledUserId = id;
   renderAccount(u);
+  setAccountLink(null);
   accountListeners.forEach((fn) => fn(u));
-  if (!u) {
-    stopSync((await linkedUserId()) ? 'signed-out' : 'local');
-    return;
-  }
-  await connectAccount(u);
+  stopSync(store.owner ? 'signed-out' : 'local'); // it would go on for the last person
+  if (u) await connectAccount(u);
 }
 
 // ---- Sign out / delete ----
+/** Returns false if that failed: the saves are then still here, and still the account's. */
+async function forgetAccount(removeSaves: boolean): Promise<boolean> {
+  setAccountLink(null);
+  if (removeSaves) {
+    clearByokStorage();
+    byokKeyChanged();
+    await store.db.vectorsClear().catch(() => {});
+  }
+  try {
+    await unlinkAccount(removeSaves ? freshInboxSnapshot() : undefined);
+    return true;
+  } catch { return false; }
+}
+const NOT_REMOVED = 'your saves could not be removed and are still on this device. To remove them, clear Backpocket\'s site data in your browser settings.';
+
 async function doSignOut(removeLocal: boolean): Promise<void> {
   if (removeLocal) {
     const pending = (await store.db.outboxAll()).length;
@@ -282,17 +378,15 @@ async function doSignOut(removeLocal: boolean): Promise<void> {
     if (!ok) return;
   }
   await signOut();
+  let removed = true;
   if (removeLocal) {
-    clearByokStorage();
-    byokKeyChanged(null);
-    await store.db.vectorsClear().catch(() => {});
-    await unlinkAccount();
-    await store.replaceAll(freshInboxSnapshot());
+    removed = await forgetAccount(true);
     go('all');
-    stopSync('local');
+    stopSync(store.owner ? 'signed-out' : 'local');
   }
   closeModal(byId('settingsModal'));
-  showToast(removeLocal ? 'Signed out and removed from this device' : 'Signed out', true);
+  if (!removed) showToast('Signed out, but ' + NOT_REMOVED, false, undefined, 15_000);
+  else showToast(removeLocal ? 'Signed out and removed from this device' : 'Signed out', true);
 }
 
 async function deleteAccount(): Promise<void> {
@@ -333,18 +427,17 @@ async function deleteAccount(): Promise<void> {
     cancelLabel: 'Clear this device',
     danger: false,
   });
-  await unlinkAccount();
-  if (!keep) {
-    clearByokStorage();
-    byokKeyChanged(null);
-    await store.db.vectorsClear().catch(() => {});
-    await store.replaceAll(freshInboxSnapshot());
-  }
+  const done = await forgetAccount(!keep);
   await signOut().catch(() => {});
   closeModal(byId('settingsModal'));
   go('all');
-  stopSync('local');
-  showToast('Account deleted', true);
+  stopSync(store.owner ? 'signed-out' : 'local');
+  if (done) showToast('Account deleted', true);
+  else {
+    showToast('Your account was deleted, but ' + (keep
+      ? 'this device could not finish keeping your saves. They are still here for now. Save a copy with Backup & import before you sign in again.'
+      : NOT_REMOVED), false, undefined, 15_000);
+  }
 }
 
 export async function initAccount(): Promise<void> {
@@ -372,9 +465,8 @@ export async function initAccount(): Promise<void> {
   };
 
   installSyncTriggers();
-  // A device already linked to an account keeps queueing edits even while
-  // signed out, so they upload on the next sign-in.
-  if (await linkedUserId()) { store.trackOutbox = true; setSyncState({ status: 'signed-out' }); }
+  store.onAccountMoved = (lost) => void accountMoved(lost);
+  if (store.owner) setSyncState({ status: 'signed-out' });
 
   try {
     const u = await initAuth();

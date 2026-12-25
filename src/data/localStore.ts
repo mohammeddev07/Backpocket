@@ -1,10 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { Folder, Kind, Link, Ms, Plan, RowByKind, Snapshot } from './types';
+import type { AnyRow, Folder, Kind, Link, Ms, Plan, RowByKind, Settings, Snapshot } from './types';
 
 // The v2 local store: IndexedDB, one object store per table plus `meta`
 // (settings, migration flags, sync cursors), `outbox` (rows changed locally
-// that still need pushing to Supabase), and `vectors` (quantized local
-// embeddings for guest and offline BYOK semantic search).
+// that still need pushing to Supabase). `vectors` held on-device embeddings and
+// is no longer used: removing it needs a version change, which a second open
+// tab would block.
 
 export interface OutboxEntry {
   /** `${kind}:${id}` - repeated edits to one row collapse into one entry. */
@@ -15,39 +16,64 @@ export interface OutboxEntry {
   at: Ms;
 }
 
-/** 768-dim int8 quantized embedding (~768 bytes per link). */
-export interface StoredVector {
-  id: string;
-  hash: string;
-  q: Int8Array;
-  scale: number;
-  updatedAt: Ms;
-}
-
 interface BackpocketDB extends DBSchema {
   folders: { key: string; value: Folder };
   links: { key: string; value: Link };
   plans: { key: string; value: Plan };
   meta: { key: string; value: unknown };
   outbox: { key: string; value: OutboxEntry };
-  vectors: { key: string; value: StoredVector };
+  vectors: { key: string; value: unknown };
 }
 
+/** An outbox entry with its row as stored, which another tab may have written. */
+export interface QueuedRow { entry: OutboxEntry; row: AnyRow | undefined }
+
+/** Meta key: the account whose saves the database holds. Unset for a guest's. */
+export const META_LINKED = 'linkedUserId';
+
+/** Another tab changed whose saves the database holds, so nothing was written. */
+export class AccountMovedError extends Error {}
+
+/** Something was saved after the rows to be replaced were read, so nothing was replaced. */
+export class SavedMeanwhileError extends Error {}
+
+/** What the caller of replaceSnapshot believes it replaces. */
+export interface Replaces { owner: string | null; seen: Snapshot }
+
+function checkReplaces({ owner, seen }: Replaces, storedOwner: unknown, stored: Record<Kind, AnyRow[]>): void {
+  if ((storedOwner ?? null) !== owner) throw new AccountMovedError();
+  for (const kind of KINDS) {
+    const known = new Map((seen[kind] as AnyRow[]).map((r) => [r.id, r.updatedAt]));
+    if (stored[kind].some((r) => !known.has(r.id) || r.updatedAt > known.get(r.id)!)) throw new SavedMeanwhileError();
+  }
+}
+
+/** `owner` in the write calls is whose saves the caller loaded: they throw AccountMovedError unless the database still holds those. */
 export interface LocalDb {
   /** false when IndexedDB couldn't be opened and data only lives in memory. */
   readonly persistent: boolean;
   loadSnapshot(): Promise<Snapshot>;
-  putRows<K extends Kind>(kind: K, rows: RowByKind[K][], outbox?: OutboxEntry[]): Promise<void>;
-  /** Atomically replaces every row (and sets the given meta keys). */
-  replaceSnapshot(snapshot: Snapshot, meta?: Record<string, unknown>): Promise<void>;
+  /** The rows, whose they are, and the settings, all as of the same moment. */
+  load(): Promise<{ snapshot: Snapshot; owner: string | null; settings: Partial<Settings> | undefined }>;
+  putRows<K extends Kind>(owner: string | null, kind: K, rows: RowByKind[K][], outbox?: OutboxEntry[]): Promise<void>;
+  /** Stores rows from the server, except where the stored row is newer. Returns those stored rows. */
+  putRemote<K extends Kind>(owner: string | null, kind: K, rows: RowByKind[K][]): Promise<RowByKind[K][]>;
+  /** Queues stored rows that aren't queued already. Returns how many were added. */
+  requeue(owner: string | null, kind: Kind, ids: string[]): Promise<number>;
+  /** Up to `limit` stored rows in id order, after the given id. */
+  page(kind: Kind, after: string, limit: number): Promise<AnyRow[]>;
+  /**
+   * Atomically replaces every row (and sets the given meta keys). With `replaces`, only if the
+   * database still holds just that: otherwise throws AccountMovedError or SavedMeanwhileError.
+   */
+  replaceSnapshot(snapshot: Snapshot, meta?: Record<string, unknown>, replaces?: Replaces): Promise<void>;
   getMeta<T>(key: string): Promise<T | undefined>;
   setMeta(key: string, value: unknown): Promise<void>;
   outboxAll(): Promise<OutboxEntry[]>;
+  /** The outbox with its rows, and one meta value, all as of the same moment. */
+  outboxRows(metaKey: string): Promise<{ queued: QueuedRow[]; meta: unknown }>;
   outboxRemove(entries: OutboxEntry[]): Promise<void>;
   outboxClear(): Promise<void>;
-  vectorsAll(): Promise<StoredVector[]>;
-  vectorsPut(items: StoredVector[]): Promise<void>;
-  vectorsDelete(ids: string[]): Promise<void>;
   vectorsClear(): Promise<void>;
 }
 
@@ -71,6 +97,13 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
     return memoryDb();
   }
 
+  /** One transaction for a write by a tab that loaded `owner`'s saves. */
+  const ownedTx = async (owner: string | null, kind: Kind) => {
+    const tx = db.transaction([kind, 'outbox', 'meta'] as Array<Kind | 'outbox' | 'meta'>, 'readwrite');
+    if (((await tx.objectStore('meta').get(META_LINKED)) ?? null) !== owner) throw new AccountMovedError();
+    return { tx, rows: tx.objectStore(kind), outbox: tx.objectStore('outbox') };
+  };
+
   return {
     persistent: true,
     async loadSnapshot() {
@@ -83,15 +116,59 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
       await tx.done;
       return { folders, links, plans };
     },
-    async putRows(kind, rows, outbox) {
-      const tx = db.transaction([kind, 'outbox'] as Array<Kind | 'outbox'>, 'readwrite');
-      const store = tx.objectStore(kind);
-      for (const r of rows) void store.put(r as never);
-      if (outbox) for (const e of outbox) void tx.objectStore('outbox').put(e);
+    async load() {
+      const tx = db.transaction([...KINDS, 'meta'] as Array<Kind | 'meta'>, 'readonly');
+      const [folders, links, plans, owner, settings] = await Promise.all([
+        tx.objectStore('folders').getAll(),
+        tx.objectStore('links').getAll(),
+        tx.objectStore('plans').getAll(),
+        tx.objectStore('meta').get(META_LINKED),
+        tx.objectStore('meta').get('settings'),
+      ]);
       await tx.done;
+      return { snapshot: { folders, links, plans }, owner: (owner as string | null | undefined) ?? null, settings: settings as Partial<Settings> | undefined };
     },
-    async replaceSnapshot(snapshot, meta) {
+    async putRows(owner, kind, rows, outbox) {
+      const own = await ownedTx(owner, kind);
+      for (const r of rows) void own.rows.put(r as never);
+      if (outbox) for (const e of outbox) void own.outbox.put(e);
+      await own.tx.done;
+    },
+    async putRemote(owner, kind, rows) {
+      const own = await ownedTx(owner, kind);
+      const newer: typeof rows = [];
+      await Promise.all(rows.map(async (r) => {
+        const cur = await own.rows.get(r.id) as typeof r | undefined;
+        if (cur && cur.updatedAt > r.updatedAt) newer.push(cur); else await own.rows.put(r as never);
+      }));
+      await own.tx.done;
+      return newer;
+    },
+    async requeue(owner, kind, ids) {
+      const own = await ownedTx(owner, kind);
+      let added = 0;
+      for (const id of ids) {
+        const key = kind + ':' + id;
+        const row = await own.rows.get(id);
+        if (!row || await own.outbox.get(key)) continue;
+        await own.outbox.put({ key, kind, id, at: row.updatedAt });
+        added++;
+      }
+      await own.tx.done;
+      return added;
+    },
+    page: (kind, after, limit) => db.getAll(kind, IDBKeyRange.lowerBound(after, true), limit),
+    async replaceSnapshot(snapshot, meta, replaces) {
       const tx = db.transaction([...KINDS, 'meta'] as Array<Kind | 'meta'>, 'readwrite');
+      if (replaces) {
+        const [owner, folders, links, plans] = await Promise.all([
+          tx.objectStore('meta').get(META_LINKED),
+          tx.objectStore('folders').getAll(),
+          tx.objectStore('links').getAll(),
+          tx.objectStore('plans').getAll(),
+        ]);
+        checkReplaces(replaces, owner, { folders, links, plans });
+      }
       for (const k of KINDS) {
         const store = tx.objectStore(k);
         void store.clear();
@@ -103,6 +180,13 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
     getMeta: (key) => db.get('meta', key) as never,
     async setMeta(key, value) { await db.put('meta', value, key); },
     outboxAll: () => db.getAll('outbox'),
+    async outboxRows(metaKey) {
+      const tx = db.transaction([...KINDS, 'meta', 'outbox'] as Array<Kind | 'meta' | 'outbox'>, 'readonly');
+      const [entries, meta] = await Promise.all([tx.objectStore('outbox').getAll(), tx.objectStore('meta').get(metaKey)]);
+      const queued = await Promise.all(entries.map(async (entry) => ({ entry, row: await tx.objectStore(entry.kind).get(entry.id) })));
+      await tx.done;
+      return { queued, meta };
+    },
     async outboxRemove(entries) {
       const tx = db.transaction('outbox', 'readwrite');
       // Only drop an entry if the row wasn't edited again (newer `at`) while pushing.
@@ -113,19 +197,6 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
       await tx.done;
     },
     async outboxClear() { await db.clear('outbox'); },
-    vectorsAll: () => db.getAll('vectors'),
-    async vectorsPut(items) {
-      if (!items.length) return;
-      const tx = db.transaction('vectors', 'readwrite');
-      for (const it of items) void tx.store.put(it);
-      await tx.done;
-    },
-    async vectorsDelete(ids) {
-      if (!ids.length) return;
-      const tx = db.transaction('vectors', 'readwrite');
-      for (const id of ids) void tx.store.delete(id);
-      await tx.done;
-    },
     async vectorsClear() { await db.clear('vectors'); },
   };
 }
@@ -135,7 +206,6 @@ export function memoryDb(): LocalDb {
   const rows: Record<Kind, Map<string, unknown>> = { folders: new Map(), links: new Map(), plans: new Map() };
   const meta = new Map<string, unknown>();
   const outbox = new Map<string, OutboxEntry>();
-  const vectors = new Map<string, StoredVector>();
   return {
     persistent: false,
     async loadSnapshot() {
@@ -145,24 +215,40 @@ export function memoryDb(): LocalDb {
         plans: [...rows.plans.values()] as Plan[],
       };
     },
-    async putRows(kind, list, ob) {
+    async load() {
+      return { snapshot: await this.loadSnapshot(), owner: (meta.get(META_LINKED) as string | null | undefined) ?? null, settings: meta.get('settings') as Partial<Settings> | undefined };
+    },
+    // Only this tab sees this memory, so nobody else can have changed its owner or its rows.
+    async putRows(_owner, kind, list, ob) {
       for (const r of list) rows[kind].set(r.id, structuredClone(r));
       if (ob) for (const e of ob) outbox.set(e.key, e);
     },
-    async replaceSnapshot(s, m) {
+    async putRemote(_owner, kind, list) {
+      for (const r of list) rows[kind].set(r.id, structuredClone(r));
+      return [];
+    },
+    async requeue(_owner, kind, ids) {
+      const add = ids.filter((id) => rows[kind].has(id) && !outbox.has(kind + ':' + id));
+      for (const id of add) outbox.set(kind + ':' + id, { key: kind + ':' + id, kind, id, at: (rows[kind].get(id) as AnyRow).updatedAt });
+      return add.length;
+    },
+    async page() { return []; }, // for repairing what an older version stored, and nothing is stored here
+    async replaceSnapshot(s, m, replaces) {
+      if (replaces) checkReplaces(replaces, meta.get(META_LINKED), await this.loadSnapshot());
       for (const k of KINDS) { rows[k].clear(); for (const r of s[k]) rows[k].set(r.id, structuredClone(r)); }
       if (m) for (const [k, v] of Object.entries(m)) meta.set(k, v);
     },
     async getMeta(key) { return meta.get(key) as never; },
     async setMeta(key, value) { meta.set(key, value); },
     async outboxAll() { return [...outbox.values()]; },
+    async outboxRows(metaKey) {
+      const queued = [...outbox.values()].map((entry) => ({ entry, row: rows[entry.kind].get(entry.id) as AnyRow | undefined }));
+      return { queued, meta: meta.get(metaKey) };
+    },
     async outboxRemove(entries) {
       for (const e of entries) { const cur = outbox.get(e.key); if (cur && cur.at <= e.at) outbox.delete(e.key); }
     },
     async outboxClear() { outbox.clear(); },
-    async vectorsAll() { return [...vectors.values()]; },
-    async vectorsPut(items) { for (const it of items) vectors.set(it.id, it); },
-    async vectorsDelete(ids) { for (const id of ids) vectors.delete(id); },
-    async vectorsClear() { vectors.clear(); },
+    async vectorsClear() {},
   };
 }

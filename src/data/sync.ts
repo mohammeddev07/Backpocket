@@ -1,7 +1,7 @@
 import { getSupabase } from '../cloud/supabase';
 import type { MergeOutcome } from './accountMerge';
 import { createLiveChannel } from './liveChannel';
-import type { OutboxEntry } from './localStore';
+import { AccountMovedError, META_LINKED, type OutboxEntry } from './localStore';
 import { INBOX_COLOR, INBOX_NAME } from './migrate';
 import { store } from './store';
 import {
@@ -27,9 +27,11 @@ const REFUSED_RETRY_MS = 3_600_000;
 /** Refused uploads per sync before the rest is left for a later one. */
 const MAX_SPLITS = 40;
 const LEFTOVER_RETRY_MS = 60_000;
-const META_LINKED = 'linkedUserId';
 const cursorKey = (uid: string, kind: Kind) => `syncCursor:${uid}:${kind}`;
 const changedKey = (uid: string) => `syncChangedAt:${uid}`;
+/** How far the repair below got and when it may start, or 'done'. */
+const repairKey = (uid: string) => `strandedRepair:${uid}`;
+type RepairState = { kind: number; after: string; due: number } | 'done';
 
 /** Retry delay after `failures` in a row: 15 s doubling to 5 min, spread so devices don't retry in step. */
 export function backoffDelay(failures: number, rand = Math.random): number {
@@ -85,6 +87,7 @@ let failures = 0;
 let idleStreak = 0;
 /** Pull everything regardless of the change marker (first sync after linking). */
 let forcePull = false;
+let repairTimer: ReturnType<typeof setTimeout> | undefined;
 /** Set once the server answers that sync_state / pull_changes don't exist (migration not applied). */
 let fastUnavailable = false;
 
@@ -138,9 +141,10 @@ async function pushSnapshot(userId: string, s: Snapshot): Promise<void> {
 /**
  * Makes this device mirror the account. With a merge outcome (guest upload),
  * the new rows are uploaded first and the local data is only replaced once
- * that succeeded - if the upload fails, nothing local changes.
+ * that succeeded - if the upload fails, nothing local changes. With `seen`, it
+ * throws SavedMeanwhileError instead of replacing anything stored since.
  */
-export async function adoptAccount(userId: string, account: AccountData, merge?: MergeOutcome): Promise<void> {
+export async function adoptAccount(userId: string, account: AccountData, merge?: MergeOutcome, seen?: Snapshot): Promise<void> {
   const snapshot = merge ? merge.merged : account.snapshot;
   const upload: Snapshot = merge ? merge.upload : { folders: [], links: [], plans: [] };
   if (!snapshot.folders.some((f) => f.isSystem && f.deletedAt == null)) {
@@ -154,27 +158,31 @@ export async function adoptAccount(userId: string, account: AccountData, merge?:
     throw why ? new Error(REFUSAL_MESSAGE[why], { cause: e }) : e;
   }
   await store.db.outboxClear();
-  await store.replaceAll(snapshot);
-  await store.db.setMeta(META_LINKED, userId);
+  // In one step, so another tab never sees these rows under the last account.
+  await store.replaceAll(snapshot, userId, seen);
   for (const kind of KINDS) await store.db.setMeta(cursorKey(userId, kind), account.cursors[kind]);
+  await store.db.setMeta(repairKey(userId), 'done'); // everything here just came from the server
   startSync(userId);
 }
 
-/** Forget the account link (sign out and wipe, account deleted). Local rows stay unless replaced. */
-export async function unlinkAccount(): Promise<void> {
+/**
+ * Forget the account link (sign out and wipe, account deleted). Local rows stay, unless `instead`
+ * replaces them: in the same step, so they are never left here as nobody's. Throws only if neither happened.
+ */
+export async function unlinkAccount(instead?: Snapshot): Promise<void> {
   const uid = await linkedUserId();
-  await store.db.setMeta(META_LINKED, null);
-  if (uid) {
-    for (const kind of KINDS) await store.db.setMeta(cursorKey(uid, kind), null);
-    await store.db.setMeta(changedKey(uid), null);
-  }
-  await store.db.outboxClear();
-  store.trackOutbox = false;
+  if (instead) await store.replaceAll(instead, null); else await store.setOwner(null);
+  try {
+    if (uid) {
+      for (const kind of KINDS) await store.db.setMeta(cursorKey(uid, kind), null);
+      await store.db.setMeta(changedKey(uid), null);
+    }
+    await store.db.outboxClear();
+  } catch { /* leftovers without saves: the next sign-in replaces them */ }
 }
 
 export function startSync(userId: string): void {
   activeUser = userId;
-  store.trackOutbox = true;
   failures = 0;
   idleStreak = 0;
   forcePull = true;
@@ -183,6 +191,7 @@ export function startSync(userId: string): void {
   pushPausedUntil = 0;
   retryHeld = false;
   requestSync(0);
+  void scheduleRepair(userId).catch(() => {});
   liveChannel.start(userId); // also leaves the previous account's channel
 }
 
@@ -190,6 +199,7 @@ export function stopSync(status: 'local' | 'signed-out' | 'pending-link', messag
   activeUser = null;
   liveChannel.stop();
   clearTimeout(timer);
+  clearTimeout(repairTimer);
   setSyncState({ status, message });
 }
 
@@ -239,12 +249,57 @@ async function runOnce(): Promise<void> {
     else setSyncState({ status: 'synced', lastSyncedAt: Date.now(), message: undefined });
   } catch (e) {
     if (activeUser !== uid) return; // signed out or switched account meanwhile
+    if (e instanceof AccountMovedError) { store.onAccountMoved(null); return; }
     failures++;
     const offline = !navigator.onLine || (e instanceof TypeError && /fetch|network/i.test(e.message));
     setSyncState({ status: offline ? 'offline' : 'error', message: offline ? undefined : (e as Error)?.message });
     // Back off: 15s, 30s, 60s … capped at 5 min, with jitter.
     if (activeUser) timer = setTimeout(() => void run(), backoffDelay(failures));
   }
+}
+
+/** Long after the start, and spread so an update doesn't make every device ask at once. */
+export function repairDelay(rand = Math.random): number { return Math.round(60_000 + rand() * 240_000); }
+
+/** The due time is kept, so sessions shorter than the delay get there too. */
+async function scheduleRepair(uid: string): Promise<void> {
+  let at = await store.db.getMeta<RepairState | null>(repairKey(uid));
+  if (at === 'done') return;
+  if (!at) {
+    at = { kind: 0, after: '', due: Date.now() + repairDelay() };
+    await store.db.setMeta(repairKey(uid), at);
+  }
+  if (activeUser !== uid) return;
+  clearTimeout(repairTimer);
+  // At least 10 s, to let the first sync go first; at most the longest delay, in case the clock was set back.
+  repairTimer = setTimeout(() => void repairStranded(), Math.min(300_000, Math.max(10_000, at.due - Date.now())));
+}
+
+/**
+ * Once per device and account: older versions could drop another tab's outbox
+ * entry before its row went up. A live row that isn't queued and that the
+ * server doesn't know never got there: the server keeps deleted rows, so one
+ * deleted elsewhere is still known. (If it ever starts purging those, this
+ * must go, or it revives them.) Any failure waits for the next start.
+ */
+export async function repairStranded(): Promise<void> {
+  const PAGE = 100; // one request
+  const uid = activeUser;
+  if (!uid) return;
+  try {
+    let at = (await store.db.getMeta<RepairState | null>(repairKey(uid))) ?? { kind: 0, after: '', due: 0 };
+    while (at !== 'done') {
+      const kind = KINDS[at.kind]!;
+      const rows = await store.db.page(kind, at.after, PAGE);
+      const live = rows.filter((r) => r.deletedAt == null && !('isSystem' in r && r.isSystem)).map((r) => r.id);
+      const known = await knownIds(await getSupabase(), kind, live);
+      if (activeUser !== uid) return;
+      if (await store.db.requeue(uid, kind, live.filter((id) => !known.has(id)))) requestSync(1000);
+      if (rows.length === PAGE) at = { ...at, after: rows[PAGE - 1]!.id };
+      else at = at.kind + 1 < KINDS.length ? { ...at, kind: at.kind + 1, after: '' } : 'done';
+      await store.db.setMeta(repairKey(uid), at);
+    }
+  } catch { /* the next start goes on from the last page */ }
 }
 
 interface Waiting { entry: OutboxEntry; row: RowByKind[Kind] }
@@ -259,7 +314,10 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   const retry = retryHeld;
   retryHeld = false;
   if (retry) pushPausedUntil = 0;
-  const entries = await store.db.outboxAll();
+  const { queued: stored, meta: linked } = await store.db.outboxRows(META_LINKED);
+  // Another tab may have switched the account before this one heard of it.
+  if (activeUser !== uid || linked !== uid) throw new AccountMovedError();
+  const entries = stored.map((s) => s.entry);
   const keys = new Set(entries.map((e) => e.key));
   for (const key of refused.keys()) if (!keys.has(key)) refused.delete(key);
   if (!entries.length) return { sent: false, refusal: null };
@@ -269,7 +327,8 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   const deletes: Waiting[] = [];
   const live: Waiting[] = [];
   const orphans: OutboxEntry[] = [];
-  for (const entry of entries) {
+  for (const { entry, row: theirs } of stored) {
+    if (theirs) store.adopt(entry.kind, theirs);
     const row = store.map(entry.kind).get(entry.id);
     if (row) (row.deletedAt == null ? live : deletes).push({ entry, row }); else orphans.push(entry);
   }
@@ -288,7 +347,7 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   const full = new Set<Kind>();
   let splits = 0;
 
-  const sameAccount = () => { if (activeUser !== uid) throw new Error('The account changed during a sync'); };
+  const sameAccount = () => { if (activeUser !== uid) throw new AccountMovedError(); };
   const hold = (rows: Waiting[], why: RowRefusal, ms: number) => {
     for (const { entry, row } of rows) refused.set(entry.key, { at: row.updatedAt, until: now + ms, why });
   };
@@ -460,7 +519,7 @@ async function pull(): Promise<boolean> {
 function applyIncoming<K extends Kind>(kind: K, rows: RowByKind[K][], pending: Set<string>): number {
   const map = store.map(kind);
   const accept: RowByKind[K][] = [];
-  const requeue: OutboxEntry[] = [];
+  const requeue: string[] = [];
   for (const r of rows) {
     const cur = map.get(r.id);
     onServer.delete(kind + ':' + r.id); // seen there now, whatever we knew before
@@ -470,11 +529,11 @@ function applyIncoming<K extends Kind>(kind: K, rows: RowByKind[K][], pending: S
     // The server holds an older version and nothing is queued: our newer local
     // edit never made it up (e.g. made while signed out) - push it again.
     else if (r.updatedAt < cur.updatedAt && !pending.has(kind + ':' + r.id)) {
-      requeue.push({ key: kind + ':' + r.id, kind, id: r.id, at: cur.updatedAt });
+      requeue.push(r.id);
     }
   }
   store.applyRemote(kind, accept);
-  if (requeue.length) void store.db.putRows(kind, [], requeue).then(() => requestSync(1000));
+  if (requeue.length) void store.db.requeue(store.owner, kind, requeue).then(() => requestSync(1000), () => {});
   return accept.length;
 }
 

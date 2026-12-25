@@ -102,5 +102,6 @@ export async function accessToken(): Promise<string | null> {
   if (!user) return null;
   const sb = await getSupabase();
   const { data } = await sb.auth.getSession();
-  return data.session?.access_token ?? null;
+  // Another tab may have switched accounts already; never act for someone else.
+  return data.session?.user.id === user?.id ? data.session?.access_token ?? null : null;
 }

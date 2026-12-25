@@ -17,11 +17,10 @@ describe('testByokKey diagnostics', () => {
     expect(called).toBe(false);
   });
 
-  it('returns ok with latency and embed status on 200', async () => {
+  it('returns ok with latency on 200', async () => {
     const res = await testByokKey('AIzaSyA123456789012345678901234', async () => jsonRes(200, { name: 'models/ok' }));
     expect(res.ok).toBe(true);
     expect(res.code).toBe('ok');
-    expect(res.embedOk).toBe(true);
     expect(res.latencyMs).toBeGreaterThanOrEqual(1);
   });
 
@@ -40,13 +39,17 @@ describe('testByokKey diagnostics', () => {
     expect(quota.code).toBe('rate_limited');
   });
 
-  it('clearByokStorage wipes key, buckets, and access cache', () => {
+  it('clearByokStorage wipes key, buckets, and cached AI choices', () => {
     setByokKey('AIzaSyA123456789012345678901234');
     localStorage.setItem('backpocket_byok_daily', '{"day":"2026-12-07","count":3}');
-    localStorage.setItem('backpocket_ai_access:user-1', '{"mode":"server","at":1}');
+    localStorage.setItem('backpocket_ai_access:user-1', '{}'); // from older versions
+    localStorage.setItem('backpocket_ai_choices:user-1', '{"enabled":true,"weeklySort":true}');
+    localStorage.setItem('backpocket_ai_limit_shown:user-1', '2026-12-26');
     clearByokStorage();
+    expect(localStorage.getItem('backpocket_ai_limit_shown:user-1')).toBeNull();
     expect(getByokKey()).toBeNull();
     expect(localStorage.getItem('backpocket_byok_daily')).toBeNull();
     expect(localStorage.getItem('backpocket_ai_access:user-1')).toBeNull();
+    expect(localStorage.getItem('backpocket_ai_choices:user-1')).toBeNull();
   });
 });

@@ -2,11 +2,11 @@ import { store } from '../data/store';
 import { openSettings } from '../ui/settings';
 import { showToast } from '../ui/toast';
 
-export const AI_PRIVACY_NOTE = 'AI features send the link, its caption and your note to Google Gemini.';
+const OWN_KEY_NOTE = 'Plans use your own Gemini key, so the saves in the folder go to Google.';
 
-/** Shown once, the first time an AI feature runs. */
+/** Shown once, the first time a plan is made. The agreement covers everything else. */
 export function showAiNoticeOnce(): void {
   if (store.settings.aiNoticeSeen) return;
   store.setSettings({ aiNoticeSeen: true });
-  showToast(AI_PRIVACY_NOTE, false, [{ label: 'Settings', onClick: openSettings }], 9000);
+  showToast(OWN_KEY_NOTE, false, [{ label: 'Settings', onClick: openSettings }], 9000);
 }

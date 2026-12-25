@@ -13,9 +13,9 @@ import { confirmDialog } from './confirmDialog';
 import { renderActiveFilters, setResultCounter } from './filtersSheet';
 import { openMoveLinks } from './folderDialogs';
 import { relativeTime, fullDate } from './format';
-import { aiReady } from '../ai/access';
+import { aiMode, aiReady } from '../ai/access';
 import { askSemantic } from '../ai/semantic';
-import { openByokModal } from './aiUi';
+import { aiLabel, requireAi } from './aiUi';
 import { openLinkEditor, setEditorDeleteHandler } from './linkEditor';
 import { openMenu, type MenuItem } from './menu';
 import { cancelDecode, collapseAndRemove, computeVelocityTilt, decodeHeadline } from './interactions';
@@ -709,8 +709,8 @@ function render(): void {
       if (view.query.trim().length > 1) {
         if (aiReady()) {
           wrap.appendChild(ghostButton('Ask AI to search by meaning', () => void askSemantic()));
-        } else {
-          wrap.appendChild(ghostButton('Search by meaning (free Gemini key)', () => openByokModal({ reason: 'search by meaning' })));
+        } else if (aiMode() !== 'unavailable') {
+          wrap.appendChild(ghostButton(aiLabel('Search by meaning'), () => { if (requireAi()) void askSemantic(); }));
         }
       }
       listEl.appendChild(emptyState(NO_MATCH_ILLUSTRATION, 'No matches', 'Nothing fits your search and filters.', wrap));

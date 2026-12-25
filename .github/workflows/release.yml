@@ -70,12 +70,16 @@ jobs:
           # Set them as repository variables; secrets work too.
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
-      - name: No Gemini key in the bundle
-        # Google API keys start with "AIza". The app never embeds one - the
-        # server key lives in Supabase secrets and BYOK keys stay on-device.
+      - name: No keys in the bundle
+        # Google API keys start with "AIza", Cloudflare tokens with "cfut_" or
+        # "cfat_". The app embeds neither: the server's token lives in Supabase
+        # secrets and people's own Gemini keys stay on their device.
         run: |
           if grep -rE 'AIza[0-9A-Za-z_-]{35}' dist/; then
             echo "::error::A Google API key was found in dist/"; exit 1
+          fi
+          if grep -rE 'CLOUDFLARE_API_TOKEN|JOBS_TOKEN|cf[ua]t_[0-9A-Za-z_-]{20,}' dist/; then
+            echo "::error::A server secret's name or a Cloudflare token was found in dist/"; exit 1
           fi
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

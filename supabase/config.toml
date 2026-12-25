@@ -35,3 +35,7 @@ verify_jwt = true
 
 [functions.delete-account]
 verify_jwt = true
+
+# Called by the database with its own token, which the function checks itself.
+[functions.jobs]
+verify_jwt = false

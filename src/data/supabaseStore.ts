@@ -134,12 +134,12 @@ export function isLimitError(e: unknown): 'rows' | 'changes' | null {
 
 /**
  * True when a row itself is at fault, so sending it again won't help: it broke a column rule, holds a
- * value Postgres can't read (class 22), or its id belongs to another account.
+ * value Postgres can't read (class 22), is a second Inbox (23505), or its id belongs to another account.
  */
 export function isInvalidRow(e: unknown): boolean {
   const { code = '', message = '' } = (e ?? {}) as { code?: string; message?: string };
   // An expired session is 42501 too ("permission denied"), and that is not about the row.
-  return code === '23514' || /^22\w{3}$/.test(code)
+  return code === '23514' || code === '23505' || /^22\w{3}$/.test(code)
     || (code === '42501' && /row-level security|You do not have access to this folder/.test(message));
 }
 

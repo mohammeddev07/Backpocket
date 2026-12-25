@@ -1,6 +1,6 @@
 # Scalable backend, shared AI and weekly Inbox sort
 
-Status: revised to the owner's decisions of 2026-12-24 (one free plan, Cloudflare only, no home machine, sized for thousands of users).
+Status: revised to the owner's decisions of 2026-12-24 (one free plan, Cloudflare only, no home machine, sized for thousands of users). Parts 1 and 2 are built. Part 1 is live; Part 2 (shared AI and sorting on save) is not deployed yet. Part 3 (the weekly Inbox sort) is not built.
 
 ## Intent
 
@@ -71,7 +71,7 @@ The write also requires that the link is still in the Inbox, its `updated_at` is
 
 **Provider.** A server-only Workers AI client sits in `supabase/functions/_server/`, called over Cloudflare's REST API with an account ID and token stored as function secrets. Prompts, schemas and validators stay in `_shared/`. The browser keeps its Gemini client for own keys. The project's Gemini key and the allowlist are retired.
 
-**Choosing the model.** A script tests Granite 4.0 micro, Llama 3.1 8B and GLM-4.7-Flash (thinking off) and both embedding sizes on links the owner has already filed, from a backup file that is never committed. Pick the cheapest one where at least 90% of moves with confidence 0.8 or higher are correct. Only some models officially support JSON mode, so validators must handle bad output from any of them. If none pass, stop and go back to the owner.
+**Choosing the model.** A script tests Granite 4.0 micro, Llama 3.1 8B and GLM-4.7-Flash (thinking off) and both embedding sizes on links the owner has already filed, from a backup file that is never committed. The first run, on 87 links, found no model right on 90% of its confident moves (38 to 44%), so the owner decided on 2026-12-25 that a model only suggests and the neighbour vote alone moves links. The second run kept Granite and 768 dimensions: with three folders offered, a model costing three times as much added 4 points. Now the vote has to be right on 90% of its moves, and the model is the cheapest one with good suggestions. Only some models officially support JSON mode, so validators must handle bad output from any of them.
 
 **Who uses what**
 
@@ -111,7 +111,7 @@ It shows the reset time in local time. For search, recap and the other actions t
 
 | Limit | Value | Stops |
 |---|---|---|
-| Model calls per person | 20 a day, burst of 5, then 1 every 6 s | One heavy user |
+| Model calls per person | 30 a day, burst of 5, then 1 every 6 s | One heavy user |
 | Weekly sort per person | 40 model-sorted links a week | Huge Inbox imports |
 | Searches per person | 200 a day | Scripted searching |
 | Embeddings per person | 500 links a day; the rest wait | Bulk re-embedding |
@@ -163,7 +163,7 @@ Every minute, `pg_cron` calls a `jobs` Edge Function if work is due. It works fo
 3. Missing embeddings are made first. Embedding text leaves out the folder path, so the current folder doesn't bias the result.
 4. **Neighbour vote:** compare with the 8 nearest filed links. Move if at least 3 are in the same folder and it holds at least 70% of the similarity weight. These numbers are tuned with the model test above.
 5. **Model:** unclear links go in batches. Folders and links are numbered in the prompt instead of using long IDs, which cuts output cost.
-6. At 0.8 confidence or more, move. Below that, or if a new folder is needed, show today's suggestion chip. Folders are never created automatically. Typed titles and tags are never replaced.
+6. Never move on the model's word: show up to three folders to tap: the closest saves', the model's and the next closest. One of the three was right for 76% of the owner's links, the model's alone for 34%. (Changed on 2026-12-25. In the first test on the owner's 87 filed links the models were at least 0.8 sure of 95% or more and right on 38 to 44%, while the vote was right on 12 of 14.) Folders are never created automatically. Typed titles and tags are never replaced.
 
 **What people see**, at the top of the Inbox after a sort:
 
@@ -191,14 +191,16 @@ This comes from `ai_meta` on the links (`source: 'weekly'` and a run ID), so it 
 
 **Follow-ups**
 - Purge old deleted rows. They count toward the total cap, so a full account can reach 20,000 links by using "Replace library" repeatedly.
+- The app's one-time repair, which uploads rows the server never got, relies on the server never purging deleted rows. Before any purge, remove that repair, or it would bring purged rows back.
 - Let a guest connect an account when the server refuses some of their rows, with those rows left waiting on the device. Today one refused row stops the whole first upload.
+- When a first upload starts over because another tab saved something, send only the rows that changed since the last pass, and the deletion of any row that was already sent. Today the whole library goes again, which counts toward the daily change limit, and a link deleted in those seconds comes back.
 
 Rough scale check: 1 million users with 10 new Inbox links a week, all sent to Llama in batches, is about 21 million neurons, or $230 a week. The neighbour vote should lower that.
 
 ## Done when
 
 - Tests cover the +1 ms rule, eligibility, neighbour vote, batch validation, budget split and limits.
-- Against a local Supabase: an offline edit survives an automatic move, an undone link never moves again, one user can't read another's embeddings or sync channel, two workers never process the same job, and nothing is sent for a guest or a user who hasn't agreed. 50 parallel requests from one person never get more than 20 model calls. A save made while Cloudflare is failing is sorted after it recovers. A link over the limit is sorted after the reset.
+- Against a local Supabase: an offline edit survives an automatic move, an undone link never moves again, one user can't read another's embeddings or sync channel, two workers never process the same job, and nothing is sent for a guest or a user who hasn't agreed. 50 parallel requests from one person never get more than 30 model calls. A save made while Cloudflare is failing is sorted after it recovers. A link over the limit is sorted after the reset.
 - With 5,000 synthetic users and 250,000 links, claiming jobs and searching a 5,000-link library each take under 100 ms at the 95th percentile.
 - `npm test`, `npm run typecheck` and `npm run check:functions` pass.
 
