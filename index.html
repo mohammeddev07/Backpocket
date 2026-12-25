@@ -78,7 +78,8 @@
         "Daily Queue of five saves a day with catch streaks and Revisit view",
         "Nested colour-coded folders, tags, instant search, and duplicate detection",
         "Local-first IndexedDB storage with offline PWA support and JSON or HTML backups",
-        "Optional Google sign-in for cloud sync and optional Gemini AI sorting, search by meaning, and folder plans"
+        "Optional Google sign-in for cloud sync, with optional AI sorting, search by meaning and weekly recap",
+        "Folder plans and playful reminders with your own free Gemini key, after signing in"
       ],
       "publisher": { "@id": "https://backpocketapp.pages.dev/#organization" },
       "sameAs": [
@@ -400,7 +401,7 @@
         <li class="overview-card">
           <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-folder"/></svg></span>
           <h3>Folders, search and optional AI</h3>
-          <p>Organize with colour-coded nested folders, tags, instant natural-language search and checklists. Sign in to use AI for sorting and search by meaning.</p>
+          <p>Organize with colour-coded nested folders, tags, instant natural-language search and checklists. Sign in to use AI for sorting and search by meaning, with a daily limit.</p>
         </li>
         <li class="overview-card">
           <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span>
@@ -676,13 +677,13 @@
         </div>
         <details class="settings-item ai-data-details" id="aiDataDetails">
           <summary>What gets sent to AI</summary>
-          <p>Nothing, until you sign in and turn on AI or add your own Gemini key.</p>
+          <p>Nothing, until you sign in and turn on AI or add your own Gemini key. AI needs an account.</p>
           <ul class="ai-data-list">
-            <li><strong>Sorting and search by meaning:</strong> each link with its title, caption, note, tags and site, your folder names with a few titles as examples, and what you search for. This goes to Cloudflare's AI, which doesn't train on it.</li>
-            <li><strong>Weekly recap:</strong> titles, platforms and folders of the week's saves, and which ones you opened. This goes to Cloudflare's AI too.</li>
+            <li><strong>Sorting and search by meaning:</strong> each link with its title, caption, note, tags and site, your folder names with a few titles as examples, and what you search for. When you turn AI on, this includes the saves you already have. This goes to Cloudflare's AI, which doesn't train on it.</li>
+            <li><strong>Weekly recap:</strong> titles (or site names), platforms and folders of the week's saves, and which ones you opened. This goes to Cloudflare's AI too.</li>
             <li><strong>Plans, with your Gemini key:</strong> the folder name and the titles, notes and captions of saves in it, or the URL when a save has none of these. This goes to Google.</li>
             <li><strong>Playful reminders, with your Gemini key:</strong> the title, platform, folder, site and age of the save. This goes to Google.</li>
-            <li><strong>Past the daily limit, with your Gemini key:</strong> sorting and the recap go to Google instead.</li>
+            <li><strong>Past the daily limit, with AI on and your Gemini key:</strong> sorting and the recap go to Google instead, while the app is open.</li>
             <li><strong>Your key:</strong> saved only in this browser and sent straight to Google, never through Backpocket's server.</li>
           </ul>
         </details>
@@ -869,7 +870,7 @@
       </div>
       <details class="ai-data-details modal-data-details">
         <summary>What gets sent to Google Gemini</summary>
-        <p>Plans send the folder name and its saves' titles, notes and captions. Reminders send the title, site and folder of one save. Sorting past the daily limit sends the link with its title, caption and note, plus your folder names and a few titles from each. It all goes straight from this browser to Google. Your key is stored only on this device and never touches Backpocket's server.</p>
+        <p>Testing the key sends a short test message. Plans send the folder name and its saves' titles, notes and captions, or the URL when a save has none of these. Reminders send the title, platform, folder, site and age of one save. If AI is on and you reach the daily limit, sorting sends the link with its title, caption, note and site, plus your folder names and a few titles from each, and the weekly recap sends the week's titles, platforms and folders and which ones you opened. It all goes straight from this browser to Google. Your key is stored only on this device and never touches Backpocket's server.</p>
       </details>
       <p class="field-error" id="byokError" role="alert" hidden></p>
       <p class="byok-ok" id="byokSuccess" role="status" aria-live="polite" hidden></p>

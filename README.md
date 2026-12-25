@@ -29,17 +29,17 @@ The saves, titles and thumbnails in both are made up for the videos, and the tim
 
 **Save from anywhere, in one tap.** Share straight from Instagram, TikTok, YouTube, Facebook or X on Android. Use a ready-to-go Shortcut on iPhone, or a bookmarklet on your computer. Or just paste a link anywhere in the app. No account needed.
 
-**It organises itself.** Nested, colour-coded folders keep things neat, and anything you don't file lands in your Inbox. Turn on AI and it files new saves for you, writes a clean title and adds tags, without ever overriding what you typed.
+**It organises itself.** Nested, colour-coded folders keep things neat, and anything you don't file lands in your Inbox. Sign in and turn on AI and it files new saves for you, writes a title when there is none and adds tags, without ever overriding what you typed.
 
 **You'll actually come back to it.** This is the part other bookmark apps forget:
-- **Cheeky reminders.** Opt in and Backpocket nudges you about saves you never opened, food-delivery style: *"Order up! "One-pan lemon orzo" has been ready for 9 days. Come and get it."* With AI on, each nudge is written for that link and picks the forgotten save that matches what you're into lately.
+- **Cheeky reminders.** Opt in and Backpocket nudges you about saves you never opened, food-delivery style: *"Order up! "One-pan lemon orzo" has been ready for 9 days. Come and get it."* With AI on, it picks the forgotten save that matches what you're into lately, and with your own free Gemini key each nudge is written for that link.
 - **A weekly recap.** Once a week you get a short summary of what you saved and the three things most worth opening first.
 - **Daily Queue.** Five saves a day to actually get through: one to focus on, four up next. Mark them done to keep your catch streak going.
 - **Revisit.** One tap shows everything you saved over a week ago and never opened, with a shuffle button for when you can't decide.
 
 **Find anything in seconds.** Instant search across titles, notes, captions, tags and folders. With AI, search by meaning ("that chess opening video", "tiktok from last week"). On any save, **More like this** finds its closest matches, and you get a heads-up when you save something very similar to what you already have.
 
-**Turn a folder into a plan.** Saved ten videos about learning to cook? **Make a plan** turns them into a step-by-step checklist, with every step linked back to the saves it came from.
+**Turn a folder into a plan.** Saved ten videos about learning to cook? With your own free Gemini key, **Make a plan** turns them into a step-by-step checklist, with every step linked back to the saves it came from.
 
 **Private by default.** Without an account, your saves live only in your browser on your device. Backpocket has no copy of them, and Settings says so plainly. Sign in only if you want sync across devices.
 
@@ -50,7 +50,7 @@ The saves, titles and thumbnails in both are made up for the videos, and the tim
 1. Open **<https://backpocketapp.pages.dev/>**.
 2. Tap **+**, paste a link and tap **Save to Backpocket**. That's it, you're using it.
 3. Optional: install it (☰ menu → **Install app**) so it appears in your phone's share sheet.
-4. Optional: **Sign in with Google** to sync across devices. For AI, add your own free Gemini key in Settings, with or without an account.
+4. Optional: **Sign in with Google** to sync across devices. Then turn on AI if you want it. It is free, with a daily limit.
 5. Optional: **Settings → Reminders** to get nudged about forgotten saves.
 
 ## Everything it does
@@ -65,7 +65,7 @@ The saves, titles and thumbnails in both are made up for the videos, and the tim
 - **Reminders and weekly recap** (opt-in): in the app on every device. Notifications while the app is closed work in Chrome on Android or a computer once the app is installed.
 - **Backup & import**: export a JSON backup or a bookmarks HTML file (the format every browser imports), and import either one.
 - **Sync** (signed in): offline-first. Every change saves on the device first and syncs when you're online.
-- **AI** (optional, no account needed with your own free Gemini key): sort on save, search by meaning, More like this, near-duplicate warnings, smarter reminder picks, AI-written nudges, weekly recap and folder plans. See [AI](#ai).
+- **AI** (optional, needs an account): sort on save, search by meaning, More like this, near-duplicate warnings, smarter reminder picks and a weekly recap, plus folder plans and AI-written nudges with your own free Gemini key. See [AI](#ai).
 
 ## Share from other apps
 
@@ -116,43 +116,52 @@ The Shortcut opens **Safari**, not the home-screen app, and iOS keeps their stor
 Turn them on in **Settings → Reminders**. At most one nudge a day.
 
 - **Which link:** a save you never opened, haven't marked done, and saved at least 7 days ago. With AI on, it's the one closest to what you've saved recently; otherwise the pick rotates daily. Links you were nudged about in the last week are skipped.
-- **What it says:** with AI on, a short joke written for that link. Otherwise one of the built-in lines, with special ones for YouTube, Instagram, TikTok, X and Facebook.
+- **What it says:** with your own Gemini key, a short joke written for that link. Otherwise one of the built-in lines, with special ones for YouTube, Instagram, TikTok, X and Facebook.
 - **When:** in the app, a toast when you open or return to Backpocket. In the background, a notification about once a day when the app is installed from Chrome on Android or a computer, notifications are allowed, and Chrome grants background sync (it decides based on how much you use the app). iPhone web apps can't do background notifications without a push server, so iPhone gets the in-app nudge only.
 - **Weekly recap:** a card at the top of All saves on the first open 7+ days after the last one, for weeks with at least 3 saves. AI users get a written summary and three picks; everyone else gets the numbers ("You saved 14 links this week, mostly in Recipes and Travel. 3 are still unopened."). With reminders on, the recap is that day's nudge and can also arrive as a notification.
 
 ## AI
 
-AI is optional and works with or without an account. Anyone can connect their own free Gemini key; signed-in accounts on the allowlist can use the project's key instead. Without either, you get keyword search and everything else except AI. One switch in Settings turns it all off.
+AI is optional and needs an account. It is off until you choose **Turn on AI**, and one switch in Settings turns it off again. Guests have no AI; everything else, including the reminder and recap rules, works without it.
 
-- **Sort on save.** Saving never waits for AI: the link saves right away, then Gemini looks at the link, caption, note and your folder tree. If it's confident (≥ 0.8) and the folder exists, the link moves there with a toast ("Moved to Job › Interview · Undo · Change"). Otherwise the card shows a suggestion you can accept or reject. If you picked a folder yourself, AI never moves the link. It only fills in a title or tags when you left them empty.
-- **Search by meaning.** Keyword results appear as you type. Press Enter or tap **Ask** to search by meaning. Words like "tiktok" or "last week" become filters, and if semantic search fails you get the keyword results instead.
-- **More like this** (card ⋯ menu) and **near-duplicate warnings** (shortly after a new save is embedded) use the embeddings Backpocket already stores. They're lookups, not AI calls: in the database when you're signed in and online, otherwise on the device (if you use your own Gemini key).
-- **Smarter reminder picks** also come from embeddings: forgotten saves ranked by how close they are to your recent saves.
-- **AI-written nudges**: one short call per nudge, prepared ahead of time so background notifications can use it too.
-- **Weekly recap**: one call a week writes the summary and picks.
-- **Plans.** In a folder with at least two links, **Make a plan** turns them into a 5–15 step checklist. Each step links back to the saves it came from. Ticks sync, and you can regenerate, copy, share or delete a plan.
+Backpocket's AI runs on [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/), on the server. Your own free Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)) is optional and works from your browser.
 
-### Who pays for it
-
-| Account | How AI calls run |
+| Feature | Who runs it |
 |---|---|
-| Guest | With **your own free Gemini key** (from [Google AI Studio](https://aistudio.google.com/apikey)). The key stays in your browser, and calls go straight from the browser to Google, never through Backpocket's server or its quota. Without a key, the app offers to connect one. |
-| Signed in and on the allowlist | Through the `ai` Supabase Edge Function, using the project's Gemini key. If you connect your own key, that is used instead. |
-| Signed in, not on the allowlist | With your own free Gemini key, the same way as a guest. |
+| Sort on save, search by meaning, weekly recap | Cloudflare. After a daily limit, sorting and the recap use your own Gemini key, if you added one and the app is open. |
+| More like this, near-duplicate warnings, smarter reminder picks | Database lookups over the stored embeddings. No AI call. |
+| Folder plans, AI-written nudges | Your own Gemini key only. They need an account. You don't have to turn on Backpocket's AI first, but turning AI off stops them too. |
 
-The model is Gemini 3.5 Flash-Lite with the lowest thinking level and structured JSON output. Embeddings use `gemini-embedding-2` at 768 dimensions. Both kinds of access share the same prompts, schemas and validation (`supabase/functions/_shared/`), so they behave the same.
+- **Sort on save.** Saving never waits for AI. The server embeds the new link and files it by a vote of its most similar links; when that isn't clear it asks a small model. At 0.8 confidence or more the link moves ("Moved to Job › Interview · Undo · Change"), otherwise the card shows a suggestion. Only links saved in the last 7 days are sorted by themselves, and only in the Inbox or without a title. A title or tags you typed are never replaced, and a link you moved or edited meanwhile wins.
+- **Background work.** Saves go into a queue that the server works through, so sorting continues with the app closed. Turning AI off deletes what is waiting.
+- **Search by meaning.** Keyword results appear as you type. Press Enter or tap **Ask** to search by meaning. When that isn't possible you keep the keyword results.
+- **Plans.** In a folder with at least two links, **Make a plan** turns them into a 5-15 step checklist. Each step links back to the saves it came from.
 
-Rate limits are token buckets in Postgres, so a burst across a minute boundary can't get around them. Each user gets 5 requests at once, then one every 6 seconds, up to 150 a day. A global bucket and a global daily cap keep all users together under the free tier. Going over returns HTTP 429 with `Retry-After`, and the app shows "Slow down, try again in Xs". Bring-your-own-key users get the same limits in the browser, to protect their own quota. Costs per action (sort 1, search 1, embed 1, nudge 1, recap 2, plan 3) and every threshold are in `supabase/functions/_shared/config.ts`.
+The Cloudflare models, limits and timeouts are in `SHARED_AI` in `supabase/functions/_shared/config.ts`; the Gemini ones are in `AI_CONFIG` there. Prompts and reply checks in `_shared/` are used by both the server and the browser.
+
+### Limits
+
+Days are UTC. Over a limit, the app shows when it resets and the waiting saves are sorted after that.
+
+| Limit | Amount |
+|---|---|
+| Model calls (sorting and recap) per person | 30 a day, a burst of 5 and then one every 6 seconds |
+| Searches by meaning per person | 200 a day |
+| Newly embedded links per person | 500 a day; the rest wait |
+| Accounts under 24 hours old | 10 model calls a day, and 25% of the live budget all together |
+| Everyone together | 10,000 Cloudflare neurons a day: 6,000 for live work and 4,000 for waiting work, which from 20:00 UTC may use what is left |
+
+A titled save that the vote of similar links settles costs no model call. A failed job is retried after 30 seconds, 2 minutes, 10 minutes, 1 hour and 6 hours. After 5 failures in a row from Cloudflare all calls pause for 5 minutes. Requests made with your own Gemini key are limited in the browser to protect your quota.
 
 ## Privacy
 
-- **Guests:** your saves are stored only in your browser. Nothing is sent to a Backpocket server, because guests never talk to one. If you connect your own Gemini key, AI features send data straight to Google (see AI below). Settings shows a plain "Stored on this device" notice.
+- **Guests:** your saves are stored only in your browser. Nothing is sent to a Backpocket server, because guests never talk to one, and guests have no AI. Settings shows a plain "Stored on this device" notice.
 - **Signed in:** your folders, links and plans sync to a Supabase database (settings stay on the device), and the Settings notice says so. Row-level security means each account can only read its own rows.
-- **AI:** "AI features send the link, its caption and your note to Google Gemini." This note is shown in Settings and the first time you use AI. AI-written nudges and recaps send the titles, platforms and folder names of the saves involved.
+- **AI:** only for signed-in people who turned it on. Link text and folder names go to Cloudflare; with your own Gemini key, some go to Google. [privacy.html](privacy.html) lists what is sent and when.
 - **Your own Gemini key** is stored only on that device (`localStorage`) and is only ever sent to Google.
 - **Third parties the page talks to:** Google Fonts, Google's favicon service, and YouTube/TikTok oEmbed for thumbnails and titles. **Settings → Use local icons only** turns off the favicon, thumbnail and title lookups, so the links you save are never sent to them.
 - **Deleting your account** (Settings → Delete my account and cloud data) removes the account and all its cloud rows. You can choose to keep a local copy on the device.
-- The website bundle never contains the Gemini key. The deploy workflow fails if a Google API key shows up in `dist/`.
+- The website bundle holds no server secret. The GitHub Pages deploy fails if a Google API key, a Cloudflare token or the name of a server secret shows up in `dist/`.
 
 ## Data
 
@@ -165,21 +174,30 @@ Rate limits are token buckets in Postgres, so a burst across a minute boundary c
 | `plans` | id, folderId, title, summary, items (`{text, done, linkIds}`), timestamps |
 | `meta` | settings, schema version, sync cursors, reminder state (`nudgeAt`, `nudgeNext`, `nudgeHistory`, `recap`, `recapNotifiedAt`) and Daily Queue state (`queue`, `queueStreak`, `queueActivePlan`) |
 | `outbox` | rows changed locally that haven't been pushed to Supabase yet |
-| `vectors` | compact embeddings of your links, for on-device semantic search and similar-save lookups when you use your own Gemini key |
+| `vectors` | no longer used; emptied after upgrading |
 
-Deletes are soft (`deletedAt`) so they can sync. A few small things stay in `localStorage`: `backpocket_theme` (read before first paint), `backpocket-auth` (the Supabase session), and `backpocket_gemini_key` plus its rate-limit counters if you bring your own key.
+Deletes are soft (`deletedAt`) so they can sync. A few small things stay in `localStorage`: `backpocket_theme` (read before first paint), `backpocket-auth` (the Supabase session), the account's cached AI choice, and `backpocket_gemini_key` plus its rate-limit counters if you bring your own key.
 
 **Upgrading from v1:** on first load, v2 copies everything from the old `localStorage` key `backpocket_data_v1` into IndexedDB. Links at the root move into Inbox and every id becomes a UUID. The old key is left untouched, and a raw copy is also kept as `backpocket_data_v1_backup`.
 
-**In the cloud** (signed in), the Supabase tables `folders`, `links` and `plans` mirror the local stores, plus an `embedding vector(768)` column on `links`. Sync pulls rows changed since the last sync and pushes the outbox. If two devices edit the same row, the last write wins. Sync runs on load, when the app regains focus, when it comes back online, and shortly after each change. While the app is open, a private channel also tells it when another device has saved something. Settings (tap your avatar, top right) shows the status at the top ("Synced · 2 min ago" / "Offline - changes will sync"). On first sign-in with local saves, the app offers to upload them, skipping duplicates and merging folders by path.
+**In the cloud** (signed in), the Supabase tables `folders`, `links` and `plans` mirror the local stores. Sync pulls rows changed since the last sync and pushes the outbox. If two devices edit the same row, the last write wins. Sync runs on load, when the app regains focus, when it comes back online, and shortly after each change. While the app is open, a private channel also tells it when another device has saved something. Settings (tap your avatar, top right) shows the status at the top ("Synced · 2 min ago" / "Offline - changes will sync"). On first sign-in with local saves, the app offers to upload them, skipping duplicates and merging folders by path.
 
 Each account can hold 10,000 links, 500 folders and 200 plans (twice that counting deleted ones) and 30 MB in all, and can change up to 50,000 rows and write 100 MB a day (UTC). Each write counts as at least 10 of those 50,000 changes, and the 30 MB does not count search data (embeddings). Past a limit, Settings says the account is full or that there were too many changes today, and the refused changes stay on the device.
+
+AI adds tables the app does not sync:
+
+| Table | Holds |
+|---|---|
+| `user_ai` | who agreed to AI, when, and whether it is on |
+| `link_embeddings` | one 768-number embedding per link, with a hash of the embedded text. Written only by the server |
+| `ai_jobs` | waiting and failed AI work: one row per link and kind, with no link text |
+| `ai_usage`, `ai_budget`, `ai_breaker` | each person's daily counts, everyone's neurons per day, and the pause after Cloudflare failures |
 
 **Backup & import** exports a JSON backup (`backpocket-backup-YYYY-MM-DD.json`) or a bookmarks HTML file, and imports either one, or a v1 backup. Clearing site data removes the local copy. If you're signed in, it comes back from your account on the next sync. If you're a guest, only a backup brings it back.
 
 ## Development
 
-Vite + TypeScript, with no UI framework. Also `idb` for IndexedDB, `@supabase/supabase-js`, a hand-written service worker built with `vite-plugin-pwa` (`injectManifest`), and Vitest. The backend is Supabase (Postgres + pgvector, Auth, Edge Functions in Deno). See [CLAUDE.md](CLAUDE.md) for conventions and gotchas.
+Vite + TypeScript, with no UI framework. Also `idb` for IndexedDB, `@supabase/supabase-js`, a hand-written service worker built with `vite-plugin-pwa` (`injectManifest`), and Vitest. The backend is Supabase (Postgres + pgvector, Auth, Edge Functions in Deno), with Cloudflare Workers AI for the models. See [CLAUDE.md](CLAUDE.md) for conventions and gotchas.
 
 ```bash
 npm i
@@ -195,9 +213,27 @@ SQL tests live in `supabase/tests/` and run the real migrations in an in-memory 
 Merging `develop` into `release` runs `.github/workflows/release.yml`, which tests, builds, publishes to GitHub Pages and tags the next version (`v2.0.1`, ...). Cloudflare Pages builds the same branch on its own. To roll back GitHub Pages, run that workflow by hand with an older tag; it waits for approval. Roll back Cloudflare from its dashboard (Deployments, Rollback). Backend changes deploy separately:
 
 ```bash
-npx supabase db push               # apply new migrations
-npx supabase functions deploy ai   # redeploy the AI Edge Function
+npx supabase db push --remote --dry-run               # check what would be applied
+npx supabase db push --remote                         # apply new migrations
+npx supabase functions deploy ai jobs --use-api       # redeploy the AI functions
+npx supabase functions deploy delete-account --use-api
 ```
+
+### Setting up shared AI
+
+Do these once, in this order.
+
+1. Create a free Cloudflare account and an API token with only the Workers AI permissions.
+2. Test the models on your own filed links, from a backup file, with Node 22.18 or newer: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in your shell, then `npm run ai:eval -- <backup file>`. Set `SHARED_AI.chatModel` to the cheapest model that reaches 90% correct when moving. If none does, stop here. If 256 numbers cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` before step 3, because it can't be changed cheaply afterwards.
+3. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then `npx supabase db push --remote`. AI in installed older app versions stops here and returns with the new app.
+4. Set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string), with `npx supabase secrets set` or in the dashboard.
+5. `npx supabase functions deploy ai jobs --use-api`.
+6. Add the Vault secrets `project_url` (the project's URL) and `jobs_token` (the same string as `JOBS_TOKEN`). Sorting in the background starts here.
+7. Release the app.
+8. Check it: turn on AI on a phone, save a link and watch it get sorted. In the SQL editor, `select public.ai_status();` shows the waiting and failed jobs, the oldest wait, the last error, today's neurons and the breaker. `select * from cron.job;` and `select * from cron.job_run_details order by start_time desc limit 5;` show the schedule, and `select * from net._http_response order by created desc limit 1;` shows the last wake-up of `jobs`.
+9. Remove the old `GEMINI_API_KEY` secret.
+
+To stop all shared AI, set the function secret `AI_SHARED_ENABLED=false`. Jobs wait and saving still works.
 
 ```
 src/
@@ -205,16 +241,18 @@ src/
   styles/   app.css: the whole design system (tokens for light + dark, then components)
   data/     IndexedDB store, v1 migration, sync, backup, URL normalisation, reminders (nudge.ts), weekly recap (recap.ts)
   cloud/    Supabase client and auth
-  ai/       Edge Function client, bring-your-own-key client, sort on save, search, embeddings, related.ts
+  ai/       who may use AI, server and bring-your-own-key clients, sort on save, search, related.ts
   search/   keyword filters and query parsing
   share/    share-target URL extraction (+ tests against the v1 code)
   ui/       tab bar, settings page, library, queue, list, sheets, modals, settings, reminders, recap
 public/     manifest.webmanifest, icons/ (all rendered from icons/mark.svg)
 docs/       screenshots/ and vid/ (the launch film, the reel and their covers) for this README; not part of the app build
 supabase/
-  migrations/           schema, RLS, pgvector, rate limits, match_links, related_links, revisit_picks
-  functions/ai/         classify / search / plan / embed / nudge / recap
+  migrations/           schema, RLS, sync, pgvector search, the AI job queue and limits
+  functions/ai/         sort / search / recap, for signed-in people who turned AI on
+  functions/jobs/       works through waiting AI jobs, woken by pg_cron
   functions/delete-account/
+  functions/_server/    the server's AI code: worker, Cloudflare client, metering
   functions/_shared/    config, prompts and schemas shared with the browser
   tests/                SQL tests that run the real migrations
 ```

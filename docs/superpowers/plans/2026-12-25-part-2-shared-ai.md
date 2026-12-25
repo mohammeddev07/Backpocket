@@ -61,6 +61,7 @@
 | `supabase/migrations/20261225000001_shared_ai_data.sql` | `user_ai`, `link_embeddings`, search functions, dropped columns |
 | `supabase/migrations/20261225000002_ai_jobs.sql` | Queue, triggers, claim, finish, delay, `apply_sort`, sort context |
 | `supabase/migrations/20261225000003_ai_limits.sql` | Usage, budget shards, breaker, cron |
+| `supabase/migrations/20261225000004_store_embedding.sql` | `store_embedding`, `count_model_call` |
 | `supabase/functions/_shared/{vote,classify}.ts` | Pure vote, prompt with numbered folders, reply parser |
 | `supabase/functions/_server/cloudflare.ts` | Workers AI client |
 | `supabase/functions/_server/worker.ts` | Runs claimed jobs, with its dependencies passed in |
@@ -143,9 +144,9 @@
 - `public.ai_usage(user_id pk, day date, model_calls int, searches int, embeds int, tokens double precision, tokens_at timestamptz)`.
 - `public.ai_budget(day date, shard smallint 0..15, live, batch, new_accounts numeric, pk (day, shard))`.
 - `public.ai_breaker(id boolean pk default true, failures int, open_until timestamptz)`, written only on failure or recovery.
-- `ai_charge(p_user uuid, p_kind text, p_units integer, p_neurons numeric, p_pool text, p_retry boolean, p_limits jsonb, p_now timestamptz default null) returns jsonb`: `{ granted: integer, reason: 'user_rate'|'user_daily'|'service_daily'|null, retry_at: timestamptz|null }`. `p_kind` is `model`, `search` or `embed`; `embed` may grant fewer units than asked. `p_retry` skips the person's counters but not the budget.
-- `ai_settle(p_pool text, p_delta numeric)`: corrects the estimate after the call.
-- `ai_breaker_allow() returns boolean`: true normally; while open, true for one caller once `open_until` has passed. `ai_breaker_note(p_ok boolean)`.
+- `ai_charge(p_user uuid, p_kind text, p_units integer, p_neurons numeric, p_pool text, p_retry boolean, p_limits jsonb, p_now timestamptz default null) returns jsonb`: `{ granted: integer, reason: 'user_rate'|'user_daily'|'service_daily'|'not_agreed'|'paused'|null, retry_at, day, new_account }`. `p_kind` is `model`, `search` or `embed`; `embed` may grant fewer units than asked. `p_retry` skips the person's counters but not the budget. It also checks the breaker: `paused` while open, and one test call once `open_until` has passed.
+- `ai_settle(p_pool text, p_delta numeric, p_day date, p_new_account boolean)`: corrects the estimate after the call, on the day that was charged.
+- `ai_breaker_note(p_ok boolean)`: reported after every granted call.
 - `ai_status() returns jsonb`: waiting jobs, oldest waiting, failed, neurons today, breaker state. This is the owner's view.
 - `bp_run_jobs()`: does nothing unless a job at least 30 s old is due and both Vault secrets `project_url` and `jobs_token` exist; then `net.http_post` to `/functions/v1/jobs` with header `x-jobs-token`. Once an hour it deletes budget rows over 30 days old and failed jobs over 30 days old.
 - A pg_cron job `backpocket-ai-jobs`, every minute. The migration creates `pg_cron` and `pg_net` and schedules only where `pg_available_extensions` lists them, so it also applies in PGlite. It unschedules the same name first.
@@ -218,7 +219,7 @@ function runJobs(deps: { db: Db; ai: Upstream; now?: () => number; rand?: () => 
 
 | Action | Request | Reply |
 |---|---|---|
-| `sort` | `{ ids?: string[] }` (at most 5) | `RunResult` for this person, up to 25 s |
+| `sort` | `{ ids?: string[] }` (at most 5) | `RunResult` for this person. New work starts for about 25 s and a model call may take 30, so up to about 57 s |
 | `search` | `{ q, filters }` | `{ hits }` |
 | `recap` | `{}`; the server reads the last 7 days itself | `{ recap }` |
 | `embed` | old apps | `{ updated: items.length }`, no AI call |
@@ -318,13 +319,13 @@ The owner runs it with `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and a bac
 ## Handover to the owner, in order
 
 1. Create a free Cloudflare account and an API token with only the Workers AI permissions.
-2. Run the model test. If no model reaches 90% correct at confidence 0.8, stop here and decide together. Otherwise set `chatModel` to the cheapest that passes. If 256 dimensions cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` in the migrations and tests now, because it can't be changed cheaply after step 4.
+2. Run the model test (`npm run ai:eval -- <backup file>`). If no model reaches 90% correct at confidence 0.8, stop here and decide together. Otherwise set `chatModel` to the cheapest that passes. If 256 dimensions cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` in the migrations and tests now, because it can't be changed cheaply after step 4.
 3. Part 1 was released on 2026-12-25. Let it run for a few days.
-4. `npx supabase db push --remote --dry-run`, expect the three `20261225` migrations, then push.
+4. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then push.
 5. Set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string).
 6. Deploy the `ai` and `jobs` functions with `--use-api`. Shared AI for old app versions stops at step 4 and returns with the new app.
 7. Add the Vault secrets `project_url` and `jobs_token` (the same string). Sorting in the background starts here.
-8. Release the app, agree on one device, save a link and watch it move. Check `select public.ai_status();`.
+8. Release the app, agree on one device, save a link and watch it move on a phone. Check `select public.ai_status();` (waiting, oldest_waiting, failed, last_error, neurons_today, breaker), `cron.job` and `cron.job_run_details`, and one row in `net._http_response`.
 9. Remove the old `GEMINI_API_KEY` secret.
 
 To stop everything: set `AI_SHARED_ENABLED=false`. Jobs wait and saving still works.
