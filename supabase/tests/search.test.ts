@@ -7,8 +7,8 @@ beforeAll(async () => {
   db = await createTestDb();
   // A table this small is scanned exactly whatever indexes it has. Penalising
   // sorts makes the planner use an index that returns rows already ordered, as it
-  // can once the table is large. Iterative scans are off by default in pgvector
-  // (this build turns them on), and they would hide the rows such an index loses.
+  // can once the table is large. With iterative scans off, such an index loses
+  // rows; this build turns them on, which would hide that.
   await db.pg.exec('set enable_sort = off; set hnsw.iterative_scan = off');
 });
 afterAll(async () => {
@@ -54,6 +54,11 @@ describe('per-user search', () => {
       [['links_embedding_hnsw', 'folders_user_updated', 'links_user_updated', 'plans_user_updated', 'links_user_normalized_url']],
     );
     expect(rows.map((r) => r.indexname)).toEqual([]);
+    const kept = await db.pg.query<{ indexname: string }>(
+      `select indexname from pg_indexes where schemaname = 'public' and indexname = any($1) order by 1`,
+      [['links_user_synced', 'links_user_folder', 'plans_user_folder']],
+    );
+    expect(kept.rows.map((r) => r.indexname)).toEqual(['links_user_folder', 'links_user_synced', 'plans_user_folder']);
   });
 
   it("finds all of a user's matches when other users have closer ones", async () => {

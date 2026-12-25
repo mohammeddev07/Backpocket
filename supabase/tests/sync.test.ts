@@ -88,9 +88,11 @@ describe('sync rules in the real migrations', () => {
     const readA = () => db.pg.query('select id from public.links where user_id = $1', [a]);
     expect((await db.asUser(a, readA)).rows).toHaveLength(1);
     expect((await db.asUser(b, readA)).rows).toHaveLength(0);
-    const pulled = await db.asUser(b, () =>
-      db.pg.query<{ data: { links: unknown[] } }>('select public.pull_changes() as data'),
-    );
-    expect(pulled.rows[0]!.data.links).toHaveLength(0);
+    const pull = (userId: string) =>
+      db.asUser(userId, () =>
+        db.pg.query<{ data: { links: unknown[] } }>('select public.pull_changes() as data'),
+      );
+    expect((await pull(a)).rows[0]!.data.links).toHaveLength(1);
+    expect((await pull(b)).rows[0]!.data.links).toHaveLength(0);
   });
 });

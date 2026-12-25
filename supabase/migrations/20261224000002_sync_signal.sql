@@ -21,7 +21,8 @@ as $$
 declare
   v_user uuid;
 begin
-  -- Always in user id order, so two writes covering the same accounts cannot deadlock.
+  -- In user id order, which prevents deadlocks only within one statement's signal,
+  -- so batch jobs that write for many users should commit per user.
   insert into public.sync_state (user_id, changed_at)
   select u, clock_timestamp() from unnest(p_users) as u order by u
   on conflict (user_id) do update set changed_at = excluded.changed_at;

@@ -94,6 +94,39 @@ describe('sync signals', () => {
     expect(after > before).toBe(true);
   });
 
+  // A push of rows the server already has: the insert half of the upsert is empty.
+  async function upsertExisting(storedAt: string, pushedAt: string) {
+    const user = await db.addUser();
+    const links = [await db.addLink(user, { updated_at: storedAt }), await db.addLink(user, { updated_at: storedAt })];
+    const result = await watch(user, () =>
+      db.asUser(user, () =>
+        db.pg.query(
+          `insert into public.links (id, folder_id, url, normalized_url, title, updated_at)
+           select id, $1, 'https://example.com/a', 'https://example.com/a', 'pushed', $3::timestamptz
+           from unnest($2::uuid[]) id
+           on conflict (id) do update set title = excluded.title, updated_at = excluded.updated_at`,
+          [user, links, pushedAt],
+        ),
+      ),
+    );
+    const { rows } = await db.pg.query<{ title: string }>('select title from public.links where user_id = $1', [user]);
+    return { ...result, titles: rows.map((r) => r.title) };
+  }
+
+  it('an upsert of two existing rows sends one signal', async () => {
+    const { sent, before, after, titles } = await upsertExisting(T0, T0_PLUS_5S);
+    expect(titles).toEqual(['pushed', 'pushed']);
+    expect(sent).toBe(1);
+    expect(after > before).toBe(true);
+  });
+
+  it('an upsert whose rows are all stale sends nothing', async () => {
+    const { sent, before, after, titles } = await upsertExisting(T0_PLUS_5S, T0);
+    expect(titles).not.toContain('pushed');
+    expect(sent).toBe(0);
+    expect(after).toBe(before);
+  });
+
   it('folders and plans signal on insert and update too', async () => {
     const user = await db.addUser();
     const folder = await watch(user, () => db.addFolder(user, { updated_at: T0 }));
