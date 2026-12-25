@@ -15,9 +15,12 @@ const MESSAGES: Record<UpstreamCode, string> = {
 };
 
 export class UpstreamError extends Error {
-  constructor(public code: UpstreamCode) {
+  code: UpstreamCode;
+  // No parameter property: scripts/ai-eval.ts loads this with plain Node.
+  constructor(code: UpstreamCode) {
     super(MESSAGES[code]);
     this.name = 'UpstreamError';
+    this.code = code;
   }
 }
 

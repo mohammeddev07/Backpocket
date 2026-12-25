@@ -1,0 +1,253 @@
+// @vitest-environment node
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { SHARED_AI } from '../supabase/functions/_shared/config.ts';
+import { run, sampleLinks, score, type Deps } from './ai-eval.ts';
+
+const folder = (id: string, name: string, extra: object = {}) =>
+  ({ id, parentId: null, name, isSystem: false, createdAt: 1, deletedAt: null, ...extra });
+const link = (id: string, folderId: string, i: number, extra: object = {}) => ({
+  id, folderId, url: `https://example.com/${id}`, platform: 'Link', title: `secret title ${id}`, titleSource: 'user',
+  note: null, sharedText: null, tags: [], createdAt: i, deletedAt: null, ...extra,
+});
+
+/** Two filed folders of 6, one link in the Inbox, one deleted, one in a deleted folder. */
+function backup() {
+  const links = [];
+  for (let i = 0; i < 6; i++) links.push(link('cook' + i, 'fc', i), link('gym' + i, 'fg', i));
+  links.push(link('inbox', 'root', 1), link('gone', 'fc', 1, { deletedAt: 5 }), link('orphan', 'fd', 1));
+  return {
+    app: 'backpocket', schemaVersion: 2,
+    folders: [
+      folder('root', 'Inbox', { isSystem: true }), folder('fc', 'Secretcooking'),
+      folder('fg', 'Secretgym', { parentId: 'fc' }), folder('fd', 'Dead', { deletedAt: 3 }),
+    ],
+    links, plans: [],
+  };
+}
+
+describe('sampleLinks', () => {
+  it('takes filed links only, evenly across folders', () => {
+    const s = sampleLinks(backup(), 4);
+    expect(s.map((x) => x.folderId).sort()).toEqual(['fc', 'fc', 'fg', 'fg']);
+    expect(sampleLinks(backup(), 100)).toHaveLength(12);
+    expect(sampleLinks(backup(), 100).map((x) => x.link.id)).not.toContain('inbox');
+  });
+
+  it('gives the same links each time, and a smaller sample is the start of a bigger one', () => {
+    const ids = (n: number) => sampleLinks(backup(), n).map((x) => x.link.id);
+    expect(ids(4)).toEqual(ids(8).slice(0, 4));
+  });
+
+  it("leaves the tested link out of its folder's examples", () => {
+    for (const s of sampleLinks(backup(), 100)) {
+      const examples = s.folders.flatMap((f) => f.examples);
+      expect(examples).not.toContain(s.link.title);
+      expect(s.folders.find((f) => f.id === s.folderId)!.examples).toHaveLength(3);
+      expect(s.folders.map((f) => f.id).sort()).toEqual(['fc', 'fg']);
+    }
+    expect(sampleLinks(backup(), 1)[0].folders.find((f) => f.id === 'fg')!.path).toBe('Secretcooking › Secretgym');
+  });
+
+  it('leaves out a second copy of the same address, and titles the AI wrote', () => {
+    const b = backup();
+    b.links = [link('a', 'fc', 1, { titleSource: 'ai' }), link('b', 'fc', 2, { url: 'https://example.com/a' })];
+    const a = sampleLinks(b, 100).find((s) => s.link.id === 'a')!;
+    expect(a.link.title).toBeNull();
+    expect(a.folders.find((f) => f.id === 'fc')!.examples).toEqual([]);
+  });
+
+  it('refuses a file that is not a backup', () => {
+    expect(() => sampleLinks({ hello: 1 }, 5)).toThrow();
+  });
+});
+
+describe('score', () => {
+  const r = (folderId: string | null, confidence: number, extra: object = {}) =>
+    ({ expected: 'a', folderId, confidence, invalid: false, neurons: 2, ...extra });
+
+  it('counts confident moves, right ones, unusable replies and neurons', () => {
+    const s = score([r('a', 0.8), r('b', 0.9), r('a', 0.79), r(null, 1), r('a', 1, { invalid: true, neurons: 4 })]);
+    expect(s).toEqual({ total: 5, moved: 2, right: 1, precision: 0.5, movedShare: 0.4, invalid: 1, neuronsPerLink: 2.4 });
+  });
+
+  it('has no precision without moves', () => {
+    expect(score([]).precision).toBeNull();
+  });
+});
+
+const TOKEN = 'tok-SECRET';
+const ACCOUNT = 'acct-SECRET';
+
+function fake(o: {
+  args?: string[]; answer?: string; env?: Record<string, string>; file?: string;
+  chat?: (model: string, folderNo: number, n: number) => Response | null;
+} = {}) {
+  const out: string[] = [];
+  const requests: Array<{ url: string; body: any }> = [];
+  const waits: number[] = [];
+  let chats = 0;
+  let asked = 0;
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const body = JSON.parse(init.body as string);
+    requests.push({ url, body });
+    if (body.input) {
+      const data = (body.input as string[]).map((t) => {
+        const v = new Array(SHARED_AI.embedDims).fill(0);
+        v[/example\.com\/cook/.test(t) ? 0 : 1] = 1;
+        return { embedding: v };
+      });
+      return Response.json({ success: true, result: { data } });
+    }
+    const prompt = body.messages[1].content as string;
+    // The right answer: the number of the folder named after the link's address.
+    const name = /url: https:\/\/example\.com\/cook/.test(prompt) ? 'Secretcooking' : 'Secretcooking › Secretgym';
+    const no = Number(prompt.match(new RegExp(`- (\\d+) \\| ${name}(?: \\||\\n)`))![1]);
+    const model = url.split('/ai/run/')[1];
+    return o.chat?.(model, no, ++chats) ?? reply({ folder_id: no, confidence: 0.95 });
+  }) as typeof fetch;
+  const deps: Deps = {
+    args: o.args ?? ['backup.json'],
+    env: o.env ?? { CLOUDFLARE_ACCOUNT_ID: ACCOUNT, CLOUDFLARE_API_TOKEN: TOKEN },
+    readFile: async () => o.file ?? JSON.stringify(backup()),
+    print: (line) => { out.push(line); },
+    ask: async () => { asked++; return o.answer ?? 'yes'; },
+    fetchImpl,
+    sleep: async (ms) => { waits.push(ms); },
+  };
+  return { deps, out, requests, waits, text: () => out.join('\n'), asked: () => asked };
+}
+
+const reply = (json: unknown) => Response.json({ success: true, result: { response: JSON.stringify(json) } });
+const failure = (status: number, code: number) => Response.json({ success: false, errors: [{ code, message: 'secret' }] }, { status });
+const LEAKS = /secret|example\.com/i;
+
+describe('run', () => {
+  it('says what it will send and sends nothing without a yes', async () => {
+    const f = fake({ answer: 'y' });
+    await run(f.deps);
+    expect(f.requests).toHaveLength(0);
+    expect(f.asked()).toBe(1);
+    expect(f.text()).toMatch(/12 links/);
+    expect(f.text()).toMatch(/neurons/);
+    expect(f.text()).toMatch(/title.*note.*folder names/is);
+    expect(f.text()).toMatch(/Nothing was sent/);
+  });
+
+  it('prints one table and a verdict, and no link text or secrets', async () => {
+    const f = fake();
+    expect(await run(f.deps)).toBe(0);
+    const t = f.text();
+    for (const row of ['Granite 4.0 micro', 'Llama 3.1 8B', 'GLM 4.7 Flash', 'Vote, 768', 'Vote, 256']) expect(t).toContain(row);
+    expect(t).toMatch(/100% \(12 of 12\)/);
+    expect(t).toMatch(/Pick Granite 4\.0 micro/);
+    expect(t).toMatch(/small sample/);
+    expect(t).toMatch(/256.*good enough/);
+    expect(t).not.toMatch(LEAKS);
+    expect(f.requests.filter((r) => r.body.messages)).toHaveLength(36);
+  });
+
+  it('says to stop when no model reaches 90%', async () => {
+    const f = fake({ chat: (_m, no) => reply({ folder_id: no === 1 ? 2 : 1, confidence: 0.9 }) });
+    await run(f.deps);
+    expect(f.text()).toMatch(/No model reached 90%/);
+    expect(f.text()).toMatch(/0% \(0 of 12\)/);
+  });
+
+  it('counts prose as unusable', async () => {
+    const f = fake({ chat: () => Response.json({ success: true, result: { response: 'secret prose' } }) });
+    await run(f.deps);
+    expect(f.text()).toMatch(/Granite 4\.0 micro\s+12\s+0%\s+no moves\s+12/);
+    expect(f.text()).not.toMatch(LEAKS);
+  });
+
+  it('waits and tries again when Cloudflare is busy', async () => {
+    const f = fake({ chat: (_m, _no, n) => (n === 1 ? failure(429, 3040) : null) });
+    await run(f.deps);
+    expect(f.waits).toContain(5000);
+    expect(f.text()).toMatch(/100% \(12 of 12\)/);
+  });
+
+  it('keeps under 300 requests a minute', async () => {
+    const f = fake();
+    await run(f.deps);
+    expect(f.waits.filter((ms) => ms >= 200).length).toBeGreaterThanOrEqual(36);
+  });
+
+  it('stops at the daily allowance and prints what it has', async () => {
+    const f = fake({ chat: (_m, _no, n) => (n > 9 ? failure(429, 3036) : null) });
+    expect(await run(f.deps)).toBe(0);
+    expect(f.requests.filter((r) => r.body.messages)).toHaveLength(10);
+    expect(f.text()).toMatch(/daily allowance/);
+    expect(f.text()).toMatch(/partial/);
+    expect(f.text()).toMatch(/100% \(3 of 3\)/);
+    expect(f.text()).not.toMatch(LEAKS);
+  });
+
+  it('gives no model verdict when nothing was sorted', async () => {
+    const f = fake({ chat: () => failure(429, 3036) });
+    await run(f.deps);
+    expect(f.text()).toMatch(/nothing to choose between/);
+    expect(f.text()).not.toMatch(/No model reached/);
+  });
+
+  it('drops a model that keeps failing and finishes the others', async () => {
+    const f = fake({ chat: (m) => (m.includes('llama') ? failure(400, 5006) : null) });
+    await run(f.deps);
+    expect(f.text()).toMatch(/Llama 3\.1 8B stopped answering/);
+    expect(f.text()).toMatch(/Granite 4\.0 micro\s+12/);
+  });
+
+  it('stops with a plain sentence when the token is refused', async () => {
+    const f = fake();
+    f.deps.fetchImpl = (async () => failure(401, 10000)) as typeof fetch;
+    expect(await run(f.deps)).toBe(1);
+    expect(f.text()).toMatch(/Workers AI is not set up/);
+    expect(f.text()).not.toMatch(LEAKS);
+  });
+
+  it('takes the token and account id from the environment only', async () => {
+    const missing = fake({ env: {} });
+    expect(await run(missing.deps)).toBe(1);
+    expect(missing.text()).toMatch(/Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN/);
+    const arg = fake({ args: ['backup.json', '--token', 'secret'] });
+    expect(await run(arg.deps)).toBe(1);
+    expect(arg.text()).toMatch(/Usage:/);
+    expect(arg.text()).not.toMatch(LEAKS);
+    expect(missing.requests.length + arg.requests.length).toBe(0);
+  });
+
+  it('never prints what is in a broken file', async () => {
+    const f = fake({ file: 'secret title {' });
+    expect(await run(f.deps)).toBe(1);
+    expect(f.text()).not.toMatch(LEAKS);
+  });
+
+  it('takes --links, and lowers it to stay within the free neurons', async () => {
+    const few = fake({ args: ['--links', '4', 'backup.json'] });
+    await run(few.deps);
+    expect(few.requests.filter((r) => r.body.messages)).toHaveLength(12);
+
+    const big = backup();
+    big.links = [];
+    for (let i = 0; i < 1500; i++) big.links.push(link('cook' + i, 'fc', i), link('gym' + i, 'fg', i));
+    const f = fake({ args: ['backup.json', '--links', '3000'], answer: 'no', file: JSON.stringify(big) });
+    await run(f.deps);
+    expect(f.text()).toMatch(/more than the free 10,000 neurons/);
+    const estimate = Number(f.text().match(/about ([\d,]+) neurons/)![1].replace(/,/g, ''));
+    expect(estimate).toBeLessThanOrEqual(10_000);
+  });
+});
+
+it('loads with plain node', () => {
+  const script = fileURLToPath(new URL('./ai-eval.ts', import.meta.url));
+  let failed: { status: number; stdout: string } | null = null;
+  try {
+    execFileSync(process.execPath, [script], { encoding: 'utf8', env: {}, stdio: 'pipe' });
+  } catch (e) {
+    failed = e as { status: number; stdout: string };
+  }
+  expect(failed?.status).toBe(1);
+  expect(failed?.stdout).toMatch(/Usage:/);
+});

@@ -32,6 +32,7 @@
     "supabase/functions/_shared",
     "supabase/functions/_server",
     "supabase/tests",
+    "scripts",
     "vite.config.ts"
   ],
   "exclude": [
