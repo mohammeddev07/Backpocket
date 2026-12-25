@@ -323,6 +323,7 @@ as $$
   delete from public.ai_jobs j using held where j.id = held.id;
 $$;
 
+-- Five retries: the sixth counted failure is final.
 create function public.delay_ai_jobs(
   p_worker uuid,
   p_ids bigint[],
@@ -345,7 +346,7 @@ as $$
   update public.ai_jobs j
   set run_after = p_run_after,
       attempts = held.attempts,
-      failed_at = case when held.attempts >= 5 then now() end,
+      failed_at = case when held.attempts >= 6 then now() end,
       last_error = left(p_error, 500),
       leased_until = null,
       worker = null

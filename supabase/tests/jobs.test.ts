@@ -369,16 +369,16 @@ describe('working through the queue', () => {
     expect(await claim(W1, 50, user)).toEqual([]);
   });
 
-  it('the fifth failure marks the job failed', async () => {
+  it('five failures can be retried, the sixth marks the job failed', async () => {
     const user = await person();
     const id = await save(user);
-    for (let i = 1; i <= 5; i++) {
+    for (let i = 1; i <= 6; i++) {
       const [job] = await claim(W1);
       expect(job).toMatchObject({ attempts: i - 1 });
       await delay(W1, [job!.id], ago(1000), true, `failure ${i}`);
       const [after] = await jobs(user);
       expect(after).toMatchObject({ attempts: i, worker: null, leased_until: null, last_error: `failure ${i}` });
-      expect(after!.failed_at === null).toBe(i < 5);
+      expect(after!.failed_at === null).toBe(i < 6);
     }
     expect(await claim(W1)).toEqual([]);
     await edit(user, id, `note = 'try again'`);
@@ -389,7 +389,7 @@ describe('working through the queue', () => {
     const user = await person();
     await save(user);
     const until = '2099-01-01T00:00:00.000Z';
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 7; i++) {
       const [job] = await claim(W1);
       await delay(W1, [job!.id], until, false);
       expect(await jobs(user)).toMatchObject([{ attempts: 0, failed_at: null, worker: null, run_after: new Date(until) }]);
