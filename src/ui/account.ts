@@ -30,10 +30,7 @@ export function onAccountChange(fn: AccountListener): void { accountListeners.pu
 const connectedListeners: Array<(u: AuthUser) => void> = [];
 /** Runs each time this device's saves have been connected to the signed-in account. */
 export function onAccountConnected(fn: (u: AuthUser) => void): void { connectedListeners.push(fn); }
-/** Whose saves this tab has in memory; null for a guest's. */
-let savesOf: string | null = null;
 function connectedTo(u: AuthUser): void {
-  savesOf = u.id;
   if (currentUser()?.id !== u.id) return; // connectAccount goes on with who is signed in now
   setAccountLink(u.id);
   setTimeout(() => connectedListeners.forEach((fn) => fn(u)), 250);
@@ -183,14 +180,30 @@ function askUpload(localCount: number, added: number, skipped: number): Promise<
 }
 
 /** Another tab changed whose saves this device holds, so what's in memory here is older. */
-async function reloadSaves(linked: string | null): Promise<void> {
-  stopSync('signed-out'); // it would take the new outbox for the old saves
+async function reloadSaves(): Promise<void> {
+  stopSync('signed-out');
+  setAccountLink(null);
   setSyncState({ status: 'syncing', message: 'Connecting your account…' });
-  store.trackOutbox = !!linked;
   // Runs before the re-render, which stays in the current view.
   const leave = store.subscribe(() => { if (view.mode === 'folder' && !store.folder(view.folderId)) go('all'); });
   try { await store.reload(); } finally { leave(); }
-  savesOf = linked;
+}
+
+/** This tab tried to write or sync the saves of an account this device no longer holds. */
+async function accountMoved(lost: 'save' | 'change' | null): Promise<void> {
+  if (lost === 'save') showToast('Not saved. The account on this device was changed in another tab, so this page was out of date. Please save it again.', false, undefined, 10_000);
+  else if (lost) showToast('The account on this device was changed in another tab. Changes made here since then were not saved.', false, undefined, 6000);
+  try {
+    const linked = await linkedUserId();
+    // Connecting checks for this itself, and store.owner is right again after the first of several refusals.
+    if (connecting || linked === store.owner) return;
+    const u = currentUser();
+    if (u && u.id === linked) { await connectAccount(u); return; }
+    // The sign-in or sign-out that goes with it reaches this tab by itself. Until
+    // then `u` may be the last person, who must not be connected again.
+    await reloadSaves();
+    if (!connecting) stopSync(store.owner ? 'signed-out' : 'local');
+  } catch (e) { store.onPersistError(e); }
 }
 
 let connecting = false;
@@ -203,21 +216,19 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
   // While a question was open here, another tab may have signed out or
   // switched. That sign-in found this one still busy, so it starts now.
   const now = currentUser();
-  if (now?.id !== u.id) {
-    const linked = await linkedUserId();
-    if (connecting || currentUser()?.id !== now?.id) return;
-    stopSync(linked ? 'signed-out' : 'local');
-  } else if (!overtaken) return;
+  if (now?.id !== u.id) stopSync(store.owner ? 'signed-out' : 'local');
+  else if (!overtaken) return;
   if (now) await connectAccount(now);
 }
 
 /** Returns true if the account or the saves here changed meanwhile, and it stopped without acting. */
 async function linkAccount(u: AuthUser, forcePrompt: boolean): Promise<boolean> {
+  let linked = store.owner;
+  const overtaken = async () => (await linkedUserId()) !== linked || currentUser()?.id !== u.id;
   try {
-    const linked = await linkedUserId();
-    const overtaken = async () => (await linkedUserId()) !== linked || currentUser()?.id !== u.id;
-    if (savesOf !== linked) await reloadSaves(linked);
-    if (currentUser()?.id !== u.id) return true;
+    if (await linkedUserId() !== linked) await reloadSaves();
+    linked = store.owner;
+    if (await overtaken()) return true;
     if (linked === u.id && !forcePrompt) {
       startSync(u.id);
       connectedTo(u);
@@ -285,7 +296,7 @@ async function linkAccount(u: AuthUser, forcePrompt: boolean): Promise<boolean> 
     go('all');
     connectedTo(u);
   } catch (e) {
-    if (currentUser()?.id !== u.id) return true;
+    if (await overtaken().catch(() => false)) return true;
     setSyncState({ status: 'error', message: (e as Error)?.message });
     setAccountLink(u.id, 'failed');
   }
@@ -306,16 +317,12 @@ async function onUser(u: AuthUser | null): Promise<void> {
   renderAccount(u);
   setAccountLink(null);
   accountListeners.forEach((fn) => fn(u));
-  if (!u) {
-    stopSync((await linkedUserId()) ? 'signed-out' : 'local');
-    return;
-  }
-  await connectAccount(u);
+  stopSync(store.owner ? 'signed-out' : 'local'); // it would go on for the last person
+  if (u) await connectAccount(u);
 }
 
 // ---- Sign out / delete ----
 async function forgetAccount(): Promise<void> {
-  savesOf = null;
   setAccountLink(null);
   await unlinkAccount();
 }
@@ -339,7 +346,7 @@ async function doSignOut(removeLocal: boolean): Promise<void> {
     byokKeyChanged();
     await store.db.vectorsClear().catch(() => {});
     await forgetAccount();
-    await store.replaceAll(freshInboxSnapshot());
+    await store.replaceAll(freshInboxSnapshot(), null);
     go('all');
     stopSync('local');
   }
@@ -390,7 +397,7 @@ async function deleteAccount(): Promise<void> {
     clearByokStorage();
     byokKeyChanged();
     await store.db.vectorsClear().catch(() => {});
-    await store.replaceAll(freshInboxSnapshot());
+    await store.replaceAll(freshInboxSnapshot(), null);
   }
   await signOut().catch(() => {});
   closeModal(byId('settingsModal'));
@@ -424,10 +431,8 @@ export async function initAccount(): Promise<void> {
   };
 
   installSyncTriggers();
-  // A device already linked to an account keeps queueing edits even while
-  // signed out, so they upload on the next sign-in.
-  savesOf = await linkedUserId();
-  if (savesOf) { store.trackOutbox = true; setSyncState({ status: 'signed-out' }); }
+  store.onAccountMoved = (lost) => void accountMoved(lost);
+  if (store.owner) setSyncState({ status: 'signed-out' });
 
   try {
     const u = await initAuth();

@@ -1,11 +1,10 @@
-import type { LocalDb, OutboxEntry } from './localStore';
+import { AccountMovedError, META_LINKED, type LocalDb, type OutboxEntry } from './localStore';
 import {
   DEFAULT_SETTINGS, type AnyRow, type Folder, type Kind, type Link, type Plan, type RowByKind, type Settings, type Snapshot,
 } from './types';
 
 export interface Change { kind: Kind | 'settings' | 'all'; ids: string[]; remote: boolean }
 type Listener = (c: Change) => void;
-interface HeldWrite { kind: Kind; rows: AnyRow[] }
 
 // In-memory copy of the local database. The UI reads from here synchronously
 // and every write goes to IndexedDB in the background (the same shape v1 had
@@ -15,13 +14,18 @@ export class Store {
   links = new Map<string, Link>();
   plans = new Map<string, Plan>();
   settings: Settings = { ...DEFAULT_SETTINGS };
-  /** Queue local writes for sync (only while signed in to a linked account). */
-  trackOutbox = false;
+  /** Whose saves are in memory here; null for a guest's. Every write checks that the database still holds the same. */
+  owner: string | null = null;
   onPersistError: (e: unknown) => void = () => {};
+  /**
+   * The database holds someone else's saves now, so nothing was written and
+   * memory is out of date. `lost` says what of the person's didn't make it.
+   */
+  onAccountMoved: (lost: 'save' | 'change' | null) => void = () => {};
   private listeners = new Set<Listener>();
   private _db: LocalDb | null = null;
-  /** Local writes made during `reload`, not in the database yet. */
-  private held: HeldWrite[] | null = null;
+  /** Counts local writes, so `reload` can tell that it missed one. */
+  private writes = 0;
 
   get db(): LocalDb {
     if (!this._db) throw new Error('store not initialised');
@@ -30,47 +34,23 @@ export class Store {
 
   async init(db: LocalDb): Promise<void> {
     this._db = db;
-    this.setSnapshot(await db.loadSnapshot());
-    const saved = await db.getMeta<Partial<Settings>>('settings');
-    this.settings = { ...DEFAULT_SETTINGS, ...(saved || {}) };
+    this.take(await db.load());
   }
 
-  /**
-   * Shows what another tab put in the database. Writes made here while it
-   * loads are saved on top of it, except changes to rows that are gone from
-   * it: those are the last person's, and must not reach the next account.
-   */
+  /** Shows what another tab put in the database. */
   async reload(): Promise<void> {
-    const old = new Set([...this.folders.keys(), ...this.links.keys(), ...this.plans.keys()]);
-    const settings = this.settings;
-    const held: HeldWrite[] = [];
-    this.held = held;
-    let replaced = false;
-    let fresh: Snapshot;
-    let saved: Partial<Settings> | undefined;
-    try {
-      [fresh, saved] = await Promise.all([this.db.loadSnapshot(), this.db.getMeta<Partial<Settings>>('settings')]);
-    } catch (e) {
-      if (held.length) this.onPersistError(e);
-      throw e;
-    } finally {
-      replaced = this.held !== held;
-      if (!replaced) this.held = null;
-    }
-    if (this.settings === settings) this.settings = { ...DEFAULT_SETTINGS, ...(saved || {}) };
-    if (replaced) return; // by an import, which is newer than what was read
-    this.setSnapshot(fresh);
-    const inbox = this.liveFolders().find((f) => f.isSystem)?.id;
-    // A new save may have been put in a folder that is gone now.
-    const rehome = (r: AnyRow): AnyRow => {
-      if ('parentId' in r) return this.folder(r.parentId) ? r : { ...r, parentId: null };
-      return this.folder(r.folderId) || !inbox ? r : { ...r, folderId: inbox };
-    };
-    for (const { kind, rows } of held) {
-      const map = this.map(kind);
-      this.write(kind, rows.filter((r) => map.has(r.id) || !old.has(r.id)).map(rehome) as never);
-    }
+    let seen: number;
+    let loaded: Awaited<ReturnType<LocalDb['load']>>;
+    // Again if something was written here meanwhile, which the read may have missed.
+    do { seen = this.writes; loaded = await this.db.load(); } while (seen !== this.writes);
+    this.take(loaded);
     this.emit({ kind: 'all', ids: [], remote: true });
+  }
+
+  private take({ snapshot, owner, settings }: Awaited<ReturnType<LocalDb['load']>>): void {
+    this.owner = owner;
+    this.setSnapshot(snapshot);
+    this.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   }
 
   private setSnapshot(s: Snapshot): void {
@@ -120,18 +100,20 @@ export class Store {
       // Strictly increasing, so last-write-wins can't tie with our own older edit.
       return { ...r, updatedAt: Math.max(now, (prev?.updatedAt ?? 0) + 1) } as RowByKind[K];
     });
+    const lost = stamped.some((r) => !map.has(r.id)) ? 'save' : 'change';
     for (const r of stamped) map.set(r.id, r);
-    if (this.held) {
-      this.held.push({ kind, rows: stamped });
-      this.emit({ kind, ids: stamped.map((r) => r.id), remote: false });
-      return stamped;
-    }
-    const outbox: OutboxEntry[] | undefined = this.trackOutbox
+    this.writes++;
+    // An account's edits are queued even while signed out, for the next sign-in.
+    const outbox: OutboxEntry[] | undefined = this.owner != null
       ? stamped.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: r.updatedAt }))
       : undefined;
-    this.db.putRows(kind, stamped, outbox).catch((e) => this.onPersistError(e));
+    this.db.putRows(this.owner, kind, stamped, outbox).catch((e) => this.writeFailed(e, lost));
     this.emit({ kind, ids: stamped.map((r) => r.id), remote: false });
     return stamped;
+  }
+
+  private writeFailed(e: unknown, lost: 'save' | 'change' | null): void {
+    if (e instanceof AccountMovedError) this.onAccountMoved(lost); else this.onPersistError(e);
   }
 
   patch<K extends Kind>(kind: K, id: string, patch: Partial<RowByKind[K]>): RowByKind[K] | undefined {
@@ -153,12 +135,14 @@ export class Store {
     this.write(kind, rows.map((r) => ({ ...r, deletedAt: null })) as never);
   }
 
-  /** Rows from the server: stored as-is (already stamped), never re-queued. */
+  /** Rows from the server: stored as-is (already stamped), never re-queued. A newer row another tab stored stays. */
   applyRemote<K extends Kind>(kind: K, rows: RowByKind[K][]): void {
     if (!rows.length) return;
     const map = this.map(kind);
     for (const r of rows) map.set(r.id, r);
-    this.db.putRows(kind, rows).catch((e) => this.onPersistError(e));
+    this.db.putRemote(this.owner, kind, rows)
+      .then((newer) => newer.forEach((r) => this.adopt(kind, r)))
+      .catch((e) => this.writeFailed(e, null));
     this.emit({ kind, ids: rows.map((r) => r.id), remote: true });
   }
 
@@ -170,15 +154,23 @@ export class Store {
     this.emit({ kind, ids: [row.id], remote: true });
   }
 
-  /** Replace everything (import "Replace", sign-out wipe, account switch), setting `meta` keys in the same step. */
-  async replaceAll(s: Snapshot, meta?: Record<string, unknown>): Promise<void> {
-    this.held = null;
+  /** Replace everything (sign-out wipe, account switch), and in the same step whose saves these are. */
+  async replaceAll(s: Snapshot, owner = this.owner): Promise<void> {
+    this.writes++;
+    this.owner = owner;
     this.setSnapshot(s);
-    await this.db.replaceSnapshot(s, meta);
+    await this.db.replaceSnapshot(s, { [META_LINKED]: owner });
     this.emit({ kind: 'all', ids: [], remote: false });
   }
 
+  /** The same saves now belong to someone else, or to nobody. */
+  async setOwner(owner: string | null): Promise<void> {
+    this.owner = owner;
+    await this.db.setMeta(META_LINKED, owner);
+  }
+
   setSettings(patch: Partial<Settings>): void {
+    this.writes++;
     this.settings = { ...this.settings, ...patch };
     this.db.setMeta('settings', this.settings).catch((e) => this.onPersistError(e));
     this.emit({ kind: 'settings', ids: [], remote: false });

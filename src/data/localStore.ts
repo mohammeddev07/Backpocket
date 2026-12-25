@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { AnyRow, Folder, Kind, Link, Ms, Plan, RowByKind, Snapshot } from './types';
+import type { AnyRow, Folder, Kind, Link, Ms, Plan, RowByKind, Settings, Snapshot } from './types';
 
 // The v2 local store: IndexedDB, one object store per table plus `meta`
 // (settings, migration flags, sync cursors), `outbox` (rows changed locally
@@ -36,11 +36,26 @@ interface BackpocketDB extends DBSchema {
 /** An outbox entry with its row as stored, which another tab may have written. */
 export interface QueuedRow { entry: OutboxEntry; row: AnyRow | undefined }
 
+/** Meta key: the account whose saves the database holds. Unset for a guest's. */
+export const META_LINKED = 'linkedUserId';
+
+/** Another tab changed whose saves the database holds, so nothing was written. */
+export class AccountMovedError extends Error {}
+
+/** `owner` in the write calls is whose saves the caller loaded: they throw AccountMovedError unless the database still holds those. */
 export interface LocalDb {
   /** false when IndexedDB couldn't be opened and data only lives in memory. */
   readonly persistent: boolean;
   loadSnapshot(): Promise<Snapshot>;
-  putRows<K extends Kind>(kind: K, rows: RowByKind[K][], outbox?: OutboxEntry[]): Promise<void>;
+  /** The rows, whose they are, and the settings, all as of the same moment. */
+  load(): Promise<{ snapshot: Snapshot; owner: string | null; settings: Partial<Settings> | undefined }>;
+  putRows<K extends Kind>(owner: string | null, kind: K, rows: RowByKind[K][], outbox?: OutboxEntry[]): Promise<void>;
+  /** Stores rows from the server, except where the stored row is newer. Returns those stored rows. */
+  putRemote<K extends Kind>(owner: string | null, kind: K, rows: RowByKind[K][]): Promise<RowByKind[K][]>;
+  /** Queues stored rows that aren't queued already. Returns how many were added. */
+  requeue(owner: string | null, kind: Kind, ids: string[]): Promise<number>;
+  /** Up to `limit` stored rows in id order, after the given id. */
+  page(kind: Kind, after: string, limit: number): Promise<AnyRow[]>;
   /** Atomically replaces every row (and sets the given meta keys). */
   replaceSnapshot(snapshot: Snapshot, meta?: Record<string, unknown>): Promise<void>;
   getMeta<T>(key: string): Promise<T | undefined>;
@@ -76,6 +91,13 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
     return memoryDb();
   }
 
+  /** One transaction for a write by a tab that loaded `owner`'s saves. */
+  const ownedTx = async (owner: string | null, kind: Kind) => {
+    const tx = db.transaction([kind, 'outbox', 'meta'] as Array<Kind | 'outbox' | 'meta'>, 'readwrite');
+    if (((await tx.objectStore('meta').get(META_LINKED)) ?? null) !== owner) throw new AccountMovedError();
+    return { tx, rows: tx.objectStore(kind), outbox: tx.objectStore('outbox') };
+  };
+
   return {
     persistent: true,
     async loadSnapshot() {
@@ -88,13 +110,48 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
       await tx.done;
       return { folders, links, plans };
     },
-    async putRows(kind, rows, outbox) {
-      const tx = db.transaction([kind, 'outbox'] as Array<Kind | 'outbox'>, 'readwrite');
-      const store = tx.objectStore(kind);
-      for (const r of rows) void store.put(r as never);
-      if (outbox) for (const e of outbox) void tx.objectStore('outbox').put(e);
+    async load() {
+      const tx = db.transaction([...KINDS, 'meta'] as Array<Kind | 'meta'>, 'readonly');
+      const [folders, links, plans, owner, settings] = await Promise.all([
+        tx.objectStore('folders').getAll(),
+        tx.objectStore('links').getAll(),
+        tx.objectStore('plans').getAll(),
+        tx.objectStore('meta').get(META_LINKED),
+        tx.objectStore('meta').get('settings'),
+      ]);
       await tx.done;
+      return { snapshot: { folders, links, plans }, owner: (owner as string | null | undefined) ?? null, settings: settings as Partial<Settings> | undefined };
     },
+    async putRows(owner, kind, rows, outbox) {
+      const own = await ownedTx(owner, kind);
+      for (const r of rows) void own.rows.put(r as never);
+      if (outbox) for (const e of outbox) void own.outbox.put(e);
+      await own.tx.done;
+    },
+    async putRemote(owner, kind, rows) {
+      const own = await ownedTx(owner, kind);
+      const newer: typeof rows = [];
+      await Promise.all(rows.map(async (r) => {
+        const cur = await own.rows.get(r.id) as typeof r | undefined;
+        if (cur && cur.updatedAt > r.updatedAt) newer.push(cur); else await own.rows.put(r as never);
+      }));
+      await own.tx.done;
+      return newer;
+    },
+    async requeue(owner, kind, ids) {
+      const own = await ownedTx(owner, kind);
+      let added = 0;
+      for (const id of ids) {
+        const key = kind + ':' + id;
+        const row = await own.rows.get(id);
+        if (!row || await own.outbox.get(key)) continue;
+        await own.outbox.put({ key, kind, id, at: row.updatedAt });
+        added++;
+      }
+      await own.tx.done;
+      return added;
+    },
+    page: (kind, after, limit) => db.getAll(kind, IDBKeyRange.lowerBound(after, true), limit),
     async replaceSnapshot(snapshot, meta) {
       const tx = db.transaction([...KINDS, 'meta'] as Array<Kind | 'meta'>, 'readwrite');
       for (const k of KINDS) {
@@ -157,10 +214,24 @@ export function memoryDb(): LocalDb {
         plans: [...rows.plans.values()] as Plan[],
       };
     },
-    async putRows(kind, list, ob) {
+    async load() {
+      return { snapshot: await this.loadSnapshot(), owner: (meta.get(META_LINKED) as string | null | undefined) ?? null, settings: meta.get('settings') as Partial<Settings> | undefined };
+    },
+    // Only this tab sees this memory, so nobody else can have changed its owner or its rows.
+    async putRows(_owner, kind, list, ob) {
       for (const r of list) rows[kind].set(r.id, structuredClone(r));
       if (ob) for (const e of ob) outbox.set(e.key, e);
     },
+    async putRemote(_owner, kind, list) {
+      for (const r of list) rows[kind].set(r.id, structuredClone(r));
+      return [];
+    },
+    async requeue(_owner, kind, ids) {
+      const add = ids.filter((id) => rows[kind].has(id) && !outbox.has(kind + ':' + id));
+      for (const id of add) outbox.set(kind + ':' + id, { key: kind + ':' + id, kind, id, at: (rows[kind].get(id) as AnyRow).updatedAt });
+      return add.length;
+    },
+    async page() { return []; }, // for repairing what an older version stored, and nothing is stored here
     async replaceSnapshot(s, m) {
       for (const k of KINDS) { rows[k].clear(); for (const r of s[k]) rows[k].set(r.id, structuredClone(r)); }
       if (m) for (const [k, v] of Object.entries(m)) meta.set(k, v);

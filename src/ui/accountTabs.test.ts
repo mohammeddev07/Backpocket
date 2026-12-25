@@ -12,7 +12,7 @@ const person = (id: string): AuthUser => ({ id, email: id + '@example.com', name
 const ann = person('ann');
 const bob = person('bob');
 const auth = vi.hoisted(() => ({ user: null as unknown, tell: (_u: unknown): unknown => undefined, signOuts: 0 }));
-const net = vi.hoisted(() => ({ uploads: [] as Array<{ kind: string; as: string; row: Record<string, unknown> }> }));
+const net = vi.hoisted(() => ({ fail: false, beforeFail: null as null | (() => Promise<void>), uploads: [] as Array<{ kind: string; as: string; row: Record<string, unknown> }> }));
 
 vi.mock('../config', async (original) => ({ ...(await original<object>()), CLOUD_CONFIGURED: true }));
 vi.mock('../cloud/auth', () => ({
@@ -31,7 +31,10 @@ vi.mock('../cloud/supabase', () => {
         for (const row of rows) net.uploads.push({ kind, as: (auth.user as AuthUser | null)?.id ?? '', row });
         return { error: null };
       },
-      then: (done: (v: unknown) => void) => done({ data: asked.map((id) => ({ id })), error: null }),
+      then: async (done: (v: unknown) => void) => {
+        if (net.fail) await net.beforeFail?.();
+        done(net.fail ? { data: null, error: new Error('Failed to fetch') } : { data: asked.map((id) => ({ id })), error: null });
+      },
     };
     return q;
   };
@@ -45,7 +48,8 @@ vi.mock('./view', async (original) => {
   const real = await original<typeof import('./view')>();
   return { ...real, go: vi.fn(real.go) };
 });
-vi.mock('./toast', () => ({ showToast: () => {} }));
+const toasts = vi.hoisted(() => [] as string[]);
+vi.mock('./toast', () => ({ showToast: (text: string) => { toasts.push(text); } }));
 
 const wait = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const folder = (id: string, p: Partial<Folder> = {}): Folder => ({
@@ -69,8 +73,7 @@ let other: LocalDb;
 /** What another tab does when someone signs in there and their saves replace the ones here. */
 async function otherTabHolds(id: string | null, saves: Snapshot): Promise<void> {
   await other.outboxClear();
-  await other.replaceSnapshot(saves);
-  await other.setMeta('linkedUserId', id);
+  await other.replaceSnapshot(saves, { linkedUserId: id });
 }
 
 /** Opens the app as main.ts does, on the Daily Queue. `ready` resolves once the account is connected. */
@@ -87,7 +90,7 @@ async function load() {
   account.onAccountChange((u) => void access.refreshAiAccess(u));
   v.go('queue');
   vi.mocked(v.go).mockClear();
-  const loads = vi.spyOn(store.db, 'loadSnapshot');
+  const loads = vi.spyOn(store.db, 'load');
   stop = () => sync.stopSync('signed-out');
   return { store, view: v.view, go: vi.mocked(v.go), access, sync, loads, ready: account.initAccount() };
 }
@@ -104,6 +107,9 @@ beforeEach(async () => {
   auth.user = null;
   auth.signOuts = 0;
   net.uploads = [];
+  net.fail = false;
+  net.beforeFail = null;
+  toasts.length = 0;
   dbName = 'tabs-' + ++dbCount;
   const { openLocalDb } = await import('../data/localStore');
   other = await openLocalDb(dbName);
@@ -127,7 +133,7 @@ it('an edit made right after a load still syncs', async () => {
   await otherTabHolds('ann', savesFor('ann'));
   auth.user = ann;
   const app = await load();
-  await vi.waitFor(() => expect(app.store.trackOutbox).toBe(true));
+  expect(app.store.owner).toBe('ann');
   app.store.patch('links', 'ann-link', { title: 'Edited early' });
   await app.ready;
   await vi.waitFor(() => expect(uploaded('ann-link').at(-1)?.row.title).toBe('Edited early'), AFTER_DEBOUNCE);
@@ -142,7 +148,7 @@ it('when another tab switched the account, this tab shows the new saves, stays w
   await app.ready;
   app.view.query = 'typed';
   await otherTabHolds('bob', savesFor('bob'));
-  await other.putRows('links', [link('bob-new', 'bob')], [{ key: 'links:bob-new', kind: 'links', id: 'bob-new', at: 1 }]);
+  await other.putRows('bob', 'links', [link('bob-new', 'bob')], [{ key: 'links:bob-new', kind: 'links', id: 'bob-new', at: 1 }]);
   tell(bob);
   await vi.waitFor(() => expect(app.access.aiMode()).toBe('on'));
   expect(app.store.liveLinks().map((l) => l.id).sort()).toEqual(['bob-link', 'bob-new']);
@@ -165,40 +171,115 @@ it('leaves a folder the new account does not have', async () => {
   expect(app.view.mode).toBe('all');
 });
 
-it('edits made while the new saves load are kept, except to the last person\'s saves', async () => {
-  const shared = link('shared', 'ann');
-  const before = savesFor('ann');
-  before.links.push(shared);
-  await otherTabHolds('ann', before);
+it('a save made while the new saves load is refused and says so', async () => {
+  await otherTabHolds('ann', savesFor('ann'));
   auth.user = ann;
   const app = await load();
   await app.ready;
-  const after = savesFor('bob');
-  after.links.push({ ...shared, folderId: 'bob', updatedAt: 5 });
-  await otherTabHolds('bob', after);
-
+  await otherTabHolds('bob', savesFor('bob'));
   let open!: () => void;
   const gate = new Promise<void>((r) => { open = r; });
-  app.loads.mockImplementation(async () => { const s = await other.loadSnapshot(); await gate; return s; });
+  app.loads.mockImplementation(async () => { const s = await other.load(); await gate; return s; });
   tell(bob);
   await vi.waitFor(() => expect(app.loads).toHaveBeenCalled());
-  await wait(10);
   app.store.write('links', [link('just-saved', 'ann-trips')]);
-  app.store.write('folders', [folder('just-made', { parentId: 'ann-trips' })]);
-  app.store.patch('links', 'just-saved', { note: 'and a note' });
-  app.store.patch('links', 'shared', { title: 'Edited meanwhile' });
   app.store.patch('links', 'ann-link', { title: 'Private to Ann' });
   open();
-
-  await vi.waitFor(() => expect(uploaded('just-saved').length && uploaded('shared').length && uploaded('just-made').length).toBeTruthy(), AFTER_DEBOUNCE);
+  await vi.waitFor(() => expect(app.access.aiMode()).toBe('on'));
   await wait(20);
-  expect(app.store.link('just-saved')).toMatchObject({ folderId: 'bob', note: 'and a note' });
-  expect(app.store.folder('just-made')!.parentId).toBeNull();
-  expect(uploaded('shared').at(-1)!.row.title).toBe('Edited meanwhile');
-  expect(uploaded('ann-link')).toEqual([]);
-  const stored = await other.loadSnapshot();
-  expect(stored.links.map((l) => l.id).sort()).toEqual(['bob-link', 'just-saved', 'shared']);
+  expect(toasts.filter((t) => t.startsWith('Not saved'))).toHaveLength(1);
+  expect(app.store.liveLinks().map((l) => l.id)).toEqual(['bob-link']);
+  expect((await other.loadSnapshot()).links.map((l) => l.id)).toEqual(['bob-link']);
   expect(await other.outboxAll()).toEqual([]);
+});
+
+/** Bob signs in here but the download fails, so this tab still has Ann's saves. Then another tab switches to Bob. */
+async function failedSwitch() {
+  await otherTabHolds('ann', savesFor('ann'));
+  auth.user = ann;
+  const app = await load();
+  await app.ready;
+  tell(null);
+  net.fail = true;
+  tell(bob);
+  await vi.waitFor(() => expect(app.sync.syncState().status).toBe('error'));
+  net.fail = false;
+  expect(app.store.link('ann-link')).toBeDefined();
+  await otherTabHolds('bob', savesFor('bob'));
+  return app;
+}
+
+it('after a failed switch here and a finished one in another tab, a save is refused, explained, and the new saves load', async () => {
+  const app = await failedSwitch();
+  app.store.write('links', [link('ann-secret', 'ann-trips')]);
+  await vi.waitFor(() => expect(app.access.aiMode()).toBe('on'));
+  expect(toasts.filter((t) => t.startsWith('Not saved'))).toHaveLength(1);
+  expect(app.store.liveLinks().map((l) => l.id)).toEqual(['bob-link']);
+  await app.sync.syncNow();
+  expect((await other.loadSnapshot()).links.map((l) => l.id)).toEqual(['bob-link']);
+  expect(net.uploads).toEqual([]);
+  // And this tab works for Bob from here on.
+  app.store.write('links', [link('bobs-own', 'bob')]);
+  await app.sync.syncNow();
+  expect(uploaded('bobs-own')).toMatchObject([{ as: 'bob', row: { user_id: 'bob' } }]);
+});
+
+it('a background change to an old save is refused too, and does not claim a save was lost', async () => {
+  const app = await failedSwitch();
+  app.store.patch('links', 'ann-link', { thumbnailUrl: 'https://x.example/t.png' });
+  await vi.waitFor(() => expect(app.access.aiMode()).toBe('on'));
+  expect(toasts.some((t) => t.startsWith('Not saved'))).toBe(false);
+  expect(toasts).toHaveLength(1);
+  expect((await other.loadSnapshot()).links.map((l) => l.id)).toEqual(['bob-link']);
+  expect(await other.outboxAll()).toEqual([]);
+});
+
+it('a download that fails after another tab finished the switch loads the new saves', async () => {
+  await otherTabHolds('ann', savesFor('ann'));
+  auth.user = ann;
+  const app = await load();
+  await app.ready;
+  tell(null);
+  net.fail = true;
+  net.beforeFail = () => otherTabHolds('bob', savesFor('bob'));
+  tell(bob);
+  await vi.waitFor(() => expect(app.access.aiMode()).toBe('on'));
+  expect(app.store.liveLinks().map((l) => l.id)).toEqual(['bob-link']);
+});
+
+it('a save made while "Switch accounts?" is open, after another tab switched, is refused', async () => {
+  await otherTabHolds('ann', savesFor('ann'));
+  await other.putRows('ann', 'links', [link('ann-unsent', 'ann')], [{ key: 'links:ann-unsent', kind: 'links', id: 'ann-unsent', at: 1 }]);
+  auth.user = bob;
+  const app = await load();
+  await vi.waitFor(() => expect(shown('confirmModal')).toBe(true));
+  await otherTabHolds('bob', savesFor('bob'));
+  app.store.write('links', [link('ann-secret', 'ann')]);
+  await vi.waitFor(() => expect(toasts.some((t) => t.startsWith('Not saved'))).toBe(true));
+  expect((await other.loadSnapshot()).links.map((l) => l.id)).toEqual(['bob-link']);
+  click('confirmOkBtn');
+  await vi.waitFor(() => expect(app.access.aiMode()).toBe('on'));
+  expect(app.store.liveLinks().map((l) => l.id)).toEqual(['bob-link']);
+  expect(net.uploads).toEqual([]);
+});
+
+it('a tab that has not heard of the switch shows the new saves without switching back', async () => {
+  await otherTabHolds('ann', savesFor('ann'));
+  auth.user = ann;
+  const app = await load();
+  await app.ready;
+  await vi.waitFor(() => expect(app.sync.syncState().status).toBe('synced'));
+  await otherTabHolds('bob', savesFor('bob'));
+  await app.sync.syncNow();
+  await vi.waitFor(() => expect(app.store.liveLinks().map((l) => l.id)).toEqual(['bob-link']));
+  await wait(20);
+  expect(app.access.aiReady()).toBe(false);
+  expect(app.sync.syncState()).toMatchObject({ status: 'signed-out', message: undefined });
+  expect(await other.getMeta('linkedUserId')).toBe('bob');
+  expect(toasts).toEqual([]);
+  tell(bob);
+  await vi.waitFor(() => expect(app.access.aiMode()).toBe('on'));
+  expect(net.uploads).toEqual([]);
 });
 
 it('saves another tab removed are not offered to the next account', async () => {
@@ -262,7 +343,7 @@ it('an upload answered after another tab already connected the same account is n
 
 it.each(['confirmOkBtn', 'confirmCancelBtn'])('an old "Switch accounts?" (%s) neither signs the new person out nor touches their saves', async (answer) => {
   await otherTabHolds('ann', savesFor('ann'));
-  await other.putRows('links', [link('ann-unsent', 'ann')], [{ key: 'links:ann-unsent', kind: 'links', id: 'ann-unsent', at: 1 }]);
+  await other.putRows('ann', 'links', [link('ann-unsent', 'ann')], [{ key: 'links:ann-unsent', kind: 'links', id: 'ann-unsent', at: 1 }]);
   auth.user = person('cat');
   const app = await load();
   await vi.waitFor(() => expect(shown('confirmModal')).toBe(true));

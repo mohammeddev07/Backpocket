@@ -34,8 +34,7 @@ vi.mock('../data/sync', async (original) => {
     ...real, startSync: () => {}, installSyncTriggers: () => {},
     fetchAccount: async () => { await net.gate; if (net.down) throw new Error('offline'); return { snapshot: { folders: [], links: [], plans: [] }, cursors: {} }; },
     adoptAccount: async (uid: string, a: { snapshot: never }, merge?: { merged: never }) => {
-      await store.replaceAll(merge ? merge.merged : a.snapshot);
-      await store.db.setMeta('linkedUserId', uid);
+      await store.replaceAll(merge ? merge.merged : a.snapshot, uid);
     },
   };
 });
@@ -72,8 +71,7 @@ beforeEach(async () => {
   byId('uploadModal').classList.remove('show');
   localStorage.clear();
   setByokKey('AIzaSyA123456789012345678901234');
-  await store.replaceAll(freshInboxSnapshot(1, 'inbox'));
-  await store.db.setMeta('linkedUserId', null);
+  await store.replaceAll(freshInboxSnapshot(1, 'inbox'), null);
   await wait(260);
   connected.mockClear();
 });
@@ -101,6 +99,8 @@ it('after an account switch, nothing is ready while the last person\'s saves are
   expect(store.liveLinks()).toHaveLength(1);
   expect(ready()).toBe(false);
   open();
+  await vi.waitFor(() => expect(byId('confirmModal').classList.contains('show')).toBe(true));
+  byId('confirmOkBtn').click(); // the unsynced save
   await vi.waitFor(() => expect(ready()).toBe(true));
   expect(store.liveLinks()).toHaveLength(0);
 });
@@ -144,13 +144,10 @@ it('a connection that fails says so instead of guessing', async () => {
 it('a tab still showing old saves reloads them when another tab switched the account', async () => {
   save();
   await wait(5);
-  const db = store.db;
-  const theirs = vi.spyOn(db, 'loadSnapshot').mockResolvedValue(freshInboxSnapshot(1, 'bob-inbox'));
-  await db.setMeta('linkedUserId', 'bob');
+  await store.db.replaceSnapshot(freshInboxSnapshot(1, 'bob-inbox'), { linkedUserId: 'bob' });
   go.mockClear();
   signIn(bob);
   await vi.waitFor(() => expect(ready()).toBe(true));
   expect(store.liveLinks()).toHaveLength(0);
   expect(go).not.toHaveBeenCalled();
-  theirs.mockRestore();
 });
