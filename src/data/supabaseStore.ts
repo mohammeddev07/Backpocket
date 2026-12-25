@@ -22,6 +22,11 @@ export function msFromIso(s: string | null | undefined): number | null {
 
 type ServerRow = Record<string, unknown>;
 
+/** Shortens text to a column limit. Postgres counts code points, so an emoji is one character. */
+function cut<T extends string | null>(text: T, max: number): T {
+  return text && text.length > max ? ([...(text as string)].slice(0, max).join('') as T) : text;
+}
+
 export function toServer<K extends Kind>(kind: K, row: RowByKind[K], userId: string): ServerRow {
   const base = {
     id: row.id, user_id: userId,
@@ -29,19 +34,21 @@ export function toServer<K extends Kind>(kind: K, row: RowByKind[K], userId: str
   };
   if (kind === 'folders') {
     const f = row as Folder;
-    return { ...base, parent_id: f.parentId, name: f.name.slice(0, 200) || 'Untitled', color: f.color, is_system: f.isSystem, position: f.position };
+    return { ...base, parent_id: f.parentId, name: cut(f.name, 200) || 'Untitled', color: f.color, is_system: f.isSystem, position: f.position };
   }
   if (kind === 'links') {
     const l = row as Link;
     return {
       ...base, folder_id: l.folderId, url: l.url, normalized_url: normalizeUrl(l.url), platform: l.platform,
-      title: l.title, title_source: l.titleSource, note: l.note, shared_text: l.sharedText,
-      thumbnail_url: l.thumbnailUrl, tags: l.tags, status: l.status, favorite: !!l.favorite, opened_at: iso(l.openedAt), ai_meta: l.aiMeta,
+      title: cut(l.title, 1000), title_source: l.titleSource, note: cut(l.note, 5000), shared_text: cut(l.sharedText, 5000),
+      // A shortened URL would only be a broken one.
+      thumbnail_url: l.thumbnailUrl && l.thumbnailUrl.length > 4000 ? null : l.thumbnailUrl,
+      tags: l.tags.slice(0, 50), status: l.status, favorite: !!l.favorite, opened_at: iso(l.openedAt), ai_meta: l.aiMeta,
     };
   }
   const p = row as Plan;
   return {
-    ...base, folder_id: p.folderId, title: p.title, summary: p.summary, model: p.model,
+    ...base, folder_id: p.folderId, title: cut(p.title, 300), summary: cut(p.summary, 4000), model: p.model,
     items: p.items.map((it) => ({ id: it.id, text: it.text, done: it.done, link_ids: it.linkIds })),
   };
 }
@@ -78,7 +85,8 @@ export function fromServer<K extends Kind>(kind: K, r: ServerRow): RowByKind[K] 
   } satisfies Plan as RowByKind[K];
 }
 
-const CHUNK = 200;
+/** Most rows in one upload. */
+export const CHUNK = 200;
 
 export async function upsertRows<K extends Kind>(sb: SupabaseClient, kind: K, rows: RowByKind[K][], userId: string): Promise<void> {
   for (let i = 0; i < rows.length; i += CHUNK) {
@@ -86,6 +94,29 @@ export async function upsertRows<K extends Kind>(sb: SupabaseClient, kind: K, ro
     const { error } = await sb.from(kind).upsert(chunk, { onConflict: 'id' });
     if (error) throw error;
   }
+}
+
+/** Which of these ids the server already has, to tell edits from new rows. */
+export async function knownIds(sb: SupabaseClient, kind: Kind, ids: string[]): Promise<Set<string>> {
+  const PAGE = 100; // the ids travel in the URL, which has a length limit
+  const known = new Set<string>();
+  for (let i = 0; i < ids.length; i += PAGE) {
+    const { data, error } = await sb.from(kind).select('id').in('id', ids.slice(i, i + PAGE));
+    if (error) throw error;
+    for (const r of data || []) known.add(String(r.id));
+  }
+  return known;
+}
+
+/** Which account limit refused a write: too many rows stored, or too many changes today. */
+export function isLimitError(e: unknown): 'rows' | 'changes' | null {
+  const code = (e as { code?: string } | null)?.code;
+  return code === 'BP001' ? 'rows' : code === 'BP002' ? 'changes' : null;
+}
+
+/** True when a row broke a column rule (e.g. a URL that is too long), so sending it again won't help. */
+export function isInvalidRow(e: unknown): boolean {
+  return (e as { code?: string } | null)?.code === '23514';
 }
 
 /**

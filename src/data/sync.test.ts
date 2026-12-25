@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // In-memory stand-in for Supabase/PostgREST with the same last-write-wins
 // rule as the bp_sync_row trigger (older updated_at is ignored; a newer one
@@ -17,6 +17,10 @@ class FakeServer {
   /** One-shot callbacks, to act while a request is in flight. */
   onUpsert: (() => void) | null = null;
   onRpc: (() => void) | null = null;
+  /** Error code for a batch the server would refuse; nothing in it is written. */
+  refuse: ((table: string, rows: Row[]) => string | null) | null = null;
+  upserts: Array<{ table: string; ids: string[] }> = [];
+  lookups = 0;
   write(table: string, row: Row): void {
     const t = this.tables[table];
     const cur = t.get(row.id);
@@ -49,8 +53,12 @@ class FakeServer {
     }
     let since: string | null = null;
     let limit = 1000;
+    let only: string[] | null = null;
     const builder = {
       upsert(rows: Row[]) {
+        server.upserts.push({ table, ids: rows.map((r) => r.id) });
+        const code = server.refuse?.(table, rows);
+        if (code) return Promise.resolve({ error: { code, message: 'raw database error' } });
         rows.forEach((r) => server.write(table, r));
         const hook = server.onUpsert; server.onUpsert = null; hook?.();
         return Promise.resolve({ error: null });
@@ -58,11 +66,12 @@ class FakeServer {
       select() { return builder; },
       order() { return builder; },
       limit(n: number) { limit = n; return builder; },
+      in(_col: string, ids: string[]) { server.lookups++; only = ids; return builder; },
       gte(_col: string, v: string) { since = v; return builder; },
       then(resolve: (v: { data: Row[]; error: null }) => void) {
         server.reads.range++;
         const data = [...server.tables[table].values()]
-          .filter((r) => !since || String(r.synced_at) >= since)
+          .filter((r) => (!since || String(r.synced_at) >= since) && (!only || only.includes(r.id)))
           .sort((a, b) => String(a.synced_at).localeCompare(String(b.synced_at)))
           .slice(0, limit);
         resolve({ data, error: null });
@@ -76,9 +85,9 @@ vi.mock('../cloud/supabase', () => ({ getSupabase: async () => server }));
 
 const { store } = await import('./store');
 const { openLocalDb } = await import('./localStore');
-const { adoptAccount, backoffDelay, fetchAccount, pollDelay, startSync, stopSync, syncNow } = await import('./sync');
+const { adoptAccount, backoffDelay, fetchAccount, pollDelay, startSync, stopSync, syncNow, syncState } = await import('./sync');
 const { freshInboxSnapshot } = await import('./migrate');
-const { fromServer, toServer } = await import('./supabaseStore');
+const { fromServer, isLimitError, toServer } = await import('./supabaseStore');
 
 const USER = '99999999-9999-4999-8999-999999999999';
 const LINK_ID = '11111111-1111-4111-8111-111111111111';
@@ -230,6 +239,244 @@ describe('sync engine', () => {
   it('favorite maps both ways, and rows saved before Favorites go up as false', () => {
     expect(toServer('links', link(), USER).favorite).toBe(false);
     expect(fromServer('links', toServer('links', link({ favorite: true }), USER)).favorite).toBe(true);
+  });
+});
+
+describe('storage limits', () => {
+  const FULL = 'Your account is full. Delete some saves to make room.';
+  const TOO_MANY = 'Too many changes today. Syncing will continue tomorrow.';
+  const NOT_SYNCED = 'Some changes could not be synced. They are safe on this device.';
+  const HOUR = 3_600_000;
+  const waiting = async () => (await store.db.outboxAll()).map((e) => e.id).sort();
+  const sent = () => server.upserts.flatMap((u) => u.ids);
+  const known = (id: string) => server.tables.links.has(id);
+  const newLinks = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => link({ id: `${prefix}-${i}` }));
+  /** Like the real limit: only new rows are refused, once the table holds `room` more links than now. */
+  const fullAfter = (room: number) => {
+    const live = () => [...server.tables.links.values()].filter((r) => r.deleted_at == null).length;
+    const cap = live() + room;
+    server.refuse = (table, rows) => {
+      if (table !== 'links') return null;
+      const added = rows.filter((r) => !known(r.id));
+      return added.length && live() + added.length > cap ? 'BP001' : null;
+    };
+  };
+
+  beforeEach(async () => {
+    await store.db.outboxClear();
+    startSync(USER); // forgets rows refused in the previous test
+    await syncNow();
+    await syncNow();
+    server.upserts = [];
+    server.lookups = 0;
+  });
+  afterEach(() => { server.refuse = null; vi.restoreAllMocks(); });
+
+  it('shortens text the server would refuse', () => {
+    const long = 'x'.repeat(6000);
+    const l = toServer('links', link({ title: long, note: long, sharedText: long, tags: Array.from({ length: 60 }, (_, i) => 't' + i) }), USER);
+    expect([l.title, l.note, l.shared_text].map((v) => String(v).length)).toEqual([1000, 5000, 5000]);
+    expect(l.tags).toHaveLength(50);
+    const plan = { id: 'p', folderId: USER, title: long, summary: long, items: [], model: '', createdAt: 1, updatedAt: 1, deletedAt: null };
+    const p = toServer('plans', plan, USER);
+    expect([p.title, p.summary].map((v) => String(v).length)).toEqual([300, 4000]);
+    expect(toServer('links', link({ title: null }), USER).title).toBeNull();
+  });
+
+  it('counts characters like Postgres and never cuts one in half', () => {
+    const title = (t: string) => toServer('links', link({ title: t }), USER).title;
+    expect(title('😀'.repeat(1000))).toBe('😀'.repeat(1000));
+    expect(title('a' + '😀'.repeat(1200))).toBe('a' + '😀'.repeat(999));
+    const folder = { id: 'f', parentId: null, name: 'a' + '😀'.repeat(250), color: '', isSystem: false, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null };
+    expect(toServer('folders', folder, USER).name).toBe('a' + '😀'.repeat(199));
+  });
+
+  it('drops a thumbnail URL over 4000 characters instead of shortening it', () => {
+    const thumb = (n: number) => toServer('links', link({ thumbnailUrl: 'u'.repeat(n) }), USER).thumbnail_url;
+    expect(thumb(4000)).toBe('u'.repeat(4000));
+    expect(thumb(4001)).toBeNull();
+  });
+
+  it('keeps the full text on this device when the shortened row comes back', async () => {
+    const title = 'y'.repeat(1500);
+    store.write('links', [link({ id: 'long', title })]);
+    await syncNow();
+    startSync(USER); // pulls everything again
+    await syncNow();
+    expect(server.tables.links.get('long')!.title).toBe('y'.repeat(1000));
+    expect(store.link('long')!.title).toBe(title);
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('recognises the limit errors', () => {
+    expect(['BP001', 'BP002', '23514'].map((code) => isLimitError({ code }))).toEqual(['rows', 'changes', null]);
+    expect(isLimitError(null)).toBeNull();
+  });
+
+  it('a full account still pulls changes, keeps its outbox and explains why', async () => {
+    server.write('links', toServer('links', link({ id: 'far', title: 'before', updatedAt: Date.now() }), USER) as Row);
+    await syncNow();
+    fullAfter(0);
+    store.write('links', [link({ id: 'no-room' })]);
+    const edit = (title: string, ms: number) => server.write('links', { ...server.tables.links.get('far')!, title, updated_at: new Date(Date.now() + ms).toISOString() });
+    edit('after', 1000);
+    await syncNow();
+    expect(store.link('far')!.title).toBe('after');
+    expect(await waiting()).toEqual(['no-room']);
+    expect(syncState()).toMatchObject({ status: 'error', message: FULL });
+    // The next poll has nothing to send, but still pulls and still explains.
+    server.upserts = [];
+    edit('later', 2000);
+    await syncNow();
+    expect(store.link('far')!.title).toBe('later');
+    expect(store.link('no-room')).toBeDefined();
+    expect(server.upserts).toEqual([]);
+    expect(syncState()).toMatchObject({ status: 'error', message: FULL });
+  });
+
+  it('deletes go up first, so a full account can make room', async () => {
+    store.write('links', [link({ id: 'old' })]);
+    await syncNow();
+    fullAfter(0);
+    server.upserts = [];
+    store.write('folders', [{ id: 'new-folder', parentId: null, name: 'New', color: '', isSystem: false, position: 1, createdAt: 1, updatedAt: 1, deletedAt: null }]);
+    store.write('links', [link({ id: 'new', folderId: 'new-folder' })]);
+    store.softDelete('links', ['old']);
+    await syncNow();
+    expect(sent()).toEqual(['old', 'new-folder', 'new']);
+    expect(await waiting()).toEqual([]);
+    expect(syncState().status).toBe('synced');
+  });
+
+  it('one refused new link does not hold back the other edits in its batch', async () => {
+    store.write('links', newLinks('kept', 5));
+    await syncNow();
+    fullAfter(0);
+    for (let i = 0; i < 5; i++) store.patch('links', `kept-${i}`, { title: 'edited' });
+    store.write('links', [link({ id: 'refused' })]);
+    await syncNow();
+    for (let i = 0; i < 5; i++) expect(server.tables.links.get(`kept-${i}`)!.title).toBe('edited');
+    expect(await waiting()).toEqual(['refused']);
+  });
+
+  it('fills the room that is left', async () => {
+    fullAfter(7);
+    store.write('links', newLinks('some', 20));
+    await syncNow();
+    expect(store.liveLinks().filter((l) => l.id.startsWith('some-') && known(l.id))).toHaveLength(7);
+    expect(await waiting()).toHaveLength(13);
+  });
+
+  it('a full account with many new links sends few requests, then waits an hour', async () => {
+    store.write('links', [link({ id: 'mine' })]);
+    await syncNow();
+    fullAfter(0);
+    server.upserts = [];
+    store.write('links', newLinks('many', 450));
+    store.patch('links', 'mine', { title: 'still syncs' }); // last in line
+    await syncNow();
+    expect(server.tables.links.get('mine')!.title).toBe('still syncs');
+    expect(await waiting()).toHaveLength(450);
+    expect(server.upserts.length + server.lookups).toBeLessThan(20);
+
+    server.upserts = [];
+    server.lookups = 0;
+    await syncNow();
+    expect(server.upserts.length + server.lookups).toBe(0);
+
+    // Another edit goes up on its own, without dragging the refused rows along.
+    store.patch('links', 'mine', { title: 'again' });
+    await syncNow();
+    expect(sent()).toEqual(['mine']);
+
+    server.upserts = [];
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + HOUR + 1000);
+    await syncNow();
+    expect(server.upserts.length).toBeGreaterThan(0);
+    expect(server.upserts.length + server.lookups).toBeLessThan(20);
+  });
+
+  it('deleting something lets the refused links try again right away', async () => {
+    store.write('links', [link({ id: 'spare' })]);
+    await syncNow();
+    fullAfter(0);
+    store.write('links', [link({ id: 'hopeful' })]);
+    await syncNow();
+    expect(await waiting()).toEqual(['hopeful']);
+    store.softDelete('links', ['spare']);
+    await syncNow();
+    expect(known('hopeful')).toBe(true);
+    expect(await waiting()).toEqual([]);
+    expect(syncState().status).toBe('synced');
+  });
+
+  it('a row that fails a check is isolated, and goes up once it is fixed', async () => {
+    server.refuse = (_table, rows) => (rows.some((r) => String(r.url).length > 4000) ? '23514' : null);
+    store.write('links', [...newLinks('good', 9), link({ id: 'bad', url: 'https://a.test/' + 'x'.repeat(4000) })]);
+    await syncNow();
+    expect(await waiting()).toEqual(['bad']);
+    expect(syncState()).toMatchObject({ status: 'error', message: NOT_SYNCED });
+    server.upserts = [];
+    await syncNow();
+    expect(server.upserts).toEqual([]);
+    store.patch('links', 'bad', { url: 'https://a.test/' });
+    await syncNow();
+    expect(known('bad')).toBe(true);
+    expect(syncState().status).toBe('synced');
+  });
+
+  it('an edit made while its refused batch is being split still reaches the server', async () => {
+    fullAfter(1);
+    store.write('links', newLinks('busy', 2));
+    server.onUpsert = () => { store.patch('links', 'busy-0', { title: 'edited meanwhile' }); };
+    await syncNow();
+    expect(await waiting()).toEqual(['busy-0', 'busy-1']);
+    await syncNow();
+    expect(server.tables.links.get('busy-0')!.title).toBe('edited meanwhile');
+    expect(await waiting()).toEqual(['busy-1']);
+  });
+
+  it('a day limit retries later instead of every few seconds', async () => {
+    server.refuse = () => 'BP002';
+    store.write('links', newLinks('day', 10));
+    await syncNow();
+    expect(server.upserts).toHaveLength(1); // no splitting
+    expect(await waiting()).toHaveLength(10);
+    expect(syncState()).toMatchObject({ status: 'error', message: TOO_MANY });
+
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start + HOUR - 5000);
+    store.patch('links', 'day-0', { title: 'one more' });
+    await syncNow();
+    expect(server.upserts).toHaveLength(1);
+    expect(syncState()).toMatchObject({ status: 'error', message: TOO_MANY });
+
+    server.refuse = null;
+    clock.mockReturnValue(start + HOUR + 5000);
+    await syncNow();
+    expect(await waiting()).toEqual([]);
+    expect(syncState().status).toBe('synced');
+  });
+
+  it('an ordinary error keeps the outbox and backs off as before', async () => {
+    server.refuse = () => '500';
+    store.write('links', newLinks('later', 3));
+    await syncNow();
+    expect(server.upserts).toHaveLength(1);
+    expect(await waiting()).toHaveLength(3);
+    expect(syncState()).toMatchObject({ status: 'error', message: 'raw database error' });
+  });
+
+  it('a refused first upload fails as a whole with a friendly message', async () => {
+    const account = await fetchAccount();
+    const before = store.snapshot(true);
+    const upload = { folders: [], links: [link({ id: 'guest' })], plans: [] };
+    const merged = { ...account.snapshot, links: [...account.snapshot.links, ...upload.links] };
+    for (const [code, message] of [['BP001', FULL], ['BP002', TOO_MANY], ['23514', NOT_SYNCED]]) {
+      server.refuse = () => code;
+      await expect(adoptAccount(USER, account, { merged, upload, addedLinks: 1, skippedDuplicates: 0 })).rejects.toThrow(message);
+    }
+    expect(store.snapshot(true)).toEqual(before);
   });
 });
 

@@ -4,7 +4,9 @@ import { createLiveChannel } from './liveChannel';
 import type { OutboxEntry } from './localStore';
 import { INBOX_COLOR, INBOX_NAME } from './migrate';
 import { store } from './store';
-import { isMissingBackend, msFromIso, pullAllSince, pullSince, readChangedAt, upsertRows } from './supabaseStore';
+import {
+  CHUNK, isInvalidRow, isLimitError, isMissingBackend, knownIds, msFromIso, pullAllSince, pullSince, readChangedAt, upsertRows,
+} from './supabaseStore';
 import type { Kind, RowByKind, Snapshot } from './types';
 
 // Offline-first sync. The UI only ever reads/writes the local store; this
@@ -19,6 +21,8 @@ const PERIODIC_MS = 90_000;
 const PERIODIC_MAX_MS = 600_000;
 const BACKOFF_BASE_MS = 15_000;
 const BACKOFF_MAX_MS = 300_000;
+/** How long to leave rows the server refused before trying them again. */
+const REFUSED_RETRY_MS = 3_600_000;
 const META_LINKED = 'linkedUserId';
 const cursorKey = (uid: string, kind: Kind) => `syncCursor:${uid}:${kind}`;
 const changedKey = (uid: string) => `syncChangedAt:${uid}`;
@@ -74,6 +78,19 @@ let forcePull = false;
 /** Set once the server answers that sync_state / pull_changes don't exist (migration not applied). */
 let fastUnavailable = false;
 
+type Refusal = 'rows' | 'changes' | 'invalid';
+const REFUSAL_MESSAGE: Record<Refusal, string> = {
+  rows: 'Your account is full. Delete some saves to make room.',
+  changes: 'Too many changes today. Syncing will continue tomorrow.',
+  invalid: 'Some changes could not be synced. They are safe on this device.',
+};
+const refusalOf = (e: unknown): Refusal | null => isLimitError(e) ?? (isInvalidRow(e) ? 'invalid' : null);
+
+/** Outbox rows the server refused, by key. `at` is the refused version, so a new edit is tried at once. */
+const refused = new Map<string, { at: number; until: number; why: 'rows' | 'invalid' }>();
+/** After the daily change limit, nothing is sent until then. */
+let pushPausedUntil = 0;
+
 export async function linkedUserId(): Promise<string | null> {
   return (await store.db.getMeta<string | null>(META_LINKED)) ?? null;
 }
@@ -111,7 +128,10 @@ export async function adoptAccount(userId: string, account: AccountData, merge?:
     snapshot.folders.push(inbox);
     upload.folders.push(inbox);
   }
-  await pushSnapshot(userId, upload);
+  try { await pushSnapshot(userId, upload); } catch (e) {
+    const why = refusalOf(e);
+    throw why ? new Error(REFUSAL_MESSAGE[why], { cause: e }) : e;
+  }
   await store.db.outboxClear();
   await store.replaceAll(snapshot);
   await store.db.setMeta(META_LINKED, userId);
@@ -137,6 +157,8 @@ export function startSync(userId: string): void {
   failures = 0;
   idleStreak = 0;
   forcePull = true;
+  refused.clear();
+  pushPausedUntil = 0;
   requestSync(0);
   liveChannel.start(userId); // also leaves the previous account's channel
 }
@@ -177,11 +199,13 @@ async function runOnce(): Promise<void> {
   if (!navigator.onLine) { setSyncState({ status: 'offline', message: undefined }); return; }
   setSyncState({ status: 'syncing', message: undefined });
   try {
-    const pushed = await push();
+    const { sent, refusal } = await push();
     const changed = await pull();
-    idleStreak = pushed || changed ? 0 : idleStreak + 1;
+    idleStreak = sent || changed ? 0 : idleStreak + 1;
     failures = 0;
-    setSyncState({ status: 'synced', lastSyncedAt: Date.now(), message: undefined });
+    // Refused rows are not a failure: `failures` stays 0, so the normal poll keeps pulling.
+    if (refusal) setSyncState({ status: 'error', message: REFUSAL_MESSAGE[refusal] });
+    else setSyncState({ status: 'synced', lastSyncedAt: Date.now(), message: undefined });
   } catch (e) {
     failures++;
     const offline = !navigator.onLine || (e instanceof TypeError && /fetch|network/i.test(e.message));
@@ -191,20 +215,93 @@ async function runOnce(): Promise<void> {
   }
 }
 
-async function push(): Promise<boolean> {
+interface Waiting { entry: OutboxEntry; row: RowByKind[Kind] }
+
+/** Sends the outbox. Rows the server refuses stay in it, and `refusal` says why. */
+async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   const uid = activeUser!;
   const entries = await store.db.outboxAll();
-  if (!entries.length) return false;
-  const sb = await getSupabase();
-  for (const kind of KINDS) {
-    const mine = entries.filter((e) => e.kind === kind);
-    if (!mine.length) continue;
-    const map = store.map(kind);
-    const rows = mine.map((e) => map.get(e.id)).filter((r): r is NonNullable<typeof r> => !!r);
-    await upsertRows(sb, kind, rows as never, uid);
-    await store.db.outboxRemove(mine);
+  const keys = new Set(entries.map((e) => e.key));
+  for (const key of refused.keys()) if (!keys.has(key)) refused.delete(key);
+  if (!entries.length) return { sent: false, refusal: null };
+  const now = Date.now();
+  if (now < pushPausedUntil) return { sent: false, refusal: 'changes' };
+
+  const waiting: Waiting[] = [];
+  const orphans: OutboxEntry[] = [];
+  for (const entry of entries) {
+    const row = store.map(entry.kind).get(entry.id);
+    if (row) waiting.push({ entry, row }); else orphans.push(entry);
   }
-  return true;
+  if (orphans.length) await store.db.outboxRemove(orphans);
+
+  const isDue = ({ entry }: Waiting) => {
+    const r = refused.get(entry.key);
+    return !r || r.at !== entry.at || now >= r.until;
+  };
+  const lackedRoom = ({ entry }: Waiting) => refused.get(entry.key)?.why === 'rows';
+  const makesRoom = waiting.some((w) => w.row.deletedAt != null && isDue(w));
+  const ready = waiting.filter((w) => isDue(w) || (makesRoom && lackedRoom(w)));
+
+  const sb = await getSupabase();
+  let sent = false;
+  /** Kinds with no room left, found by a single new row being refused. */
+  const full = new Set<Kind>();
+  const refuse = (batch: Waiting[], why: 'rows' | 'invalid') => {
+    for (const { entry } of batch) refused.set(entry.key, { at: entry.at, until: now + REFUSED_RETRY_MS, why });
+  };
+
+  /** Sends one batch, halving it when refused until only the rows at fault are left. */
+  const send = async (kind: Kind, batch: Waiting[], origin: 'new' | 'known' | 'unsure'): Promise<void> => {
+    if (!batch.length || activeUser !== uid) return;
+    let why: Refusal | null = null;
+    if (full.has(kind) && origin !== 'known') why = 'rows';
+    else {
+      try { await upsertRows(sb, kind, batch.map((w) => w.row) as never, uid); } catch (e) {
+        why = refusalOf(e);
+        if (!why || why === 'changes') throw e;
+      }
+    }
+    if (!why) {
+      sent = true;
+      await store.db.outboxRemove(batch.map((w) => w.entry));
+      for (const { entry } of batch) refused.delete(entry.key);
+    } else if (why === 'rows' && origin === 'unsure') {
+      // Only new rows need room, so edits to rows the server has can still go up.
+      const known = await knownIds(sb, kind, batch.map((w) => w.row.id));
+      await send(kind, batch.filter((w) => known.has(w.row.id)), 'known');
+      await send(kind, batch.filter((w) => !known.has(w.row.id)), 'new');
+    } else if (why === 'rows' && full.has(kind) && origin === 'new') {
+      refuse(batch, 'rows');
+    } else if (batch.length === 1) {
+      refuse(batch, why as 'rows' | 'invalid');
+      if (why === 'rows') full.add(kind);
+    } else {
+      const half = Math.ceil(batch.length / 2);
+      await send(kind, batch.slice(0, half), origin);
+      await send(kind, batch.slice(half), origin);
+    }
+  };
+
+  try {
+    // Deletes first, to make room. Then folders before links, so a link never
+    // references a folder the server hasn't seen.
+    for (const deleted of [true, false]) {
+      for (const kind of KINDS) {
+        const mine = ready.filter((w) => w.entry.kind === kind && (w.row.deletedAt != null) === deleted);
+        const groups = [['unsure', mine.filter((w) => !lackedRoom(w))], ['new', mine.filter(lackedRoom)]] as const;
+        for (const [origin, rows] of groups) {
+          for (let i = 0; i < rows.length; i += CHUNK) await send(kind, rows.slice(i, i + CHUNK), origin);
+        }
+      }
+    }
+  } catch (e) {
+    if (isLimitError(e) !== 'changes') throw e;
+    if (activeUser === uid) pushPausedUntil = now + REFUSED_RETRY_MS;
+    return { sent, refusal: 'changes' };
+  }
+  const reasons = [...refused.values()].map((r) => r.why);
+  return { sent, refusal: reasons.includes('rows') ? 'rows' : reasons.length ? 'invalid' : null };
 }
 
 /** Pulls what changed on the server. Returns true if anything new was applied. */
