@@ -48,7 +48,7 @@ Cloudflare gives 10,000 neurons a day (reset 00:00 UTC). Estimates, assuming abo
 
 1. **Drop the shared vector index.** Remove `links_embedding_hnsw`. The existing search functions then scan one user's rows exactly, so results are complete and cost depends only on that user's library.
 2. **Drop unused indexes:** `folders_user_updated`, `links_user_updated`, `plans_user_updated` and `links_user_normalized_url`. No query uses them.
-3. **One sync signal per write, not per row.** The `sync_state` triggers become statement-level, so a 200-row push makes one update. Writes that don't change `synced_at`, such as storing an embedding, send no signal.
+3. **One sync signal per write, not per row.** The `sync_state` triggers become statement-level, so a 200-row push makes one update. Writes that don't change `synced_at`, such as storing an embedding, send no broadcast. They still update `sync_state`, which holds the counters.
 4. **Private broadcast instead of `postgres_changes`.** The trigger calls `realtime.send` on `sync:<user id>`. A policy on `realtime.messages` limits each user to their own topic. The app drops its connection after 5 minutes hidden and reconnects when shown, because the free plan allows 200 at once. Polling stays as the safety net.
 5. **Storage limits.** See Security and limits.
 6. **Old cached apps keep working.** The `sync_state` publication stays for one release.
@@ -118,7 +118,7 @@ It shows the reset time in local time. For search, recap and the other actions t
 | Accounts under 24 hours old | 10 model calls a day each, and 25% of the live budget together | Farms of new accounts |
 | Everyone together | The daily neuron budget | Everything else |
 | Stored rows per person | 10,000 live links, 500 live folders, 200 live plans, and twice that counting deleted rows | Filling the database |
-| Stored size per person | 30 MB, with each plan's items at most 256 KB | Filling the database |
+| Stored size per person | 30 MB, with each plan's items at most 256 KB. Search data (embeddings) is not counted | Filling the database |
 | Changes per person | 50,000 rows a day, each write costing at least 10, and 100 MB written a day | Write floods |
 
 - **Counting:** one database call checks and charges the limits before any model call, with that person's row locked, so parallel requests can't slip past. A retry isn't charged to the person again but does count toward the global budget.
@@ -188,6 +188,10 @@ This comes from `ai_meta` on the links (`source: 'weekly'` and a run ID), so it 
 | Batch work regularly waits over a week | Pay Cloudflare $0.011 per 1,000 neurons |
 | One job run a minute isn't enough | Start several `jobs` calls a minute; leases already make this safe |
 | Tens of millions of links | Partition `links` and `link_embeddings` by user, purge old deleted rows, add read replicas |
+
+**Follow-ups**
+- Purge old deleted rows. They count toward the total cap, so a full account can reach 20,000 links by using "Replace library" repeatedly.
+- Let a guest connect an account when the server refuses some of their rows, with those rows left waiting on the device. Today one refused row stops the whole first upload.
 
 Rough scale check: 1 million users with 10 new Inbox links a week, all sent to Llama in batches, is about 21 million neurons, or $230 a week. The neighbour vote should lower that.
 

@@ -63,7 +63,8 @@ declare
   v_too_many boolean;
   v_full boolean;
 begin
-  -- Always in user id order, so two writes covering the same accounts cannot deadlock.
+  -- In user id order, so two such statements cannot deadlock. That holds within one
+  -- statement only: a transaction with several writes can still lock in another order.
   insert into public.sync_state as s (user_id, changed_at, change_day, change_count, change_bytes, stored_bytes)
   select c.user_id, clock_timestamp(), (clock_timestamp() at time zone 'UTC')::date,
          -- Every write can send a signal, so even a one-row write costs 10.
