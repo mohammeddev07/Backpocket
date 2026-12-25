@@ -152,10 +152,10 @@ describe('sync signals', () => {
     const user = await db.addUser();
     const link = await db.addLink(user);
     const { sent, before, after } = await watch(user, () =>
-      db.pg.query(`update public.links set embedding_hash = 'x' where id = $1`, [link]),
+      db.pg.query(`update public.links set status = 'done' where id = $1`, [link]),
     );
-    const { rows } = await db.pg.query('select embedding_hash from public.links where id = $1', [link]);
-    expect(rows).toEqual([{ embedding_hash: 'x' }]);
+    const { rows } = await db.pg.query('select status from public.links where id = $1', [link]);
+    expect(rows).toEqual([{ status: 'done' }]);
     expect(sent).toBe(0);
     expect(after).toBe(before);
   });

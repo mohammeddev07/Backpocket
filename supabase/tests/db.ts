@@ -15,7 +15,7 @@ const SUPABASE = `
   create schema extensions;
   create schema realtime;
 
-  create table auth.users (id uuid primary key);
+  create table auth.users (id uuid primary key, created_at timestamptz default now());
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
 
@@ -49,6 +49,7 @@ export interface TestDb {
   pg: PGlite;
   addUser(): Promise<string>;
   asUser<T>(userId: string, fn: () => Promise<T>): Promise<T>;
+  asService<T>(fn: () => Promise<T>): Promise<T>;
   addFolder(userId: string, p?: Record<string, unknown>): Promise<string>;
   addLink(userId: string, p?: Record<string, unknown>): Promise<string>;
   close(): Promise<void>;
@@ -85,6 +86,14 @@ export async function createTestDb(): Promise<TestDb> {
         return await fn();
       } finally {
         await pg.exec(`reset role; select set_config('request.jwt.claim.sub', '', false)`);
+      }
+    },
+    async asService(fn) {
+      await pg.exec('set role service_role');
+      try {
+        return await fn();
+      } finally {
+        await pg.exec('reset role');
       }
     },
     addFolder: (userId, p) =>
