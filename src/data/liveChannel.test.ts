@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLiveChannel, HIDDEN_RELEASE_MS, type LiveChannel } from './liveChannel';
 
-type Status = 'SUBSCRIBED' | 'CHANNEL_ERROR';
+type Status = 'SUBSCRIBED' | 'CHANNEL_ERROR' | 'CLOSED';
 interface FakeChannel {
   topic: string;
   opts: unknown;
@@ -106,6 +106,67 @@ describe('live channel', () => {
     expect(live.isLive()).toBe(true);
     expect(onSignal).toHaveBeenCalledTimes(1);
     expect(doc.addEventListener).toHaveBeenCalledTimes(1);
+  });
+
+  // A frozen tab runs no timers, and the visibility event can arrive before the overdue one.
+  it('reconnects and pulls when shown after a release that never ran', async () => {
+    const { live, client, made, show, onSignal } = await connected();
+    show('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_RELEASE_MS);
+    onSignal.mockClear();
+    show('visible');
+    expect(live.isLive()).toBe(false);
+    await tick();
+    expect(client.removeChannel).toHaveBeenCalledWith(made[0]);
+    expect(made).toHaveLength(2);
+    made[1].status('SUBSCRIBED');
+    expect(onSignal).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts the hidden time from the latest time it was hidden', async () => {
+    const { client, show } = await connected();
+    show('hidden');
+    show('visible');
+    vi.setSystemTime(Date.now() + HIDDEN_RELEASE_MS);
+    show('visible');
+    show('hidden');
+    show('visible');
+    expect(client.removeChannel).not.toHaveBeenCalled();
+  });
+
+  it('drops a channel the server closed, and joins again when next shown', async () => {
+    const { live, client, made, show } = await connected();
+    made[0].status('CLOSED');
+    expect(live.isLive()).toBe(false);
+    expect(client.removeChannel).toHaveBeenCalledWith(made[0]);
+    await tick(HIDDEN_RELEASE_MS);
+    expect(made).toHaveLength(1); // no rejoin of its own, so no loop
+    show('hidden');
+    show('visible');
+    await tick();
+    expect(made).toHaveLength(2);
+  });
+
+  it('makes no channel when stopped before the client resolves', async () => {
+    const { live, made } = setup();
+    live.start('u1');
+    live.stop();
+    await tick();
+    expect(made).toHaveLength(0);
+  });
+
+  it('switching there and back waits for the first channel to be gone', async () => {
+    const { live, client, made } = await connected();
+    let left = (_status: string) => {};
+    client.removeChannel.mockImplementationOnce(() => new Promise<string>((resolve) => { left = resolve; }));
+    live.start('u2');
+    await tick();
+    live.start('u1');
+    await tick();
+    expect(made).toHaveLength(1);
+    left('ok');
+    await tick();
+    expect(made.map((c) => c.topic)).toEqual(['sync:u1', 'sync:u1']);
   });
 
   it('releases a connection started while hidden', async () => {

@@ -76,7 +76,7 @@ vi.mock('../cloud/supabase', () => ({ getSupabase: async () => server }));
 
 const { store } = await import('./store');
 const { openLocalDb } = await import('./localStore');
-const { adoptAccount, backoffDelay, fetchAccount, pollDelay, syncNow } = await import('./sync');
+const { adoptAccount, backoffDelay, fetchAccount, pollDelay, startSync, stopSync, syncNow } = await import('./sync');
 const { freshInboxSnapshot } = await import('./migrate');
 const { fromServer, toServer } = await import('./supabaseStore');
 
@@ -253,5 +253,22 @@ describe('poll pacing', () => {
   it('with the push channel up, polling is just a 10 minute safety net', () => {
     expect(pollDelay(0, () => 0.5, true)).toBe(600_000);
     expect(pollDelay(0, () => 0.5, true)).toBeGreaterThan(pollDelay(0, () => 0.5));
+  });
+});
+
+describe('live connection', () => {
+  // A private topic is refused if the join goes out before the token is set.
+  it('sets the Realtime token before joining the channel', async () => {
+    const calls: string[] = [];
+    const channel = { on: () => channel, subscribe: () => channel };
+    Object.assign(server, {
+      realtime: { setAuth: async () => { await new Promise((r) => setTimeout(r, 5)); calls.push('token set'); } },
+      channel: () => { calls.push('channel'); return channel; },
+      removeChannel: async () => 'ok',
+    });
+    startSync(USER);
+    await vi.waitFor(() => expect(calls).toContain('channel'));
+    expect(calls).toEqual(['token set', 'channel']);
+    stopSync('signed-out');
   });
 });

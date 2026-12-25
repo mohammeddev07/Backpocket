@@ -27,6 +27,7 @@ export function createLiveChannel(deps: {
   // The client hands back the old channel for a topic until it has finished leaving.
   let removal: Promise<unknown> = Promise.resolve();
   let release: ReturnType<typeof setTimeout> | undefined;
+  let hiddenAt: number | null = null;
 
   function drop(): void {
     generation++;
@@ -61,7 +62,8 @@ export function createLiveChannel(deps: {
             errors = 0;
             // Signals missed while disconnected are caught up by a pull on (re)connect.
             deps.onSignal(Math.random() * 1000);
-          } else if (status === 'CHANNEL_ERROR' && ++errors >= MAX_ERRORS) {
+          } else if (status === 'CLOSED' || (status === 'CHANNEL_ERROR' && ++errors >= MAX_ERRORS)) {
+            // The client never rejoins a closed channel. The next show or start does.
             drop();
           }
         });
@@ -73,13 +75,17 @@ export function createLiveChannel(deps: {
   function stopClock(): void {
     clearTimeout(release);
     release = undefined;
+    hiddenAt = null;
   }
 
   function watchVisibility(): void {
     if (!userId) return;
     if (deps.doc.visibilityState === 'hidden') {
+      hiddenAt ??= Date.now();
       release ??= setTimeout(drop, HIDDEN_RELEASE_MS);
     } else {
+      // A suspended tab runs no timers, so the release may be overdue and the socket dead.
+      if (hiddenAt !== null && Date.now() - hiddenAt >= HIDDEN_RELEASE_MS) drop();
       stopClock();
       void join();
     }
