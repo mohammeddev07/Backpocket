@@ -1,6 +1,9 @@
 import { AI_CONFIG } from '@shared/config.ts';
-import { aiReady, aiSettled } from '../ai/access';
-import { aiCall } from '../ai/client';
+import type { RecapOutput } from '@shared/schemas.ts';
+import { aiReady, aiSettled, ownKeyReady } from '../ai/access';
+import { AiError, ownKeyCall, serverCall } from '../ai/client';
+import { showLimit } from '../ai/serverSort';
+import { currentUser } from '../cloud/auth';
 import { NUDGE_META_KEY } from '../data/nudge';
 import { RECAP_META_KEY, RECAP_MIN_LINKS, recapDue, statsRecap, weekStats, type StoredRecap } from '../data/recap';
 import { store } from '../data/store';
@@ -23,6 +26,32 @@ async function save(next: StoredRecap): Promise<void> {
   render();
 }
 
+/** The server's text, or after a limit one from the person's own key. null: use the stats version. */
+async function writeRecap(now: number): Promise<RecapOutput | null> {
+  let limit;
+  try {
+    return (await serverCall('recap', {})).recap;
+  } catch (e) {
+    limit = e instanceof AiError ? e.limit : undefined;
+  }
+  if (!limit) return null;
+  if (aiReady() && ownKeyReady()) {
+    const folders = store.liveFolders();
+    const { count, links } = weekStats(store.liveLinks(), folders, now);
+    try {
+      return (await ownKeyCall('recap', { input: {
+        count,
+        links: links.slice(0, AI_CONFIG.maxRecapLinks).map((l) => ({
+          id: l.id, title: l.title || domainOf(l.url), platform: l.platform,
+          folder: pathLabel(folders, l.folderId), opened: l.openedAt != null || l.status === 'done',
+        })),
+      } })).recap;
+    } catch { /* the limit message explains it */ }
+  }
+  showLimit({ ...limit, saving: false });
+  return null;
+}
+
 async function checkRecap(): Promise<void> {
   const now = Date.now();
   recap = (await store.db.getMeta<StoredRecap>(RECAP_META_KEY)) || null;
@@ -35,25 +64,12 @@ async function checkRecap(): Promise<void> {
   const stats = weekStats(store.liveLinks(), store.liveFolders(), now);
   if (stats.count < RECAP_MIN_LINKS) { await save({ ...recap, at: now, dismissed: true }); return; }
 
+  const uid = currentUser()?.id;
   let out = statsRecap(stats);
-  let ai = false;
-  if (aiReady()) {
-    try {
-      const folders = store.liveFolders();
-      const { recap: written } = await aiCall('recap', { input: {
-        count: stats.count,
-        links: stats.links.slice(0, AI_CONFIG.maxRecapLinks).map((l) => ({
-          id: l.id, title: l.title || domainOf(l.url), platform: l.platform,
-          folder: pathLabel(folders, l.folderId), opened: l.openedAt != null || l.status === 'done',
-        })),
-      } });
-      if (written) {
-        out = { headline: written.headline, summary: written.summary, pickIds: written.pick_ids.length ? written.pick_ids : out.pickIds };
-        ai = true;
-      }
-    } catch { /* the stats version is fine */ }
-  }
-  await save({ at: now, ...out, dismissed: false, ai });
+  const written = aiReady() ? await writeRecap(now) : null;
+  if (currentUser()?.id !== uid) return; // about someone else's saves; the next visit makes one
+  if (written) out = { headline: written.headline, summary: written.summary, pickIds: written.pick_ids.length ? written.pick_ids : out.pickIds };
+  await save({ at: now, ...out, dismissed: false, ai: !!written });
   // The recap is today's reminder: no separate single-link nudge on top of it.
   if (store.settings.remindersEnabled) await store.db.setMeta(NUDGE_META_KEY, now);
 }

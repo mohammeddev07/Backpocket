@@ -1,8 +1,8 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
-// End-to-end checks for BYOK-first AI setup, diagnostics, deterministic NL search,
-// free manual folder checklists, and Plan -> Daily Queue focus.
+// End-to-end checks for a guest without AI, deterministic NL search, free manual
+// folder checklists, and Plan -> Daily Queue focus.
 
 const DAY = 86_400_000;
 
@@ -52,49 +52,41 @@ async function seed(page: Page): Promise<void> {
   await page.locator('.queue').waitFor();
 }
 
-test('guest BYOK onboarding, live key diagnostics, and zero calls to shared AI function', async ({ page }, info) => {
-  let sharedAiCalls = 0;
-  await page.route('**/functions/v1/ai', async (route) => {
-    sharedAiCalls++;
-    await route.abort();
-  });
+/** Counts everything sent to Backpocket's AI or to Google. */
+async function countAiCalls(page: Page): Promise<() => number> {
+  let calls = 0;
+  for (const url of ['**/functions/v1/ai', 'https://generativelanguage.googleapis.com/**']) {
+    await page.route(url, async (route) => { calls++; await route.abort(); });
+  }
+  return () => calls;
+}
 
-  await page.route('https://generativelanguage.googleapis.com/v1beta/models/*', async (route) => {
-    const key = route.request().headers()['x-goog-api-key'];
-    if (key === 'AIzaSyBADKEY00000000000000000000') {
-      await route.fulfill({
-        status: 400,
-        contentType: 'application/json',
-        body: JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'API_KEY_INVALID' } }),
-      });
-      return;
-    }
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'models/ok' }) });
-  });
-
+test('a guest is asked to sign in to use AI, and nothing is sent, not even with a saved key', async ({ page }, info) => {
+  const aiCalls = await countAiCalls(page);
+  await page.addInitScript(() => localStorage.setItem('backpocket_gemini_key', 'AIzaSyGOODKEY0000000000000000000'));
   await seed(page);
+
+  await page.keyboard.press('n');
+  await page.locator('#urlInput').fill('https://example.com/a-new-save');
+  await page.locator('#saveBtn').click();
+  await expect(page.locator('#toast')).toContainText('Saved to Inbox');
+
+  await page.locator('#tabLibrary').click();
+  await page.locator('#searchInput').fill('noodles');
+  await page.locator('#searchInput').press('Enter');
+  await expect(page.locator('.link-item')).toHaveCount(1);
+  await expect(page.locator('#askBtn')).toBeHidden();
+  await page.locator('#searchClearBtn').click();
+
   await page.locator(info.project.name === 'mobile' ? '#meBtn' : '#tabSettings').click();
-  await expect(page.locator('#settingsModal')).toHaveClass(/show/);
-  await expect(page.locator('#aiStatusTitle')).toHaveText('AI is off');
-
-  await page.getByRole('button', { name: 'Connect free Gemini key' }).click();
-  await expect(page.locator('#byokModal')).toHaveClass(/show/);
-
-  // Invalid key gives clear diagnostic message
-  await page.locator('#byokInput').fill('AIzaSyBADKEY00000000000000000000');
-  await page.locator('#byokSaveBtn').click();
-  await expect(page.locator('#byokError')).toContainText('Google rejected this key');
-
-  // Valid key verifies and turns BYOK on
-  await page.locator('#byokInput').fill('AIzaSyGOODKEY0000000000000000000');
-  await page.locator('#byokSaveBtn').click();
-  await expect(page.locator('#byokModal')).not.toHaveClass(/show/);
-  await expect(page.locator('#aiStatusTitle')).toHaveText('Connected · Your Gemini key');
-
-  // Test connection reports verified status
-  await page.getByRole('button', { name: 'Test connection' }).click();
-  await expect(page.locator('#aiTestResult')).toContainText('Connected in');
-  expect(sharedAiCalls).toBe(0);
+  await expect(page.locator('#aiStatusTitle')).toHaveText('Sign in to use AI');
+  await expect(page.locator('#aiToggleRow')).toBeHidden();
+  await page.locator('#aiKeyActions').getByRole('button', { name: 'Remove key' }).click();
+  await expect(page.locator('#aiKeySection')).toBeHidden();
+  await page.locator('#aiActions').getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.locator('#accountModal')).toHaveClass(/show/);
+  await page.waitForTimeout(2000); // a save asks for sorting within 1.5 s
+  expect(aiCalls()).toBe(0);
 });
 
 test('deterministic NL search and free manual checklist pinned to Daily Queue', async ({ page }) => {
@@ -119,13 +111,13 @@ test('deterministic NL search and free manual checklist pinned to Daily Queue', 
 });
 
 for (const scheme of ['dark', 'light'] as const) {
-  test(`axe: BYOK modal and Settings AI section have zero serious/critical issues (${scheme})`, async ({ page }, info) => {
+  test(`axe: Settings AI section for a guest has zero serious/critical issues (${scheme})`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: scheme });
     await seed(page);
     await page.locator(info.project.name === 'mobile' ? '#meBtn' : '#tabSettings').click();
     await expect(page.locator('#settingsModal')).toHaveClass(/show/);
-    await page.getByRole('button', { name: 'Connect free Gemini key' }).click();
-    await expect(page.locator('#byokModal')).toHaveClass(/show/);
+    await page.locator('#aiStatusTitle').scrollIntoViewIfNeeded();
+    await expect(page.locator('#aiStatusTitle')).toHaveText('Sign in to use AI');
     await page.waitForTimeout(250);
     const violations = (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze())
       .violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')

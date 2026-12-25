@@ -1,6 +1,6 @@
 import { AI_CONFIG } from '@shared/config.ts';
 import { aiMode, ownKeyReady } from '../ai/access';
-import { aiCall, aiErrorMessage } from '../ai/client';
+import { aiErrorMessage, ownKeyCall } from '../ai/client';
 import { showAiNoticeOnce } from '../ai/notice';
 import { uid } from '../data/ids';
 import { cut } from '../data/limits';
@@ -96,7 +96,7 @@ export async function makePlan(folder: Folder, confirmReplace = true): Promise<v
   planTabFor = folder.id;
   renderMain();
   try {
-    const { plan, model } = await aiCall('plan', {
+    const { plan, model } = await ownKeyCall('plan', {
       input: {
         folder: folder.name,
         links: links.slice(0, AI_CONFIG.maxPlanLinks).map((l) => ({

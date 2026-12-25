@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ ready: true, own: true, allowed: true, keyError: null as string | null }));
 const access = vi.hoisted(() => ({ refresh: vi.fn(async () => {}), invalid: vi.fn() }));
@@ -15,12 +15,12 @@ vi.mock('./access', () => ({
 }));
 vi.mock('./byok', () => ({ byokCall }));
 
-const { AiError, aiCall } = await import('./client');
+const { AiError, ownKeyCall, serverCall } = await import('./client');
 const fetchMock = vi.fn();
 vi.stubGlobal('fetch', fetchMock);
 const reply = (status: number, body: unknown) => fetchMock.mockResolvedValue(new Response(JSON.stringify(body), { status }));
-const search = () => aiCall('search', { q: 'noodles', filters: {} as never });
-const plan = () => aiCall('plan', { input: {} as never });
+const search = () => serverCall('search', { q: 'noodles', filters: {} as never });
+const plan = () => ownKeyCall('plan', { input: {} as never });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -28,11 +28,14 @@ beforeEach(() => {
   Object.assign(state, { ready: true, own: true, allowed: true, keyError: null });
 });
 
-describe('aiCall', () => {
+describe('AI calls', () => {
   it('sends nothing at all without permission', async () => {
     Object.assign(state, { ready: false, own: false, allowed: false, keyError: 'Key revoked' });
-    for (const action of ['classify', 'search', 'embed', 'recap', 'plan', 'nudge'] as const) {
-      await expect(aiCall(action, {} as never)).rejects.toMatchObject({ code: 'unavailable' });
+    for (const action of ['sort', 'search', 'recap'] as const) {
+      await expect(serverCall(action, {} as never)).rejects.toMatchObject({ code: 'unavailable' });
+    }
+    for (const action of ['classify', 'recap', 'plan', 'nudge'] as const) {
+      await expect(ownKeyCall(action, {} as never)).rejects.toMatchObject({ code: 'unavailable' });
     }
     expect(fetchMock).not.toHaveBeenCalled();
     expect(byokCall).not.toHaveBeenCalled();
@@ -92,5 +95,51 @@ describe('aiCall', () => {
     reply(403, { code: 'not_allowlisted' });
     await expect(search()).rejects.toMatchObject({ code: 'not_allowlisted' });
     expect(access.refresh).not.toHaveBeenCalled();
+  });
+
+  describe('retries', () => {
+    const run = async (call: Promise<unknown>) => { const r = call.catch((e) => e); await vi.runAllTimersAsync(); return r; };
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('twice after a network error or a 5xx', async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError('network')).mockResolvedValueOnce(new Response('', { status: 502 }));
+      fetchMock.mockResolvedValueOnce(new Response('{"hits":[]}'));
+      expect(await run(search())).toEqual({ hits: [] });
+      fetchMock.mockReset().mockImplementation(async () => new Response('{}', { status: 500 }));
+      expect(await run(search())).toMatchObject({ code: 'failed' });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('never once the request may have been handled: a timeout, or a late failure', async () => {
+      const late = (fail: () => Promise<Response>) => async () => { await new Promise((r) => setTimeout(r, 20_000)); return fail(); };
+      const sort = () => serverCall('sort', { ids: ['a'] });
+      const cases: [() => Promise<Response>, string][] = [
+        [async () => { throw new DOMException('', 'AbortError'); }, 'timeout'],
+        [async () => new Response('{}', { status: 504 }), 'timeout'],
+        [late(async () => { throw new TypeError('connection lost'); }), 'timeout'],
+        [late(async () => new Response('{}', { status: 500 })), 'failed'],
+      ];
+      for (const [answer, code] of cases) {
+        fetchMock.mockReset().mockImplementation(answer);
+        expect(await run(sort())).toMatchObject({ code });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('never after a limit or a refusal', async () => {
+      for (const [status, body] of [[429, { code: 'limit', scope: 'you', resets_at: '2026-12-26T00:00:00Z' }], [429, {}], [403, {}], [400, {}]] as const) {
+        fetchMock.mockReset();
+        reply(status, body);
+        await run(search());
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('not once the account changed', async () => {
+      fetchMock.mockImplementation(async () => { session.user = { ...user, id: 'bob' }; throw new TypeError('network'); });
+      expect(await run(search())).toMatchObject({ code: 'unavailable' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

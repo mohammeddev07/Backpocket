@@ -1,5 +1,4 @@
 import { AI_CONFIG } from '@shared/config.ts';
-import { currentUser } from '../cloud/auth';
 import { getSupabase } from '../cloud/supabase';
 import { store } from '../data/store';
 import { pathLabel } from '../data/tree';
@@ -9,12 +8,11 @@ import { addLinkMenuItems, deleteLinksWithUndo } from '../ui/list';
 import { showToast } from '../ui/toast';
 import { go, renderMain, view } from '../ui/view';
 import { aiReady } from './access';
-import { relatedLocalVectors, revisitLocalPicks } from './localVectors';
 
-// Features built on the embeddings the app already stores - database lookups
-// only, no AI calls: "More like this", near-duplicate warnings after a save,
-// and smarter reminder picks. Embeddings live on the account's rows, so all
-// of this needs a signed-in account with AI on; otherwise it stays hidden.
+// Features built on the embeddings the server keeps for the account's saves.
+// Database lookups only, no AI calls: "More like this", near-duplicate
+// warnings after a save, and smarter reminder picks. All of it needs a
+// signed-in account with AI on; otherwise it stays hidden.
 
 interface Neighbour { id: string; similarity: number }
 
@@ -23,19 +21,9 @@ export function relatedAvailable(): boolean {
 }
 
 async function rpc(name: 'related_links' | 'revisit_picks', args: Record<string, unknown>): Promise<Neighbour[]> {
-  if (currentUser() && navigator.onLine) {
-    try {
-      const sb = await getSupabase();
-      const { data, error } = await sb.rpc(name, args);
-      if (!error) return (data || []) as Neighbour[];
-    } catch { /* fall back to local quantized vectors */ }
-  }
-  const vecs = await store.db.vectorsAll();
-  if (!vecs.length) return [];
-  if (name === 'related_links') {
-    return relatedLocalVectors(String(args.p_link || ''), vecs, store.liveLinks(), Number(args.match_count || 12));
-  }
-  return revisitLocalPicks(vecs, store.liveLinks(), Date.now(), Number(args.p_min_age_days ?? 7), 10, Number(args.match_count || 10));
+  const { data, error } = await (await getSupabase()).rpc(name, args);
+  if (error) throw error;
+  return (data || []) as Neighbour[];
 }
 
 const titleOf = (l: Link) => displayTitle(l);
@@ -56,11 +44,11 @@ export async function showRelated(link: Link): Promise<void> {
   window.scrollTo({ top: 0 });
 }
 
-// ---- Near-duplicate warning, right after a new save is embedded ----
+// ---- Near-duplicate warning, once the server has handled a new save ----
 const FRESH_MS = 15 * 60_000;
 const checked = new Set<string>();
 
-/** Called with the links whose embeddings were just stored. Warns about the first near-twin. */
+/** Called with links the server may just have handled. Warns about the first near-twin. */
 export async function checkNewForDuplicates(ids: string[]): Promise<void> {
   if (!relatedAvailable()) return;
   const now = Date.now();
@@ -69,7 +57,9 @@ export async function checkNewForDuplicates(ids: string[]): Promise<void> {
   for (const link of fresh) {
     checked.add(link.id);
     let top: Neighbour | undefined;
-    try { [top] = await rpc('related_links', { p_link: link.id, match_count: 1 }); } catch { return; }
+    try { [top] = await rpc('related_links', { p_link: link.id, match_count: 1 }); } catch { checked.delete(link.id); return; }
+    // No neighbour at all: the server may not have got to this one yet.
+    if (!top) checked.delete(link.id);
     const twin = top && top.similarity >= AI_CONFIG.duplicateSimilarity ? store.link(top.id) : undefined;
     if (!twin || twin.deletedAt) continue;
     const where = pathLabel(store.liveFolders(), twin.folderId);

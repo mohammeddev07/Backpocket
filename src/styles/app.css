@@ -1671,6 +1671,8 @@ p.settings-item:empty { display: none; }
 .toast.is-dragging .toast-card { transition: none; }
 .toast-card.is-error { border-color: color-mix(in srgb, var(--danger) 55%, var(--toast-line)); }
 .toast-card.has-actions { padding: 8px 8px 10px 16px; }
+/* Only buttons may need a second row; without them, long text wraps between the icon and the X. */
+.toast-card:not(:has(.toast-undo)) { flex-wrap: nowrap; }
 .toast-msg { flex: 1 1 auto; min-width: 0; }
 .toast .check { color: var(--success); display: inline-flex; flex-shrink: 0; }
 .toast .check .icon { width: 16px; height: 16px; animation: check-pop var(--dur-move) var(--spring) var(--dur-quick) both; }

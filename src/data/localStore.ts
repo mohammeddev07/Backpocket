@@ -3,8 +3,9 @@ import type { AnyRow, Folder, Kind, Link, Ms, Plan, RowByKind, Settings, Snapsho
 
 // The v2 local store: IndexedDB, one object store per table plus `meta`
 // (settings, migration flags, sync cursors), `outbox` (rows changed locally
-// that still need pushing to Supabase), and `vectors` (quantized local
-// embeddings for guest and offline BYOK semantic search).
+// that still need pushing to Supabase). `vectors` held on-device embeddings and
+// is no longer used: removing it needs a version change, which a second open
+// tab would block.
 
 export interface OutboxEntry {
   /** `${kind}:${id}` - repeated edits to one row collapse into one entry. */
@@ -15,22 +16,13 @@ export interface OutboxEntry {
   at: Ms;
 }
 
-/** 768-dim int8 quantized embedding (~768 bytes per link). */
-export interface StoredVector {
-  id: string;
-  hash: string;
-  q: Int8Array;
-  scale: number;
-  updatedAt: Ms;
-}
-
 interface BackpocketDB extends DBSchema {
   folders: { key: string; value: Folder };
   links: { key: string; value: Link };
   plans: { key: string; value: Plan };
   meta: { key: string; value: unknown };
   outbox: { key: string; value: OutboxEntry };
-  vectors: { key: string; value: StoredVector };
+  vectors: { key: string; value: unknown };
 }
 
 /** An outbox entry with its row as stored, which another tab may have written. */
@@ -65,9 +57,6 @@ export interface LocalDb {
   outboxRows(metaKey: string): Promise<{ queued: QueuedRow[]; meta: unknown }>;
   outboxRemove(entries: OutboxEntry[]): Promise<void>;
   outboxClear(): Promise<void>;
-  vectorsAll(): Promise<StoredVector[]>;
-  vectorsPut(items: StoredVector[]): Promise<void>;
-  vectorsDelete(ids: string[]): Promise<void>;
   vectorsClear(): Promise<void>;
 }
 
@@ -182,19 +171,6 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
       await tx.done;
     },
     async outboxClear() { await db.clear('outbox'); },
-    vectorsAll: () => db.getAll('vectors'),
-    async vectorsPut(items) {
-      if (!items.length) return;
-      const tx = db.transaction('vectors', 'readwrite');
-      for (const it of items) void tx.store.put(it);
-      await tx.done;
-    },
-    async vectorsDelete(ids) {
-      if (!ids.length) return;
-      const tx = db.transaction('vectors', 'readwrite');
-      for (const id of ids) void tx.store.delete(id);
-      await tx.done;
-    },
     async vectorsClear() { await db.clear('vectors'); },
   };
 }
@@ -204,7 +180,6 @@ export function memoryDb(): LocalDb {
   const rows: Record<Kind, Map<string, unknown>> = { folders: new Map(), links: new Map(), plans: new Map() };
   const meta = new Map<string, unknown>();
   const outbox = new Map<string, OutboxEntry>();
-  const vectors = new Map<string, StoredVector>();
   return {
     persistent: false,
     async loadSnapshot() {
@@ -247,9 +222,6 @@ export function memoryDb(): LocalDb {
       for (const e of entries) { const cur = outbox.get(e.key); if (cur && cur.at <= e.at) outbox.delete(e.key); }
     },
     async outboxClear() { outbox.clear(); },
-    async vectorsAll() { return [...vectors.values()]; },
-    async vectorsPut(items) { for (const it of items) vectors.set(it.id, it); },
-    async vectorsDelete(ids) { for (const id of ids) vectors.delete(id); },
-    async vectorsClear() { vectors.clear(); },
+    async vectorsClear() {},
   };
 }

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { isUuid } from './ids';
 import { openLocalDb } from './localStore';
 import {
-  convertV1, ICONS_KEY, LOCAL_SCHEMA_VERSION, migrateFromV1, THEME_KEY, upgradeLocalDb, upgradeSnapshot,
+  convertV1, emptyOldVectors, ICONS_KEY, LOCAL_SCHEMA_VERSION, migrateFromV1, THEME_KEY, upgradeLocalDb, upgradeSnapshot,
   V1_BACKUP_KEY, V1_KEY, type V1Data,
 } from './migrate';
 
@@ -159,4 +159,19 @@ describe('migrateFromV1', () => {
     expect(localStorage.getItem(V1_BACKUP_KEY)).toBe('{not json');
     expect((await db.loadSnapshot()).links).toHaveLength(0);
   });
+});
+
+it('empties the old on-device embeddings, once', async () => {
+  const name = 'old-vectors';
+  const db = await openLocalDb(name);
+  const raw = await new Promise<IDBDatabase>((res) => { const q = indexedDB.open(name); q.onsuccess = () => res(q.result); });
+  const put = () => new Promise((res) => { const tx = raw.transaction('vectors', 'readwrite'); tx.objectStore('vectors').put({ id: 'a' }); tx.oncomplete = res; });
+  const count = () => new Promise((res) => { const q = raw.transaction('vectors').objectStore('vectors').count(); q.onsuccess = () => res(q.result); });
+  await put();
+  await emptyOldVectors(db);
+  expect(await count()).toBe(0);
+  await put();
+  await emptyOldVectors(db);
+  expect(await count()).toBe(1);
+  raw.close();
 });

@@ -1,11 +1,11 @@
 import { parseQuery } from '../search/queryParse';
-import { openByokModal } from '../ui/aiUi';
 import { byId } from '../ui/dom';
 import { setExtraResults } from '../ui/list';
 import { showToast } from '../ui/toast';
 import { renderMain, view } from '../ui/view';
 import { aiReady, onAiModeChange } from './access';
-import { AiError, aiCall, aiErrorMessage } from './client';
+import { AiError, aiErrorMessage, serverCall } from './client';
+import { showLimit } from './serverSort';
 
 // Natural-language search. Typing filters instantly with the local keyword
 // search (no network); Enter or "Ask" adds semantic matches from the account's
@@ -41,7 +41,7 @@ export async function askSemantic(): Promise<void> {
   setAskState('loading');
   const { text, filters } = parseQuery(q);
   try {
-    const { hits } = await aiCall('search', { q: text || q, filters });
+    const { hits } = await serverCall('search', { q: text || q, filters });
     if (mine !== seq || view.query.trim() !== q) return;
     const ids = hits.map((h) => h.id);
     cache.set(key, { ids, at: Date.now() });
@@ -49,11 +49,10 @@ export async function askSemantic(): Promise<void> {
     setExtraResults({ query: q, ids });
     renderMain();
   } catch (e) {
-    // Keyword results are already on screen; surface rate limits or a rejected key.
-    if (e instanceof AiError && e.code === 'rate_limited') showToast(aiErrorMessage(e), false);
-    else if (e instanceof AiError && e.code === 'bad_key') {
-      showToast('Your Gemini key was rejected.', false, [{ label: 'Fix key', onClick: () => openByokModal() }], 8000);
-    }
+    // Keyword results are already on screen; only a limit is worth a message.
+    if (mine !== seq || !(e instanceof AiError)) return;
+    if (e.limit) showLimit({ ...e.limit, saving: false });
+    else if (e.code === 'rate_limited') showToast(aiErrorMessage(e), false);
   } finally {
     if (mine === seq) setAskState('idle');
   }

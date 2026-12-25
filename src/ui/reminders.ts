@@ -1,6 +1,6 @@
 import { setStatus } from '../actions';
 import { aiSettled, ownKeyReady } from '../ai/access';
-import { aiCall } from '../ai/client';
+import { ownKeyCall } from '../ai/client';
 import { revisitPickIds } from '../ai/related';
 import { APP_CONFIG } from '../config';
 import {
@@ -57,7 +57,7 @@ async function chooseLink(now: number): Promise<Link | null> {
 async function writeCopy(link: Link, now: number): Promise<{ title: string; body: string }> {
   if (ownKeyReady()) {
     try {
-      const { nudge } = await aiCall('nudge', { input: {
+      const { nudge } = await ownKeyCall('nudge', { input: {
         title: link.title || domainOf(link.url), platform: link.platform,
         days: (now - link.createdAt) / 86_400_000, folder: pathLabel(store.liveFolders(), link.folderId), domain: domainOf(link.url),
       } });

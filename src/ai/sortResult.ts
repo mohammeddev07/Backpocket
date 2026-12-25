@@ -1,0 +1,128 @@
+import { AI_CONFIG } from '@shared/config.ts';
+import type { ClassifyOutput, FolderContext } from '@shared/schemas.ts';
+import { inboxId, moveLinks } from '../actions';
+import { addAutoRule, getAutoRules, shouldOfferDomainRule } from '../data/rules';
+import { store } from '../data/store';
+import { pathLabel } from '../data/tree';
+import type { AiMeta, Link } from '../data/types';
+import { pickFolder } from '../ui/folderPicker';
+import { showToast, type ToastAction } from '../ui/toast';
+
+// What happens with a sorting result, whoever made it: the server (its results
+// arrive through sync), the person's own Gemini key, or a local rule.
+
+/** Folder paths with ids + a few example titles, most recently used first. */
+export function folderContext(): FolderContext[] {
+  const folders = store.liveFolders().filter((f) => !f.isSystem);
+  const links = store.liveLinks().sort((a, b) => b.createdAt - a.createdAt);
+  const examples = new Map<string, string[]>();
+  const lastUsed = new Map<string, number>();
+  for (const l of links) {
+    if (!lastUsed.has(l.folderId)) lastUsed.set(l.folderId, l.createdAt);
+    const ex = examples.get(l.folderId) || [];
+    if (ex.length < AI_CONFIG.maxExamplesPerFolder && l.title) { ex.push(l.title); examples.set(l.folderId, ex); }
+  }
+  return folders
+    .sort((a, b) => (lastUsed.get(b.id) || b.createdAt) - (lastUsed.get(a.id) || a.createdAt))
+    .slice(0, AI_CONFIG.maxFolders)
+    .map((f) => ({ id: f.id, path: pathLabel(store.liveFolders(), f.id), examples: examples.get(f.id) || [] }));
+}
+
+/** Writes a result from the person's own key. Its aiMeta also tells the server's waiting job to skip the link. */
+export function applyResult(id: string, result: ClassifyOutput, model: string): AiMeta['outcome'] {
+  const cur = store.link(id);
+  if (!cur) return undefined;
+  const patch: Partial<Link> = {};
+  // Never overwrite what the user typed.
+  if (!cur.title && result.title) { patch.title = result.title; patch.titleSource = 'ai'; }
+  if (!cur.tags.length && result.tags.length) patch.tags = result.tags;
+
+  const meta: AiMeta = {
+    source: 'byok', model, at: Date.now(), output: result, outcome: 'kept', suggestion: null,
+  };
+  const target = result.folder_id ? store.folder(result.folder_id) : undefined;
+  // The user chose a folder (at save time or since): keep it.
+  const stillInInbox = cur.folderId === inboxId();
+  if (stillInInbox && target && !target.isSystem && result.confidence >= AI_CONFIG.autoApplyConfidence) {
+    patch.folderId = target.id;
+    meta.outcome = 'moved';
+  } else if (stillInInbox && ((target && !target.isSystem) || result.new_folder_path)) {
+    meta.outcome = 'suggested';
+    meta.suggestion = {
+      folderId: target && !target.isSystem ? target.id : null,
+      newFolderPath: target ? null : result.new_folder_path,
+      reason: result.reason, confidence: result.confidence,
+    };
+  }
+  store.patch('links', id, { ...patch, aiMeta: meta });
+  return meta.outcome;
+}
+
+/** "Moved to X" with Undo and Change; one message with Undo for several links. */
+export function announceMoved(ids: string[]): void {
+  const inbox = inboxId();
+  const links = ids.map((id) => store.link(id)).filter((l): l is Link => !!l && l.folderId !== inbox);
+  if (!links.length) return;
+  const [first] = links;
+  const oneFolder = links.every((l) => l.folderId === first.folderId);
+  const path = pathLabel(store.liveFolders(), first.folderId);
+  const undo = { label: 'Undo', onClick: () => undoMove(links.map((l) => l.id)) };
+  if (links.length > 1) {
+    showToast('Moved ' + links.length + ' saves to ' + (oneFolder ? path : 'their folders'), true, [undo], 7000);
+    return;
+  }
+  showToast('Moved to ' + path, true, [
+    undo, { label: 'Change', onClick: () => void changeFolder(first.id) }, ...alwaysAction(first.url, first.folderId),
+  ], 7000);
+}
+
+/** Back to the Inbox, marked so that it isn't sorted again. */
+export function undoMove(ids: string[]): void {
+  const inbox = inboxId();
+  const links = ids.map((id) => store.link(id)).filter((l): l is Link => !!l);
+  // One write: a sync in between would otherwise send the move without the mark.
+  store.write('links', links.map((l) => ({ ...l, folderId: inbox, aiMeta: l.aiMeta && { ...l.aiMeta, outcome: 'undone' } })));
+}
+
+/** "Always for example.com", once a site keeps going to the same folder. */
+export function alwaysAction(url: string, folderId: string): ToastAction[] {
+  const domain = shouldOfferDomainRule(url, folderId, store.liveLinks(), getAutoRules());
+  if (!domain) return [];
+  return [{
+    label: 'Always for ' + domain,
+    onClick: () => {
+      void addAutoRule('domain', domain, folderId).then(() => {
+        showToast('Rule saved: ' + domain + ' -> ' + pathLabel(store.liveFolders(), folderId), true);
+      });
+    },
+  }];
+}
+
+export function setOutcome(id: string, outcome: string): void {
+  const l = store.link(id);
+  if (l?.aiMeta) store.patch('links', id, { aiMeta: { ...l.aiMeta, outcome } });
+}
+
+export async function changeFolder(id: string): Promise<void> {
+  const target = await pickFolder({ title: 'Move to', selectedId: store.link(id)?.folderId });
+  if (!target) return;
+  moveLinks([id], target);
+  setOutcome(id, 'changed');
+}
+
+/** Which of the title and tags AI could still fill in, e.g. "title and tags"; '' if both are there. */
+export function missingText(l: Pick<Link, 'title' | 'tags'>): string {
+  return [!l.title && 'title', !l.tags.length && 'tags'].filter(Boolean).join(' and ');
+}
+
+export const SORTING_SLOW = 'Sorting takes longer than usual. It continues in the background.';
+
+/** What to say after a tapped re-sort. null: the move has its own message. */
+export function resortMessage(before: Link, after: Link): string | null {
+  if (!after.aiMeta || after.aiMeta.at === before.aiMeta?.at) return SORTING_SLOW;
+  if (after.aiMeta.outcome === 'moved') return null;
+  if (after.aiMeta.outcome === 'suggested') return 'Updated with AI suggestion';
+  const filled = [!before.title && after.title && 'title', !before.tags.length && after.tags.length && 'tags'].filter(Boolean).join(' and ');
+  if (filled) return 'AI filled in the ' + filled;
+  return after.folderId === inboxId() ? 'AI didn\'t find a folder that fits' : 'AI had nothing to add';
+}

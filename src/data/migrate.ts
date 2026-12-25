@@ -187,6 +187,13 @@ export async function upgradeLocalDb(db: LocalDb, now = Date.now()): Promise<voi
   await db.replaceSnapshot(upgraded, { schemaVersion: LOCAL_SCHEMA_VERSION });
 }
 
+/** Earlier versions kept embeddings on the device. Nothing reads them any more. */
+export async function emptyOldVectors(db: LocalDb): Promise<void> {
+  if (await db.getMeta('vectorsEmptied')) return;
+  await db.vectorsClear();
+  await db.setMeta('vectorsEmptied', true);
+}
+
 function readSettingsFromLocalStorage(ls: Storage): Settings {
   const settings: Settings = { ...DEFAULT_SETTINGS };
   try {

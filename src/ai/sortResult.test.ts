@@ -4,16 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const toasts: string[] = [];
 vi.mock('../ui/toast', () => ({ showToast: (msg: string) => toasts.push(msg) }));
 vi.mock('../ui/folderPicker', () => ({ pickFolder: async () => undefined }));
-vi.mock('../ui/list', () => ({ addCardDecorator: () => {} }));
-vi.mock('../ui/saveBox', () => ({ onLinkSaved: () => {} }));
-vi.mock('./access', () => ({ aiReady: () => true }));
-vi.mock('./client', () => ({ aiCall: async () => ({}), aiErrorMessage: () => '', AiError: class extends Error {} }));
 
 const { store } = await import('../data/store');
 const { openLocalDb } = await import('../data/localStore');
 const { freshInboxSnapshot } = await import('../data/migrate');
 const { createFolder, createLink } = await import('../actions');
-const { applyResult } = await import('./sortOnSave');
+const { announceMoved, applyResult, resortMessage } = await import('./sortResult');
 
 const INBOX = 'inbox-id';
 const out = (p: Record<string, unknown> = {}) => ({
@@ -27,25 +23,26 @@ beforeEach(async () => {
   await store.replaceAll(freshInboxSnapshot(1, INBOX));
 });
 
-describe('sort on save', () => {
+describe('a result from the own key', () => {
   it('auto-moves when confident and the folder exists, with an Undo toast', () => {
     const job = createFolder('Job', '#fff', null);
     const l = createLink({ url: 'https://x.example/1', folderId: INBOX });
-    applyResult(l.id, out({ folder_id: job.id, confidence: 0.85 }) as never, 'm', false);
+    applyResult(l.id, out({ folder_id: job.id, confidence: 0.85 }) as never, 'm');
     expect(store.link(l.id)!.folderId).toBe(job.id);
-    expect(store.link(l.id)!.aiMeta?.outcome).toBe('moved');
+    expect(store.link(l.id)!.aiMeta).toMatchObject({ outcome: 'moved', source: 'byok' });
+    announceMoved([l.id]);
     expect(toasts[0]).toBe('Moved to Job');
   });
 
   it('only suggests below the confidence threshold (and for new folders)', () => {
     const job = createFolder('Job', '#fff', null);
     const a = createLink({ url: 'https://x.example/2', folderId: INBOX });
-    applyResult(a.id, out({ folder_id: job.id, confidence: 0.6 }) as never, 'm', false);
+    applyResult(a.id, out({ folder_id: job.id, confidence: 0.6 }) as never, 'm');
     expect(store.link(a.id)!.folderId).toBe(INBOX);
     expect(store.link(a.id)!.aiMeta?.suggestion?.folderId).toBe(job.id);
 
     const b = createLink({ url: 'https://x.example/3', folderId: INBOX });
-    applyResult(b.id, out({ new_folder_path: 'Recipes › Breakfast', confidence: 0.95 }) as never, 'm', false);
+    applyResult(b.id, out({ new_folder_path: 'Recipes › Breakfast', confidence: 0.95 }) as never, 'm');
     expect(store.link(b.id)!.folderId).toBe(INBOX);
     expect(store.link(b.id)!.aiMeta?.suggestion?.newFolderPath).toBe('Recipes › Breakfast');
     expect(store.liveFolders().some((f) => f.name === 'Recipes')).toBe(false); // created only on accept
@@ -55,7 +52,7 @@ describe('sort on save', () => {
     const job = createFolder('Job', '#fff', null);
     const fun = createFolder('Fun', '#fff', null);
     const l = createLink({ url: 'https://x.example/4', folderId: fun.id });
-    applyResult(l.id, out({ folder_id: job.id, confidence: 0.99 }) as never, 'm', true);
+    applyResult(l.id, out({ folder_id: job.id, confidence: 0.99 }) as never, 'm');
     expect(store.link(l.id)!.folderId).toBe(fun.id);
     expect(store.link(l.id)!.aiMeta?.outcome).toBe('kept');
   });
@@ -65,24 +62,37 @@ describe('sort on save', () => {
     const fun = createFolder('Fun', '#fff', null);
     const l = createLink({ url: 'https://x.example/5', folderId: INBOX });
     store.patch('links', l.id, { folderId: fun.id });
-    applyResult(l.id, out({ folder_id: job.id, confidence: 0.99 }) as never, 'm', false);
+    applyResult(l.id, out({ folder_id: job.id, confidence: 0.99 }) as never, 'm');
     expect(store.link(l.id)!.folderId).toBe(fun.id);
   });
 
   it('fills an empty title/tags but never overwrites what the user typed', () => {
     const typed = createLink({ url: 'https://x.example/6', folderId: INBOX, title: 'Mine', tags: ['me'] });
-    applyResult(typed.id, out() as never, 'm', false);
+    applyResult(typed.id, out() as never, 'm');
     expect(store.link(typed.id)).toMatchObject({ title: 'Mine', titleSource: 'user', tags: ['me'] });
 
     const empty = createLink({ url: 'https://x.example/7', folderId: INBOX });
-    applyResult(empty.id, out() as never, 'm', false);
+    applyResult(empty.id, out() as never, 'm');
     expect(store.link(empty.id)).toMatchObject({ title: 'AI title', titleSource: 'ai', tags: ['ai'] });
   });
 
   it('ignores a suggestion that points at the Inbox itself', () => {
     const l = createLink({ url: 'https://x.example/8', folderId: INBOX });
-    applyResult(l.id, out({ folder_id: INBOX, confidence: 0.99 }) as never, 'm', false);
+    applyResult(l.id, out({ folder_id: INBOX, confidence: 0.99 }) as never, 'm');
     expect(store.link(l.id)!.folderId).toBe(INBOX);
     expect(store.link(l.id)!.aiMeta?.outcome).toBe('kept');
   });
+});
+
+it('says after a re-sort only what happened', () => {
+  const filed = createFolder('Job', '#fff', null);
+  const before = createLink({ url: 'https://x.example/9', folderId: INBOX });
+  const after = (p: object, outcome = 'kept') => ({ ...before, ...p, aiMeta: { source: 'server' as const, model: 'm', at: 1, output: {}, outcome } });
+  expect(resortMessage(before, before)).toMatch(/longer than usual/);
+  expect(resortMessage(before, after({ folderId: filed.id }, 'moved'))).toBeNull(); // has its own message
+  expect(resortMessage(before, after({ title: 'T' }, 'suggested'))).toBe('Updated with AI suggestion');
+  expect(resortMessage(before, after({ title: 'T', tags: ['a'] }))).toBe('AI filled in the title and tags');
+  expect(resortMessage(before, after({ tags: ['a'] }))).toBe('AI filled in the tags');
+  expect(resortMessage(before, after({}))).toBe('AI didn\'t find a folder that fits');
+  expect(resortMessage({ ...before, folderId: filed.id }, after({ folderId: filed.id }))).toBe('AI had nothing to add');
 });

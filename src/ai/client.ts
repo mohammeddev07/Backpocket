@@ -1,6 +1,5 @@
-import { AI_CONFIG, type AiAction } from '@shared/config.ts';
 import type {
-  ClassifyInput, ClassifyOutput, EmbedItem, NudgeInput, NudgeOutput, PlanInput, PlanOutput, RecapInput, RecapOutput, SearchFilters, SearchHit,
+  ClassifyInput, ClassifyOutput, NudgeInput, NudgeOutput, PlanInput, PlanOutput, RecapInput, RecapOutput, SearchFilters, SearchHit,
 } from '@shared/schemas.ts';
 import { accessToken, currentUser } from '../cloud/auth';
 import { functionUrl } from '../cloud/supabase';
@@ -8,9 +7,10 @@ import { SUPABASE_ANON_KEY } from '../config';
 import { aiReady, byokErrorReason, markByokInvalid, ownKeyAllowed, ownKeyReady, refreshAiAccess } from './access';
 import { byokCall } from './byok';
 
-// One entry point for AI calls. Plans and nudges go straight from the browser
-// to Gemini with the person's own key; everything else goes to the Edge
-// Function, and only once the account has agreed and AI is on.
+// The two ways to reach an AI. serverCall is Backpocket's own: sorting, search
+// and the recap, once the account has agreed and AI is on. ownKeyCall goes
+// straight from the browser to Gemini with the person's own key: plans and
+// nudges, and sorting and the recap after the server reported a limit.
 
 export type AiErrorCode = 'unavailable' | 'rate_limited' | 'limit' | 'not_agreed' | 'not_allowlisted' | 'shared_disabled' | 'bad_key' | 'timeout' | 'offline' | 'failed';
 
@@ -18,32 +18,61 @@ export type AiErrorCode = 'unavailable' | 'rate_limited' | 'limit' | 'not_agreed
 export interface AiLimit { scope: 'you' | 'service'; resetAt: string }
 
 export class AiError extends Error {
+  /** A quick network error or 5xx: worth another try. */
+  passing = false;
   constructor(public code: AiErrorCode, message: string, public retryAfter?: number, public limit?: AiLimit) {
     super(message);
   }
 }
 
-export interface ActionIO {
-  status: { in: Record<string, never>; out: { ok: true; model: string } };
+/** `done`: links that got a result. `waiting`: links it looked at that will be sorted later. */
+export interface RunResult { done: string[]; waiting: number; limit: AiLimit | null }
+
+/** The Edge Function reads the saves itself, so it never gets their text from here. */
+export interface ServerIO {
+  sort: { in: { ids?: string[] }; out: RunResult };
+  search: { in: { q: string; filters: SearchFilters }; out: { hits: SearchHit[] } };
+  recap: { in: Record<string, never>; out: { recap: RecapOutput | null } };
+}
+export interface OwnKeyIO {
   classify: { in: { input: ClassifyInput }; out: { result: ClassifyOutput; model: string } };
   plan: { in: { input: PlanInput }; out: { plan: PlanOutput; model: string } };
-  search: { in: { q: string; filters: SearchFilters }; out: { hits: SearchHit[] } };
-  embed: { in: { items: EmbedItem[] }; out: { updated: number } };
   /** null when the model's text was unusable (callers fall back to a template). */
   nudge: { in: { input: NudgeInput }; out: { nudge: NudgeOutput | null; model: string } };
   recap: { in: { input: RecapInput }; out: { recap: RecapOutput | null; model: string } };
 }
 
-/** Calls the Edge Function. Checks access itself, right before sending. */
-export async function serverCall<A extends AiAction>(action: A, payload: ActionIO[A]['in']): Promise<ActionIO[A]['out']> {
-  if (!navigator.onLine) throw new AiError('offline', 'You\'re offline.');
+/** Longer than the server itself takes, so a slow answer still arrives. */
+const TIMEOUT_MS: Record<keyof ServerIO, number> = { sort: 60_000, search: 20_000, recap: 35_000 };
+const RETRY_AFTER_MS = [500, 2000];
+/** A failure later than this may come after the server took the request, and sending ids again charges the person again. */
+const QUICK_MS = 5000;
+
+/** Calls the Edge Function, up to twice more after a quick network error or 5xx. */
+export async function serverCall<A extends keyof ServerIO>(action: A, payload: ServerIO[A]['in']): Promise<ServerIO[A]['out']> {
   const sender = currentUser()?.id;
+  for (let tries = 0; ; tries++) {
+    try {
+      return await sendOnce(action, payload, sender);
+    } catch (e) {
+      // Switched off or never agreed, according to the server: read the choice again.
+      if (e instanceof AiError && e.code === 'not_agreed') void refreshAiAccess(currentUser());
+      if (!(e instanceof AiError && e.passing) || tries >= RETRY_AFTER_MS.length) throw e;
+      await new Promise((r) => setTimeout(r, RETRY_AFTER_MS[tries]));
+    }
+  }
+}
+
+/** Checks access itself, right before sending. */
+async function sendOnce<A extends keyof ServerIO>(action: A, payload: ServerIO[A]['in'], sender: string | undefined): Promise<ServerIO[A]['out']> {
+  if (!navigator.onLine) throw new AiError('offline', 'You\'re offline.');
   const token = await accessToken();
   if (!token) throw new AiError('unavailable', 'Sign in to use AI.');
   if (!aiReady() || currentUser()?.id !== sender) throw new AiError('unavailable', 'AI isn\'t available right now.');
   const ctrl = new AbortController();
-  const limit = (AI_CONFIG.timeoutsMs as Record<string, number>)[action] ?? 10_000;
-  const timer = setTimeout(() => ctrl.abort(), limit + 3000);
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS[action]);
+  const start = Date.now();
+  const quick = () => Date.now() - start < QUICK_MS;
   let res: Response;
   try {
     res = await fetch(functionUrl('ai'), {
@@ -53,12 +82,13 @@ export async function serverCall<A extends AiAction>(action: A, payload: ActionI
       signal: ctrl.signal,
     });
   } catch (e) {
-    throw new AiError((e as Error)?.name === 'AbortError' ? 'timeout' : 'failed', 'AI request failed.');
+    if ((e as Error)?.name === 'AbortError' || !quick()) throw new AiError('timeout', 'AI took too long.');
+    throw passing(new AiError('failed', 'AI request failed.'));
   } finally {
     clearTimeout(timer);
   }
   const body = await res.json().catch(() => ({})) as { code?: string; message?: string; retry_after_seconds?: number; scope?: string; resets_at?: string };
-  if (res.ok) return body as ActionIO[A]['out'];
+  if (res.ok) return body as ServerIO[A]['out'];
   if (res.status === 429 && body.code === 'limit' && body.resets_at) {
     const scope = body.scope === 'service' ? 'service' : 'you';
     throw new AiError('limit', scope === 'you' ? 'You\'ve reached today\'s AI limit.' : 'Backpocket\'s AI is busy today.', undefined, { scope, resetAt: body.resets_at });
@@ -71,28 +101,26 @@ export async function serverCall<A extends AiAction>(action: A, payload: ActionI
     throw new AiError(body.code, body.message || 'AI isn\'t available right now.');
   }
   if (res.status === 504 || body.code === 'timeout') throw new AiError('timeout', 'AI took too long.');
-  throw new AiError('failed', body.message || 'AI request failed (' + res.status + ').');
+  const failed = new AiError('failed', body.message || 'AI request failed (' + res.status + ').');
+  throw res.status >= 500 && quick() && body.code !== 'not_configured' ? passing(failed) : failed;
 }
 
-export async function aiCall<A extends Exclude<AiAction, 'status'>>(action: A, payload: ActionIO[A]['in']): Promise<ActionIO[A]['out']> {
-  if (action === 'plan' || action === 'nudge') {
-    if (!ownKeyReady()) {
-      const reason = ownKeyAllowed() && byokErrorReason();
-      throw reason ? new AiError('bad_key', reason) : new AiError('unavailable', 'Add your free Gemini key in Settings.');
-    }
-    try {
-      return await byokCall(action, payload);
-    } catch (e) {
-      if (e instanceof AiError && e.code === 'bad_key') markByokInvalid(e.message);
-      throw e;
-    }
+/** Marks an error that may be gone on the next try. Not a timeout: that call may have been paid for. */
+function passing(e: AiError): AiError {
+  e.passing = true;
+  return e;
+}
+
+/** Calls Gemini with the person's own key. byokCall checks permission again, right before sending. */
+export async function ownKeyCall<A extends keyof OwnKeyIO>(action: A, payload: OwnKeyIO[A]['in']): Promise<OwnKeyIO[A]['out']> {
+  if (!ownKeyReady()) {
+    const reason = ownKeyAllowed() && byokErrorReason();
+    throw reason ? new AiError('bad_key', reason) : new AiError('unavailable', 'Add your free Gemini key in Settings.');
   }
-  if (!aiReady()) throw new AiError('unavailable', 'Turn on AI in Settings first.');
   try {
-    return await serverCall(action, payload);
+    return await byokCall(action, payload);
   } catch (e) {
-    // Switched off or never agreed, according to the server: read the choice again.
-    if (e instanceof AiError && e.code === 'not_agreed') void refreshAiAccess(currentUser());
+    if (e instanceof AiError && e.code === 'bad_key') markByokInvalid(e.message);
     throw e;
   }
 }
