@@ -30,6 +30,7 @@
   "include": [
     "src",
     "supabase/functions/_shared",
+    "supabase/tests",
     "vite.config.ts"
   ],
   "exclude": [

@@ -15,6 +15,11 @@ describe('oembed', () => {
     expect(await fetchOembed('https://youtu.be/x', 'YouTube', { fetchImpl })).toEqual({ title: 'A video', thumbnailUrl: 'https://i.ytimg.com/vi/x/hq.jpg' });
   });
 
+  it('never cuts a long title through an emoji', async () => {
+    const fetchImpl = async () => json({ title: 'a' + '😀'.repeat(400) });
+    expect((await fetchOembed('https://youtu.be/x', 'YouTube', { fetchImpl }))!.title).toBe('a' + '😀'.repeat(299));
+  });
+
   it('rejects non-https thumbnails and handles errors', async () => {
     expect(await fetchOembed('https://youtu.be/x', 'YouTube', { fetchImpl: async () => json({ thumbnail_url: 'javascript:alert(1)' }) }))
       .toEqual({ title: null, thumbnailUrl: null });

@@ -363,7 +363,7 @@ button { font-family: inherit; touch-action: manipulation; }
 }
 .install-hint a, .steps a { color: var(--accent-text); }
 .storage-note {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px;
   font-size: var(--text-sm); color: var(--ink-faint); margin: 10px 4px 0; line-height: 1.5;
 }
 .storage-note[data-status="error"] { color: var(--danger); }
@@ -484,6 +484,8 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
 }
 .dup-notice .dup-text { margin-right: auto; }
 .modal .field-error { margin: -8px 2px 14px; }
+/* Scrolling to the field also shows the message under it, clear of the sticky Save button. */
+.modal textarea[aria-invalid="true"] { scroll-margin-bottom: 150px; }
 
 /* Folder picker button (save "To", editor, folder parent) */
 .picker-btn {
@@ -2025,6 +2027,9 @@ button:active { transition-duration: var(--dur-press); }
   .icon-btn.small { width: 44px; height: 44px; }
   .picker-btn, .text-btn, .btn-primary, .btn-ghost, .btn-danger { min-height: 44px; }
   .text-btn { padding: 0 6px; }
+  /* 44px to tap without a taller line. Reaches further down, as the account button is right above. */
+  .storage-note .text-btn.inline { position: relative; }
+  .storage-note .text-btn.inline::after { content: ''; position: absolute; inset: -11px -5px -14px; }
   .chip { min-height: 40px; }
   .crumb-link { min-height: 40px; }
   .segmented button { min-height: 42px; }

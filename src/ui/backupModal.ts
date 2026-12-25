@@ -114,7 +114,7 @@ export function initBackupModal(): void {
 
   byId('importMergeBtn').onclick = () => {
     if (!pendingImport) return;
-    const result = mergeImport(store.snapshot(), pendingImport, importTarget());
+    const result = mergeImport(store.snapshot(true), pendingImport, importTarget());
     writeAll(result);
     closeModal(backupModal);
     renderAll();
@@ -132,7 +132,7 @@ export function initBackupModal(): void {
       danger: true,
     });
     if (!ok) return;
-    writeAll(replaceImport(store.snapshot(), incoming, importTarget()));
+    writeAll(replaceImport(store.snapshot(true), incoming, importTarget()));
     closeModal(backupModal);
     go('all');
     showToast('Library replaced from backup', true);

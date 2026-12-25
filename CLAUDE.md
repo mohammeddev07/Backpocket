@@ -11,6 +11,7 @@ Features, data model, commands and file layout are in README.md. This file is on
 
 - Run `npm test` and `npm run typecheck`; CI runs only on `release`, after the merge. After touching `supabase/functions/`, also run `npm run check:functions`, which CI never runs.
 - Pure logic gets a small `*.test.ts` next to it. Prefer testing pure helpers over DOM.
+- Schema changes need a test in `supabase/tests/`, which runs the real migrations.
 
 ## Invariants
 
@@ -23,6 +24,8 @@ Features, data model, commands and file layout are in README.md. This file is on
 - Embedding features call `related_links` / `revisit_picks` when signed in and fall back to local vectors. Background uses (duplicate warnings, reminder picks) must fail silently.
 - The shared AI budget is about 600 calls a day across all users. New AI features reuse embeddings or cost about one call per user per day; set costs in `_shared/config.ts`.
 - SQL functions set an empty `search_path`, so qualify pgvector (`operator(extensions.<=>)`, `extensions.avg`). Client-callable ones are `security invoker` and filter on `auth.uid()`; use `security definer` only for triggers writing rows clients may not.
+- Client-writable `jsonb` needs a `bp_json_numbers_ok` check (a tiny value can print as a huge number). Keep that call in `set_link_embeddings` and `match_links` if you redefine them.
+- Batch jobs that write for many users commit per user: ordering `sync_state` rows prevents deadlocks only within one statement.
 
 ## Conventions
 

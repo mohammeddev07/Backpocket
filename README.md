@@ -171,7 +171,9 @@ Deletes are soft (`deletedAt`) so they can sync. A few small things stay in `loc
 
 **Upgrading from v1:** on first load, v2 copies everything from the old `localStorage` key `backpocket_data_v1` into IndexedDB. Links at the root move into Inbox and every id becomes a UUID. The old key is left untouched, and a raw copy is also kept as `backpocket_data_v1_backup`.
 
-**In the cloud** (signed in), the Supabase tables `folders`, `links` and `plans` mirror the local stores, plus an `embedding vector(768)` column on `links`. Sync pulls rows changed since the last sync and pushes the outbox. If two devices edit the same row, the last write wins. Sync runs on load, when the app regains focus, when it comes back online, and shortly after each change. Settings (tap your avatar, top right) shows the status at the top ("Synced · 2 min ago" / "Offline - changes will sync"). On first sign-in with local saves, the app offers to upload them, skipping duplicates and merging folders by path.
+**In the cloud** (signed in), the Supabase tables `folders`, `links` and `plans` mirror the local stores, plus an `embedding vector(768)` column on `links`. Sync pulls rows changed since the last sync and pushes the outbox. If two devices edit the same row, the last write wins. Sync runs on load, when the app regains focus, when it comes back online, and shortly after each change. While the app is open, a private channel also tells it when another device has saved something. Settings (tap your avatar, top right) shows the status at the top ("Synced · 2 min ago" / "Offline - changes will sync"). On first sign-in with local saves, the app offers to upload them, skipping duplicates and merging folders by path.
+
+Each account can hold 10,000 links, 500 folders and 200 plans (twice that counting deleted ones) and 30 MB in all, and can change up to 50,000 rows and write 100 MB a day (UTC). Each write counts as at least 10 of those 50,000 changes, and the 30 MB does not count search data (embeddings). Past a limit, Settings says the account is full or that there were too many changes today, and the refused changes stay on the device.
 
 **Backup & import** exports a JSON backup (`backpocket-backup-YYYY-MM-DD.json`) or a bookmarks HTML file, and imports either one, or a v1 backup. Clearing site data removes the local copy. If you're signed in, it comes back from your account on the next sync. If you're a guest, only a backup brings it back.
 
@@ -182,11 +184,13 @@ Vite + TypeScript, with no UI framework. Also `idb` for IndexedDB, `@supabase/su
 ```bash
 npm i
 npm run dev              # http://localhost:5173/Backpocket/ (guest mode unless .env is set)
-npm test                 # Vitest
+npm test                 # Vitest, including the SQL tests
 npm run build            # type-check + production build into dist/
 npm run preview          # serve dist/ with the service worker on
 npm run check:functions  # type-check the Edge Functions with Deno
 ```
+
+SQL tests live in `supabase/tests/` and run the real migrations in an in-memory Postgres (PGlite), so they need no Supabase project.
 
 Merging `develop` into `release` runs `.github/workflows/release.yml`, which tests, builds, publishes to GitHub Pages and tags the next version (`v2.0.1`, ...). Cloudflare Pages builds the same branch on its own. To roll back GitHub Pages, run that workflow by hand with an older tag; it waits for approval. Roll back Cloudflare from its dashboard (Deployments, Rollback). Backend changes deploy separately:
 
@@ -212,6 +216,7 @@ supabase/
   functions/ai/         classify / search / plan / embed / nudge / recap
   functions/delete-account/
   functions/_shared/    config, prompts and schemas shared with the browser
+  tests/                SQL tests that run the real migrations
 ```
 
 ### How the share target works

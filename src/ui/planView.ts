@@ -3,6 +3,7 @@ import { aiReady } from '../ai/access';
 import { aiCall, aiErrorMessage } from '../ai/client';
 import { showAiNoticeOnce } from '../ai/notice';
 import { uid } from '../data/ids';
+import { cut } from '../data/limits';
 import { ACTIVE_PLAN_META_KEY } from '../data/queue';
 import { store } from '../data/store';
 import type { Folder, Link, Plan } from '../data/types';
@@ -56,7 +57,7 @@ export function createManualPlan(folder: Folder): void {
     model: 'manual',
     items: source.map((l) => ({
       id: uid(),
-      text: 'Go through ' + displayTitle(l).slice(0, 100),
+      text: 'Go through ' + cut(displayTitle(l), 100),
       done: l.status === 'done',
       linkIds: [l.id],
     })),
@@ -154,7 +155,7 @@ export function togglePlanItem(planId: string, itemId: string, done: boolean): v
 }
 
 function addPlanStep(plan: Plan, text: string): void {
-  const clean = text.trim().slice(0, 300);
+  const clean = text.trim();
   if (!clean) return;
   const cur = store.plans.get(plan.id);
   if (!cur) return;
@@ -339,6 +340,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
   addInput.placeholder = 'Add a step…';
   addInput.setAttribute('aria-label', 'Add a step');
   addInput.autocomplete = 'off';
+  addInput.maxLength = 300;
   const addBtn = document.createElement('button');
   addBtn.type = 'submit';
   addBtn.className = 'btn-ghost';

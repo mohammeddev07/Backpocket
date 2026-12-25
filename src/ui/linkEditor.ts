@@ -10,6 +10,7 @@ import { byId } from './dom';
 import { relativeTime } from './format';
 import { pickFolder, setPickerButton } from './folderPicker';
 import { closeModal, onModalClose, openModal } from './modal';
+import { checkNote, clearNoteError } from './noteField';
 import { createTagInput, type TagInput } from './tagInput';
 import { showToast } from './toast';
 import { view } from './view';
@@ -18,6 +19,8 @@ import { view } from './view';
 
 let editingId: string | null = null;
 let folderId = '';
+/** The note as the field showed it on opening, to tell whether it was changed. */
+let openedNote = '';
 let tagInput: TagInput;
 let onDelete: (ids: string[]) => void = () => {};
 
@@ -42,7 +45,10 @@ export function openLinkEditor(link: Link, focus: 'title' | 'note' | 'tags' = 't
   urlEl.title = link.url;
   byId('editOpenUrlBtn').hidden = !isWebUrl(link.url);
   byId<HTMLInputElement>('editTitle').value = link.title || '';
-  byId<HTMLTextAreaElement>('editNote').value = link.note || '';
+  const note = byId<HTMLTextAreaElement>('editNote');
+  note.value = link.note || '';
+  openedNote = note.value;
+  clearNoteError(note, byId('editNoteError'));
   tagInput.set(link.tags);
   setPickerButton(byId('editFolderBtn'), folderId);
   byId<HTMLInputElement>('editDone').checked = link.status === 'done';
@@ -61,14 +67,16 @@ export function openLinkEditor(link: Link, focus: 'title' | 'note' | 'tags' = 't
 
 function save(): void {
   const link = editingId ? store.link(editingId) : undefined;
+  const note = byId<HTMLTextAreaElement>('editNote');
   if (link) {
+    if (!checkNote(note, byId('editNoteError'), openedNote)) return;
     const title = byId<HTMLInputElement>('editTitle').value.trim() || null;
     const titleChanged = title !== link.title;
     store.write('links', [{
       ...link,
       title,
       titleSource: titleChanged ? (title ? 'user' : null) : link.titleSource,
-      note: byId<HTMLTextAreaElement>('editNote').value.trim() || null,
+      note: note.value.trim() || null,
       tags: tagInput.get(),
       folderId,
       status: byId<HTMLInputElement>('editDone').checked ? 'done' : 'unread',
@@ -87,7 +95,9 @@ export function initLinkEditor(): void {
   byId('editCancelBtn').onclick = () => closeModal(modal);
   byId('editSaveBtn').onclick = save;
   byId('editTitle').addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') save(); });
-  byId('editNote').addEventListener('keydown', (e) => {
+  const note = byId<HTMLTextAreaElement>('editNote');
+  note.addEventListener('input', () => clearNoteError(note, byId('editNoteError')));
+  note.addEventListener('keydown', (e) => {
     const ke = e as KeyboardEvent;
     if (ke.key === 'Enter' && (ke.metaKey || ke.ctrlKey)) { ke.preventDefault(); save(); }
   });

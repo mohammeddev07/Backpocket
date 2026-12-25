@@ -446,9 +446,10 @@
       <button type="button" class="icon-btn small" id="dupDismissBtn" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <label for="titleInput">Title</label>
-    <input type="text" enterkeyhint="done" id="titleInput" placeholder="Give it a name (optional)" autocomplete="off" />
+    <input type="text" enterkeyhint="done" id="titleInput" maxlength="1000" placeholder="Give it a name (optional)" autocomplete="off" />
     <label for="noteInput">Description <span class="optional">(Optional)</span></label>
-    <textarea id="noteInput" rows="3" placeholder="Add your thoughts or why you are saving this…"></textarea>
+    <textarea id="noteInput" rows="3" placeholder="Add your thoughts or why you are saving this…" aria-describedby="noteError"></textarea>
+    <p class="field-error" id="noteError" role="alert" hidden></p>
     <p class="field-label" id="saveTargetLabel">Save to folder</p>
     <button type="button" class="picker-btn block" id="saveTargetBtn" aria-labelledby="saveTargetLabel saveTargetBtn" aria-haspopup="dialog"></button>
     <button type="button" class="save-hint-pill" id="saveFolderHint" hidden></button>
@@ -465,7 +466,7 @@
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="folderModalTitle">
     <h2 id="folderModalTitle">New folder</h2>
     <label for="folderName">Name</label>
-    <input type="text" id="folderName" placeholder="e.g. Exercise" aria-describedby="folderNameError" autocomplete="off" />
+    <input type="text" id="folderName" maxlength="200" placeholder="e.g. Exercise" aria-describedby="folderNameError" autocomplete="off" />
     <p class="field-error" id="folderNameError" role="alert" hidden></p>
     <p class="field-label" id="colorLabel">Color</p>
     <div class="color-picker" id="colorPicker" role="group" aria-labelledby="colorLabel"></div>
@@ -540,9 +541,10 @@
       <button type="button" class="text-btn edit-url-act" id="editOpenUrlBtn">Open</button>
     </div>
     <label for="editTitle">Title</label>
-    <input type="text" id="editTitle" placeholder="Add a title…" autocomplete="off" />
+    <input type="text" id="editTitle" maxlength="1000" placeholder="Add a title…" autocomplete="off" />
     <label for="editNote">Note</label>
-    <textarea id="editNote" rows="3" placeholder="What's this for?"></textarea>
+    <textarea id="editNote" rows="3" placeholder="What's this for?" aria-describedby="editNoteError"></textarea>
+    <p class="field-error" id="editNoteError" role="alert" hidden></p>
     <p class="field-label" id="editTagsLabel">Tags</p>
     <div class="tag-input" id="editTags" aria-labelledby="editTagsLabel"></div>
     <p class="field-label" id="editFolderLabel">Folder</p>
