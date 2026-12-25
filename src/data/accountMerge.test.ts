@@ -51,6 +51,22 @@ describe('mergeGuestIntoAccount', () => {
     expect(second.upload.folders).toHaveLength(0);
   });
 
+  it('gives the same rows the same ids when it is done again with one more save', () => {
+    const plan = { id: 'p', folderId: 'lr', title: 'P', items: [], createdAt: 1, updatedAt: 1, deletedAt: null } as never;
+    // The account already uses these ids for other things.
+    const taken = snap({
+      folders: [f(USER, 'Inbox', null, true), f('lr', 'Other')], links: [l('c', 'https://example.com/other', USER)], plans: [plan],
+    });
+    const guest = { ...local, plans: [plan] };
+    const ids = new Map<string, string>();
+    const merge = (s: Snapshot) => mergeGuestIntoAccount(s, taken, USER, NOW, (id) => ids.get(id) ?? ids.set(id, 'new-' + id).get(id)!);
+    const first = merge(guest);
+    const again = merge({ ...guest, links: [...guest.links, l('d', 'https://example.com/more', 'lr')] });
+    expect(first.upload.plans[0]!.id).toBe('new-p');
+    for (const kind of ['folders', 'plans'] as const) expect(again.upload[kind]).toEqual(first.upload[kind]);
+    expect(again.upload.links.map((x) => x.id)).toEqual([...first.upload.links.map((x) => x.id), 'd']);
+  });
+
   it('ignores deleted local rows', () => {
     const out = mergeGuestIntoAccount(snap({ links: [{ ...l('d', 'https://x.example', 'li'), deletedAt: 5 }] }), remote, USER, NOW);
     expect(out.addedLinks).toBe(0);

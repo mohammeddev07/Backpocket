@@ -1,6 +1,6 @@
 import { setStatus } from '../actions';
-import { aiReady, aiSettled } from '../ai/access';
-import { aiCall } from '../ai/client';
+import { aiSettled, ownKeyReady } from '../ai/access';
+import { ownKeyCall } from '../ai/client';
 import { revisitPickIds } from '../ai/related';
 import { APP_CONFIG } from '../config';
 import {
@@ -22,7 +22,8 @@ import { showToast } from './toast';
 //   can't do this without a push server, so they get the in-app nudge only.
 //
 // With AI on, the link is picked by closeness to recent saves (embeddings,
-// no AI call) and the text is written by AI (one call). The next nudge is
+// no AI call). With the person's own Gemini key the text is written by AI too
+// (one call). The next nudge is
 // prepared ahead and stored, so the worker can use it too: about one AI call
 // per day, only while the app is used.
 
@@ -43,20 +44,20 @@ const MIN_AGE = () => APP_CONFIG.revisitMinAgeDays;
 
 /** Smart pick (closest to recent saves) when available, else the daily rotation; skips recent nudges. */
 async function chooseLink(now: number): Promise<Link | null> {
-  const links = store.liveLinks();
   const skip = recentlyNudged(await store.db.getMeta<NudgeHistoryEntry[]>(NUDGE_HISTORY_KEY), now);
   for (const id of await revisitPickIds(MIN_AGE())) {
     const l = store.link(id);
     if (isNudgeable(l, now, MIN_AGE()) && !skip.has(l.id)) return l;
   }
-  return pickForgotten(links, now, MIN_AGE(), skip);
+  // Read last: an account switch may have replaced the saves meanwhile.
+  return pickForgotten(store.liveLinks(), now, MIN_AGE(), skip);
 }
 
-/** AI-written title + body when AI is on; the built-in templates otherwise (or if AI fails). */
+/** AI-written title + body with the person's own Gemini key; the built-in templates otherwise (or if AI fails). */
 async function writeCopy(link: Link, now: number): Promise<{ title: string; body: string }> {
-  if (aiReady()) {
+  if (ownKeyReady()) {
     try {
-      const { nudge } = await aiCall('nudge', { input: {
+      const { nudge } = await ownKeyCall('nudge', { input: {
         title: link.title || domainOf(link.url), platform: link.platform,
         days: (now - link.createdAt) / 86_400_000, folder: pathLabel(store.liveFolders(), link.folderId), domain: domainOf(link.url),
       } });

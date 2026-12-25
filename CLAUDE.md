@@ -20,11 +20,14 @@ Features, data model, commands and file layout are in README.md. This file is on
 - Keep manifest and share target paths relative: the app is served from `/Backpocket/` (GitHub Pages) and `/` (Cloudflare Pages).
 - To add UI to another module's surface, use its extension point (`addCardDecorator`, `addHeaderExtra`, `addLinkMenuItems`, `addRenderHook`, `addFolderMenuItems`), not an edit that makes it import yours.
 - `supabase/functions/_shared/` drives both the Edge Function and the browser BYOK path. Change AI behaviour there, not in one caller.
-- The user's own Gemini key takes priority over the shared server key and works for guests too. Gate AI on `aiReady()`, and await `aiSettled()` before choosing an AI or non-AI path at startup.
-- Embedding features call `related_links` / `revisit_picks` when signed in and fall back to local vectors. Background uses (duplicate warnings, reminder picks) must fail silently.
-- The shared AI budget is about 600 calls a day across all users. New AI features reuse embeddings or cost about one call per user per day; set costs in `_shared/config.ts`.
+- Backpocket's AI runs on Cloudflare and only for signed-in people who agreed. Gate it on `aiReady()`, and await `aiSettled()` before choosing an AI or non-AI path at startup. Guests get no AI.
+- The person's own Gemini key is for plans and nudges (`ownKeyReady()`, no agreement needed), and for sorting and the recap only after the server reports a daily limit.
+- `supabase/functions/_shared/` drives both the server and the browser's own-key path. Change AI behaviour there, not in one caller.
+- Only the person's own rules and the neighbour vote (`_shared/vote.ts`) may move a link. A model's folder is only one of the choices on the Inbox card (`folderChoices`), whatever confidence it gives: in the model test they were right on fewer than half.
+- Only the server writes embeddings (`link_embeddings`). Background uses (duplicate warnings, reminder picks) must fail silently.
+- Everyone shares 10,000 Cloudflare neurons a day. Every Workers AI call goes through `ai_charge` first (`_server/meter.ts`); limits live in `SHARED_AI` in `_shared/config.ts`. New AI features reuse embeddings or cost about one call per user per day.
 - SQL functions set an empty `search_path`, so qualify pgvector (`operator(extensions.<=>)`, `extensions.avg`). Client-callable ones are `security invoker` and filter on `auth.uid()`; use `security definer` only for triggers writing rows clients may not.
-- Client-writable `jsonb` needs a `bp_json_numbers_ok` check (a tiny value can print as a huge number). Keep that call in `set_link_embeddings` and `match_links` if you redefine them.
+- Client-writable `jsonb` needs a `bp_json_numbers_ok` check (a tiny value can print as a huge number). `set_link_embeddings` and `match_links` are stubs for old installed apps; keep that call if you redefine them.
 - Batch jobs that write for many users commit per user: ordering `sync_state` rows prevents deadlocks only within one statement.
 
 ## Conventions

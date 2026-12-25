@@ -29,7 +29,12 @@ export interface AiMeta {
   output: unknown;
   /** What happened with the suggestion: moved, suggested, accepted, rejected, skipped. */
   outcome?: string;
-  suggestion?: { folderId: string | null; newFolderPath: string | null; reason: string; confidence: number } | null;
+  /** The person turned an earlier result down (personDecided in _shared/vote.ts). */
+  decided?: boolean;
+  suggestion?: { folderId: string | null; newFolderPath: string | null; reason: string; confidence: number;
+    /** Other folders to offer beside the first. */
+    more?: Array<{ folderId: string | null; newFolderPath: string | null }>;
+  } | null;
 }
 
 export interface Link {
@@ -88,13 +93,9 @@ export interface Snapshot {
 export interface Settings {
   theme: 'light' | 'dark' | null;
   localIconsOnly: boolean;
-  /** AI features on/off (only matters when the user has AI access). */
+  /** This device's AI switch from before accounts had one. False keeps a saved Gemini key off until a new yes. */
   aiEnabled: boolean;
   aiNoticeSeen: boolean;
-  /** Post-sign-in BYOK setup sheet was dismissed by the user. */
-  aiOnboardingDismissed: boolean;
-  /** Prefer user's own Gemini key over the optional shared-key fallback. */
-  aiPreferByok: boolean;
   iosHelpShown: boolean;
   /** Opt-in "forgotten save" nudges (in-app, plus system notifications where supported). */
   remindersEnabled: boolean;
@@ -109,8 +110,6 @@ export const DEFAULT_SETTINGS: Settings = {
   localIconsOnly: false,
   aiEnabled: true,
   aiNoticeSeen: false,
-  aiOnboardingDismissed: false,
-  aiPreferByok: true,
   iosHelpShown: false,
   remindersEnabled: false,
   libraryLayout: 'list',

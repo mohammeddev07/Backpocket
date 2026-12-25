@@ -20,5 +20,7 @@ export default defineConfig({
     command: 'npm run dev',
     url: 'http://localhost:5173/Backpocket/',
     reuseExistingServer: true,
+    // Made up, so it works without a .env. They win over one, and nothing answers there.
+    env: { VITE_SUPABASE_URL: 'http://localhost:59999', VITE_SUPABASE_ANON_KEY: 'e2e-anon-key' },
   },
 });

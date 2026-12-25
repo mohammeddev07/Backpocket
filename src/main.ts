@@ -1,7 +1,7 @@
 import './styles/app.css';
 import { backfillThumbnails } from './actions';
 import { openLocalDb } from './data/localStore';
-import { migrateFromV1, upgradeLocalDb } from './data/migrate';
+import { emptyOldVectors, migrateFromV1, upgradeLocalDb } from './data/migrate';
 import { storageErrorMessage, store } from './data/store';
 import { consumeSharePayload, firstSharedUrl } from './share/extractSharedUrl';
 import { initAi } from './ai';
@@ -31,7 +31,7 @@ import { initNav } from './ui/nav';
 import { showToast } from './ui/toast';
 import { go, onNavigate, renderAll, scheduleRender, view } from './ui/view';
 
-const MODALS = ['folderModal', 'pickerModal', 'filtersSheet', 'linkModal', 'backupModal', 'settingsModal', 'accountModal', 'uploadModal', 'byokModal', 'saveSheet', 'confirmModal', 'cmdModal'];
+const MODALS = ['folderModal', 'pickerModal', 'filtersSheet', 'linkModal', 'backupModal', 'settingsModal', 'accountModal', 'uploadModal', 'byokModal', 'aiConsentModal', 'saveSheet', 'confirmModal', 'cmdModal'];
 
 async function boot(): Promise<void> {
   // Read the share params first, so they're cleared from the address bar
@@ -51,6 +51,7 @@ async function boot(): Promise<void> {
   } catch (e) {
     warning = "Couldn't load your saved data - " + storageErrorMessage(e);
   }
+  void emptyOldVectors(db).catch(() => {});
   await store.init(db);
   store.onPersistError = (e) => showToast("Couldn't save - " + storageErrorMessage(e), false);
   store.subscribe(scheduleRender);

@@ -1,5 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LocalDb } from './localStore';
+import type { Kind, Link, RowByKind } from './types';
 
 // In-memory stand-in for Supabase/PostgREST with the same last-write-wins
 // rule as the bp_sync_row trigger (older updated_at is ignored; a newer one
@@ -21,6 +23,10 @@ class FakeServer {
   refuse: ((table: string, rows: Row[]) => string | { code: string; message: string } | null) | null = null;
   upserts: Array<{ table: string; ids: string[] }> = [];
   lookups = 0;
+  failLookup = false;
+  asked: string[] = [];
+  onLookup: (() => void) | null = null;
+  lookGate: Promise<void> | null = null;
   /** Holds a refusal back until it resolves, to act while the request is in flight. */
   gate: Promise<void> | null = null;
   write(table: string, row: Row): void {
@@ -68,14 +74,16 @@ class FakeServer {
       select() { return builder; },
       order() { return builder; },
       limit(n: number) { limit = n; return builder; },
-      in(_col: string, ids: string[]) { server.lookups++; only = ids; return builder; },
+      in(_col: string, ids: string[]) { server.lookups++; server.asked.push(...ids); only = ids; server.onLookup?.(); return builder; },
       gte(_col: string, v: string) { since = v; return builder; },
-      then(resolve: (v: { data: Row[]; error: null }) => void) {
+      then(resolve: (v: { data: Row[]; error: null | { code: string } }) => void) {
         server.reads.range++;
         const data = [...server.tables[table].values()]
           .filter((r) => (!since || String(r.synced_at) >= since) && (!only || only.includes(r.id)))
           .sort((a, b) => String(a.synced_at).localeCompare(String(b.synced_at)))
           .slice(0, limit);
+        if (only && server.failLookup) return resolve({ data: [], error: { code: '500' } });
+        if (only && server.lookGate) return void server.lookGate.then(() => resolve({ data, error: null }));
         resolve({ data, error: null });
       },
     };
@@ -87,7 +95,7 @@ vi.mock('../cloud/supabase', () => ({ getSupabase: async () => server }));
 
 const { store } = await import('./store');
 const { openLocalDb } = await import('./localStore');
-const { adoptAccount, backoffDelay, fetchAccount, pollDelay, retrySync, serverCurrent, setSyncState, startSync, stopSync, syncNow, syncState } = await import('./sync');
+const { adoptAccount, backoffDelay, fetchAccount, pollDelay, repairDelay, repairStranded, retrySync, serverCurrent, setSyncState, startSync, stopSync, syncNow, syncState } = await import('./sync');
 const { freshInboxSnapshot } = await import('./migrate');
 const { fromServer, isLimitError, toServer } = await import('./supabaseStore');
 
@@ -268,6 +276,7 @@ describe('storage limits', () => {
 
   beforeEach(async () => {
     await store.db.outboxClear();
+    await store.setOwner(USER);
     startSync(USER); // forgets rows refused in the previous test
     await syncNow();
     await syncNow();
@@ -693,6 +702,7 @@ describe('storage limits', () => {
     const run = syncNow();
     await vi.waitFor(() => expect(server.upserts).toHaveLength(1));
     server.refuse = null;
+    await store.setOwner('another-user');
     startSync('another-user');
     setSyncState({ status: 'syncing', message: 'Connecting' });
     open();
@@ -916,6 +926,263 @@ describe('a pull still running at sign-out', () => {
     await syncNow();
     expect(store.link('too-late')).toBeUndefined();
     expect(syncState().status).toBe('signed-out');
+  });
+});
+
+describe('a push still running at sign-out', () => {
+  it('leaves the outbox alone, which may hold the next account\'s edits', async () => {
+    startSync(USER);
+    await syncNow();
+    await store.db.putRows(USER, 'links', [], [{ key: 'links:next-edit', kind: 'links', id: 'next-edit', at: 1 }]);
+    const read = store.db.outboxRows;
+    const spy = vi.spyOn(store.db, 'outboxRows').mockImplementationOnce(async (key) => {
+      const all = await read(key);
+      stopSync('signed-out');
+      return all;
+    });
+    await syncNow();
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+    expect((await store.db.outboxAll()).map((e) => e.id)).toEqual(['next-edit']);
+    await store.db.outboxClear();
+  });
+});
+
+describe('two tabs on one account', () => {
+  let tabB: LocalDb;
+  /** Tab B writes a row and queues it, as its store would. */
+  const inTabB = <K extends Kind>(kind: K, ...rows: RowByKind[K][]) =>
+    tabB.putRows(USER, kind, rows, rows.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: r.updatedAt })));
+  const waiting = async () => (await tabB.outboxAll()).map((e) => e.id).sort();
+  const onServer = (id: string) => server.tables.links.get(id);
+
+  beforeEach(async () => {
+    tabB = await openLocalDb('sync-test');
+    await tabB.outboxClear();
+    startSync(USER);
+    await syncNow();
+    await syncNow();
+    server.upserts = [];
+  });
+
+  it('a link just saved in the other tab goes up, and shows here', async () => {
+    await inTabB('links', link({ id: 'b-new', title: 'Saved in B', updatedAt: Date.now() }));
+    await syncNow();
+    expect(onServer('b-new')?.title).toBe('Saved in B');
+    expect(store.link('b-new')?.title).toBe('Saved in B');
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('new nested folders from the other tab go up parent first, then what is in them', async () => {
+    const folder = (id: string, parentId: string | null) => ({ id, parentId, name: id, color: '', isSystem: false, position: 1, createdAt: 1, updatedAt: Date.now(), deletedAt: null });
+    await inTabB('folders', folder('b-a-child', 'b-parent'), folder('b-parent', null));
+    await inTabB('links', link({ id: 'b-inside', folderId: 'b-a-child', updatedAt: Date.now() }));
+    await syncNow();
+    expect(server.upserts.map((u) => u.ids)).toEqual([['b-parent'], ['b-a-child'], ['b-inside']]);
+  });
+
+  it('a newer edit from the other tab goes up instead of the older copy here', async () => {
+    const [mine] = store.write('links', [link({ id: 'b-edit', title: 'old' })]);
+    await syncNow();
+    await inTabB('links', { ...mine!, title: 'Edited in B', updatedAt: mine!.updatedAt + 5 });
+    await syncNow();
+    expect(onServer('b-edit')?.title).toBe('Edited in B');
+    expect(store.link('b-edit')?.title).toBe('Edited in B');
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('a delete in the other tab goes up', async () => {
+    const [mine] = store.write('links', [link({ id: 'b-delete' })]);
+    await syncNow();
+    await inTabB('links', { ...mine!, deletedAt: mine!.updatedAt + 5, updatedAt: mine!.updatedAt + 5 });
+    await syncNow();
+    expect(onServer('b-delete')?.deleted_at).toBeTruthy();
+    expect(store.link('b-delete')).toBeUndefined();
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('an entry the other tab rewrites during the push stays, and goes up next', async () => {
+    const [mine] = store.write('links', [link({ id: 'b-during', title: 'first' })]);
+    let written: Promise<void> | undefined;
+    server.onUpsert = () => { written = inTabB('links', { ...mine!, title: 'second', updatedAt: mine!.updatedAt + 5 }); };
+    await syncNow();
+    await written;
+    expect(await waiting()).toEqual(['b-during']);
+    await syncNow();
+    expect(onServer('b-during')?.title).toBe('second');
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('an entry for a row that exists nowhere is dropped, unless its row turns up meanwhile', async () => {
+    const entry = (id: string) => ({ key: 'links:' + id, kind: 'links' as const, id, at: 1 });
+    await tabB.putRows(USER, 'links', [], [entry('nowhere'), entry('late')]);
+    const remove = store.db.outboxRemove;
+    const spy = vi.spyOn(store.db, 'outboxRemove').mockImplementationOnce(async (entries) => {
+      await inTabB('links', link({ id: 'late', updatedAt: Date.now() }));
+      return remove(entries);
+    });
+    await syncNow();
+    spy.mockRestore();
+    expect(await waiting()).toEqual(['late']);
+    await syncNow();
+    expect(onServer('nowhere')).toBeUndefined();
+    expect(onServer('late')).toBeDefined();
+  });
+
+  it('a pull does not overwrite a newer edit the other tab stored', async () => {
+    const [mine] = store.write('links', [link({ id: 'b-race', title: 'v1' })]);
+    await syncNow();
+    await syncNow();
+    server.write('links', toServer('links', { ...mine!, title: 'phone', updatedAt: mine!.updatedAt + 2000 }, USER) as Row);
+    let written: Promise<void> | undefined;
+    server.onRpc = () => { written = inTabB('links', { ...mine!, title: 'Edited in B', updatedAt: mine!.updatedAt + 5000 }); };
+    await syncNow();
+    await written;
+    expect((await tabB.loadSnapshot()).links.find((l) => l.id === 'b-race')?.title).toBe('Edited in B');
+    await vi.waitFor(() => expect(store.link('b-race')?.title).toBe('Edited in B'));
+    await syncNow();
+    expect(onServer('b-race')?.title).toBe('Edited in B');
+  });
+
+  it('nor while the daily change limit pauses uploads', async () => {
+    const [mine] = store.write('links', [link({ id: 'b-paused', title: 'v1' })]);
+    await syncNow();
+    await syncNow();
+    server.refuse = () => 'BP002';
+    store.write('links', [link({ id: 'filler' })]);
+    await syncNow();
+    await inTabB('links', { ...mine!, title: 'Edited in B', updatedAt: mine!.updatedAt + 5000 });
+    server.write('links', toServer('links', { ...mine!, title: 'phone', updatedAt: mine!.updatedAt + 2000 }, USER) as Row);
+    await syncNow();
+    expect((await tabB.loadSnapshot()).links.find((l) => l.id === 'b-paused')?.title).toBe('Edited in B');
+    await vi.waitFor(() => expect(store.link('b-paused')?.title).toBe('Edited in B'));
+    server.refuse = null;
+    startSync(USER);
+    await syncNow();
+    expect(onServer('b-paused')?.title).toBe('Edited in B');
+  });
+
+  it('a second Inbox the server refuses does not stop other saves', async () => {
+    server.refuse = (_table, rows) => (rows.some((r) => r.id === 'second-inbox') ? { code: '23505', message: 'duplicate key value violates unique constraint "folders_one_inbox"' } : null);
+    store.write('folders', [{ id: 'second-inbox', parentId: null, name: 'Inbox', color: '', isSystem: true, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null }]);
+    store.write('links', [link({ id: 'after-inbox' })]);
+    await syncNow();
+    expect(onServer('after-inbox')).toBeDefined();
+    expect(syncState()).toMatchObject({ status: 'error', refused: 'invalid' });
+    server.refuse = null;
+  });
+
+  it('sends nothing once another tab gave this device to another account', async () => {
+    await tabB.setMeta('linkedUserId', 'someone-else');
+    await tabB.putRows('someone-else', 'links', [link({ id: 'not-yours' })], [{ key: 'links:not-yours', kind: 'links', id: 'not-yours', at: 1000 }]);
+    const moved = vi.fn();
+    store.onAccountMoved = moved;
+    await syncNow();
+    store.onAccountMoved = () => {};
+    expect(moved).toHaveBeenCalledWith(null);
+    expect(syncState().message).toBeUndefined();
+    await tabB.setMeta('linkedUserId', USER);
+    expect(server.upserts).toEqual([]);
+    expect(store.link('not-yours')).toBeUndefined();
+    expect(await waiting()).toEqual(['not-yours']);
+    await tabB.outboxClear();
+  });
+});
+
+describe('repairing what an older version left behind', () => {
+  const REPAIR = 'strandedRepair:' + USER;
+  const queued = async () => (await store.db.outboxAll()).map((e) => e.id).sort();
+  /** Puts rows in the database that this tab may not know about, unqueued. */
+  const strand = (...rows: Link[]) => store.db.putRows(USER, 'links', rows);
+  const onServerToo = (id: string, p: Record<string, unknown> = {}) =>
+    server.tables.links.set(id, { ...toServer('links', link({ id, updatedAt: 2000, ...p }), USER), synced_at: '2020-01-01T00:00:00Z' } as unknown as Row);
+
+  beforeEach(async () => {
+    stopSync('signed-out');
+    await adoptAccount(USER, await fetchAccount());
+    await syncNow();
+    server.asked = [];
+    await store.db.setMeta(REPAIR, null);
+  });
+  afterEach(() => { server.failLookup = false; server.lookGate = null; server.onLookup = null; });
+
+  it('waits a random 1 to 5 minutes, and never runs on a device that just downloaded the account', async () => {
+    expect([repairDelay(() => 0), repairDelay(() => 1)]).toEqual([60_000, 300_000]);
+    await syncNow();
+    expect(server.asked).toEqual([]);
+    await adoptAccount(USER, await fetchAccount());
+    await strand(link({ id: 'after-adopt', updatedAt: 2000 }));
+    await repairStranded();
+    expect(server.asked).toEqual([]);
+  });
+
+  it('keeps its due time across starts, so short sessions still reach it', async () => {
+    const due = async () => (await store.db.getMeta<{ due: number }>(REPAIR))?.due;
+    const before = Date.now();
+    startSync(USER);
+    await vi.waitFor(async () => expect(await due()).toBeGreaterThanOrEqual(before + 60_000));
+    const first = await due();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    startSync(USER);
+    await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms! > 50_000 && ms! <= first! - before)).toBe(true));
+    expect(await due()).toBe(first);
+    await store.db.setMeta(REPAIR, { kind: 1, after: 'x', due: 1 });
+    timers.mockClear();
+    startSync(USER);
+    await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms === 10_000)).toBe(true));
+    expect(await store.db.getMeta(REPAIR)).toEqual({ kind: 1, after: 'x', due: 1 });
+    timers.mockRestore();
+    stopSync('signed-out');
+  });
+
+  it('queues live saves the server never got, read from the database, but no deleted ones or system folders', async () => {
+    onServerToo('gone-elsewhere', { deletedAt: 3000 });
+    await strand(link({ id: 'stranded', updatedAt: 2000 }), link({ id: 'gone-elsewhere', updatedAt: 2000 }), link({ id: 'deleted-here', updatedAt: 2000, deletedAt: 2000 }));
+    await store.db.putRows(USER, 'folders', [{ id: 'old-inbox', parentId: null, name: 'Inbox', color: '', isSystem: true, position: 0, createdAt: 1, updatedAt: 2000, deletedAt: null }]);
+    expect(store.link('stranded')).toBeUndefined();
+    await repairStranded();
+    expect(await queued()).toEqual(['stranded']);
+    await syncNow();
+    expect(server.tables.links.get('stranded')).toBeDefined();
+    expect(server.tables.links.get('gone-elsewhere')?.deleted_at).toBeTruthy();
+    // Once is enough.
+    await strand(link({ id: 'later', updatedAt: Date.now() }));
+    server.asked = [];
+    await repairStranded();
+    expect(server.asked).toEqual([]);
+  });
+
+  it('goes on where it stopped after a failure, which nobody sees', async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => link({ id: 'zz' + String(i).padStart(3, '0'), updatedAt: 2000 }));
+    rows.forEach((r) => onServerToo(r.id));
+    await strand(...rows);
+    server.onLookup = () => { if (server.asked.includes('zz150')) server.failLookup = true; };
+    const before = syncState();
+    await repairStranded();
+    expect(syncState()).toBe(before);
+    server.onLookup = null;
+    server.failLookup = false;
+    server.asked = [];
+    await repairStranded();
+    expect(server.asked).not.toContain('zz000');
+    expect(server.asked).toContain('zz249');
+  });
+
+  it('saves go on syncing meanwhile, and an edit made meanwhile keeps its own place in the queue', async () => {
+    await strand(link({ id: 'edited', updatedAt: 2000 }));
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    server.onLookup = () => { if (server.asked.includes('edited')) server.lookGate = gate; };
+    const repair = repairStranded();
+    await vi.waitFor(() => expect(server.asked).toContain('edited'));
+    store.write('links', [link({ id: 'saved-meanwhile' })]);
+    await syncNow();
+    expect(server.tables.links.get('saved-meanwhile')).toBeDefined();
+    expect(syncState().status).toBe('synced');
+    await store.db.putRows(USER, 'links', [link({ id: 'edited', title: 'newer', updatedAt: 9000 })], [{ key: 'links:edited', kind: 'links', id: 'edited', at: 9000 }]);
+    open();
+    await repair;
+    expect((await store.db.outboxAll()).filter((e) => e.id === 'edited').map((e) => e.at)).toEqual([9000]);
   });
 });
 

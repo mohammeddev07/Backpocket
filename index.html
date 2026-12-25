@@ -78,7 +78,8 @@
         "Daily Queue of five saves a day with catch streaks and Revisit view",
         "Nested colour-coded folders, tags, instant search, and duplicate detection",
         "Local-first IndexedDB storage with offline PWA support and JSON or HTML backups",
-        "Optional Google sign-in for cloud sync and optional Gemini AI sorting, search by meaning, and folder plans"
+        "Optional Google sign-in for cloud sync, with optional AI sorting, search by meaning and weekly recap",
+        "Folder plans and playful reminders with your own free Gemini key, after signing in"
       ],
       "publisher": { "@id": "https://backpocketapp.pages.dev/#organization" },
       "sameAs": [
@@ -395,12 +396,12 @@
         <li class="overview-card">
           <span class="overview-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-flame"/></svg></span>
           <h3>Daily Queue and gentle nudges</h3>
-          <p>Turn saved links into five focused picks a day with a catch streak, revisit forgotten saves, and opt in to friendly nudges or weekly recaps.</p>
+          <p>Turn saved links into five focused picks a day with a catch streak, revisit forgotten saves, get a weekly recap, and opt in to friendly nudges.</p>
         </li>
         <li class="overview-card">
           <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-folder"/></svg></span>
           <h3>Folders, search and optional AI</h3>
-          <p>Organize with colour-coded nested folders, tags, instant natural-language search and checklists. Connect a free Gemini key anytime for AI sorting and plans.</p>
+          <p>Organize with colour-coded nested folders, tags, instant natural-language search and checklists. Sign in to use AI for sorting and search by meaning, with a daily limit.</p>
         </li>
         <li class="overview-card">
           <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span>
@@ -658,24 +659,34 @@
           <span class="settings-text">
             <span class="settings-label" id="aiStatusTitle">AI is off</span>
             <span class="settings-desc" id="aiStatusText"></span>
-            <span class="settings-desc ai-usage-meta" id="aiUsageMeta" hidden></span>
           </span>
-          <label class="switch-hit" id="aiToggleRow" hidden><input type="checkbox" class="switch" role="switch" id="aiEnabledToggle" aria-label="AI sorting, search and plans" aria-describedby="aiStatusTitle" /></label>
+          <label class="switch-hit" id="aiToggleRow" hidden><input type="checkbox" class="switch" role="switch" id="aiEnabledToggle" aria-label="Use AI" aria-describedby="aiStatusText" /></label>
         </div>
-        <p class="settings-item settings-desc ai-test-result" id="aiTestResult" role="status" aria-live="polite" hidden></p>
         <div class="settings-rows is-inline" id="aiActions"></div>
+        <div id="aiKeySection">
+          <div class="settings-item">
+            <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span>
+            <span class="settings-text">
+              <span class="settings-label">Your Gemini key</span>
+              <span class="settings-desc" id="aiKeyText"></span>
+              <span class="settings-desc ai-usage-meta" id="aiUsageMeta" hidden></span>
+            </span>
+          </div>
+          <p class="settings-item settings-desc ai-test-result" id="aiTestResult" role="status" aria-live="polite" hidden></p>
+          <div class="settings-rows is-inline ai-key-actions" id="aiKeyActions"></div>
+        </div>
         <details class="settings-item ai-data-details" id="aiDataDetails">
-          <summary>What gets sent to Google Gemini</summary>
-          <p id="aiPrivacyNote"></p>
+          <summary>What gets sent to AI</summary>
+          <p>Nothing, until you sign in and turn on AI or add your own Gemini key. AI needs an account.</p>
           <ul class="ai-data-list">
-            <li><strong>Sort on save:</strong> link URL, title, shared caption, your note, your folder names, and a few titles of saves already in each folder as examples.</li>
-            <li><strong>Search by meaning and More like this:</strong> your search text, and the title, note, caption, tags, folder and URL of your saves.</li>
-            <li><strong>Folder plans:</strong> the folder name and the titles, notes and captions of saves in it, or the URL when a save has none of these.</li>
-            <li><strong>Reminders and weekly recap:</strong> titles, platforms and folders of the saves involved, the site and age of a save in a reminder, and which saves you opened in a recap.</li>
+            <li><strong>Sorting and search by meaning:</strong> each link with its title, caption, note, tags and site, your folder names with a few titles as examples, and what you search for. When you turn AI on, this includes the saves you already have. This goes to Cloudflare's AI, which doesn't train on it.</li>
+            <li><strong>Weekly recap:</strong> titles (or site names), platforms and folders of the week's saves, and which ones you opened. This goes to Cloudflare's AI too.</li>
+            <li><strong>Plans, with your Gemini key:</strong> the folder name and each save's platform, title, note and caption, or its URL when it has no title, note or caption. This goes to Google.</li>
+            <li><strong>Playful reminders, with your Gemini key:</strong> the title, platform, folder, site and age of the save. This goes to Google.</li>
+            <li><strong>Past the daily limit, with AI on and your Gemini key:</strong> sorting and the recap go to Google instead, while the app is open.</li>
             <li><strong>Your key:</strong> saved only in this browser and sent straight to Google, never through Backpocket's server.</li>
           </ul>
         </details>
-        <button type="button" class="row-btn ai-subtle-btn" id="aiRecheckBtn" hidden>Check shared access</button>
       </div>
     </section>
 
@@ -816,7 +827,7 @@
 <div class="modal-backdrop" id="accountModal">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="accountTitle">
     <h2 id="accountTitle">Sync across devices</h2>
-    <p class="save-hint" id="accountIntro">Sign in with Google to keep your saves, folders and plans in sync across devices. Without an account everything still works locally, including your own free Gemini key.</p>
+    <p class="save-hint" id="accountIntro">Sign in with Google to keep your saves, folders and plans in sync across devices. You also need an account to use AI. Everything else works without one.</p>
     <p class="install-hint" id="iosAuthHint" hidden></p>
     <p class="field-error" id="accountError" role="alert" hidden></p>
     <button type="button" class="btn-google" id="googleSignInBtn">
@@ -843,12 +854,12 @@
 
 <div class="modal-backdrop" id="byokModal">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="byokTitle">
-    <h2 id="byokTitle">Connect your free Gemini key</h2>
-    <p class="save-hint" id="byokIntro">Unlock AI sorting, search by meaning and folder plans with Google's free tier. Works with or without a Backpocket account.</p>
+    <h2 id="byokTitle">Add your free Gemini key</h2>
+    <p class="save-hint" id="byokIntro"></p>
     <ol class="steps">
       <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> and sign in with Google.</li>
       <li>Click <strong>Create API key</strong> (free tier is plenty) and copy it.</li>
-      <li>Paste it below to test and turn AI on.</li>
+      <li>Paste it below to test and save it.</li>
     </ol>
     <form id="byokForm">
       <label for="byokInput">Gemini API key</label>
@@ -859,7 +870,7 @@
       </div>
       <details class="ai-data-details modal-data-details">
         <summary>What gets sent to Google Gemini</summary>
-        <p>AI features send the link, its caption and your note straight from this browser to Google Gemini. Your key is stored only on this device and never touches Backpocket's server.</p>
+        <p>Testing the key asks Google about the model. None of your saves are sent. Plans send the folder name and each save's platform, title, note and caption, or its URL when it has no title, note or caption. Reminders send the title, platform, folder, site and age of one save. If AI is on and you reach the daily limit, sorting sends the link with its title, caption, note and site, plus your folder names and a few titles from each, and the weekly recap sends the week's titles, platforms and folders and which ones you opened. It all goes straight from this browser to Google. Your key is stored only on this device and never touches Backpocket's server.</p>
       </details>
       <p class="field-error" id="byokError" role="alert" hidden></p>
       <p class="byok-ok" id="byokSuccess" role="status" aria-live="polite" hidden></p>
@@ -868,6 +879,20 @@
         <button type="submit" class="btn-primary" id="byokSaveBtn">Test &amp; save key</button>
       </div>
     </form>
+  </div>
+</div>
+
+<div class="modal-backdrop sheet-backdrop" id="aiConsentModal">
+  <div class="modal sheet" role="dialog" aria-modal="true" aria-labelledby="aiConsentTitle" aria-describedby="aiConsentText">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <h2 id="aiConsentTitle">Let Backpocket sort your saves?</h2>
+    <p class="save-hint ai-consent-text" id="aiConsentText">New saves get a folder or a choice of folders, a title and tags, you can search by meaning, and you get a weekly recap. To do this, Backpocket sends your links, including ones already saved, with their title, caption, note, tags and site, plus your folder names and a few titles from each, to Cloudflare's AI. It also sends what you search for, and for the recap the week's titles, platforms, folders and which links you opened. Cloudflare doesn't train on it. You can turn this off anytime in Settings.</p>
+    <p class="save-hint ai-consent-text" id="aiConsentKeyNote" hidden>When you reach the daily limit, Backpocket uses your own Gemini key instead, and those links go to Google.</p>
+    <p class="field-error" id="aiConsentError" role="alert" hidden></p>
+    <div class="modal-actions">
+      <button type="button" class="btn-ghost" id="aiConsentLaterBtn">Not now</button>
+      <button type="button" class="btn-primary" id="aiConsentOkBtn">Turn on AI</button>
+    </div>
   </div>
 </div>
 

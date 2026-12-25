@@ -229,8 +229,7 @@ describe('daily change limit', () => {
       expect(await changeCount(user)).toBe(51);
       const seen = () => db.pg.query('select changed_at::text from public.sync_state').then((r) => r.rows);
       const before = await seen();
-      await db.pg.query(
-        `select public.set_link_embeddings((select jsonb_agg(jsonb_build_object('id', id, 'hash', 'x')) from unnest($1::uuid[]) id))`, [ids]);
+      await db.pg.query(`update public.links set status = 'done' where id = any($1::uuid[])`, [ids]);
       expect(await changeCount(user)).toBe(71);
       expect(await seen()).toEqual(before);
       // Changing ids does not hide a row from the counters.
@@ -529,7 +528,6 @@ describe('ways around the limits', () => {
         ['links_tags_size', { tags: tags(50, 41) }],
         ['links_ai_meta_size', { ai_meta: { note: 'x'.repeat(8_192) } }],
         ['links_platform_size', { platform: 'x'.repeat(101) }],
-        ['links_embedding_hash_size', { embedding_hash: 'x'.repeat(101) }],
       ];
       for (const [constraint, p] of links) {
         await expect(db.addLink(user, p), constraint).rejects.toMatchObject({ code: '23514', constraint });
@@ -545,7 +543,7 @@ describe('ways around the limits', () => {
        where contype = 'c' and conrelid in ('public.links'::regclass, 'public.plans'::regclass)
          and conname ~ '_(size|values)$' order by conname`);
     expect(rows).toEqual([
-      'links_ai_meta_size', 'links_ai_meta_values', 'links_embedding_hash_size', 'links_platform_size', 'links_tags_size',
+      'links_ai_meta_size', 'links_ai_meta_values', 'links_platform_size', 'links_tags_size',
       'plans_items_size', 'plans_items_values', 'plans_model_size',
     ].map((conname) => ({ conname, convalidated: false })));
   });
@@ -620,11 +618,6 @@ describe('numbers that print far longer than they are stored', () => {
         db.pg.query('select id from public.match_links($1::text::extensions.vector, $2, $3::text::jsonb)', [vector, user, filters]);
       await expect(embed(`[{"id": "${id}", "hash": [1e131071]}]`)).rejects.toMatchObject({ code: '23514' });
       await expect(match('{"platform": [1e131071]}')).rejects.toMatchObject({ code: '23514' });
-      await embed(JSON.stringify([{ id, embedding: vector, hash: 'x' }]));
-      expect((await match('{"platform": "Link"}')).rows).toEqual([{ id }]);
-      expect((await match('{}')).rows).toEqual([{ id }]);
-      expect((await match(null)).rows).toEqual([{ id }]);
-      expect((await match('{"platform": "Other"}')).rows).toEqual([]);
     });
   });
 });

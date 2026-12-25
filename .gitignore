@@ -10,6 +10,11 @@ coverage/
 .vite/
 *.tsbuildinfo
 
+# A person's own links, used by the model test
+backpocket-backup-*.json
+*.backup.json
+ai-eval-*.json
+
 # Local environment (the Gemini key never goes in the repo)
 .env
 .env.*

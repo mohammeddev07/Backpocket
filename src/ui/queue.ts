@@ -637,7 +637,7 @@ export function initQueue(): void {
   });
   onAccountChange(() => { if (view.mode === 'queue') renderMain(); });
   onAiModeChange((m) => {
-    if (m === 'byok' || m === 'server') {
+    if (m === 'on') {
       smartAttemptedDay = null;
       if (loaded) maybeUpgradeSmart(today());
     }

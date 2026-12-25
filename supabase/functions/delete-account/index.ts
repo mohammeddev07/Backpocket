@@ -1,8 +1,10 @@
 // Deletes the caller's account and all of their cloud data.
 // POST (Authorization: Bearer <user JWT>) -> { ok: true }
 //
-// folders/links/plans/ai_usage_daily rows reference auth.users with
-// ON DELETE CASCADE, so deleting the auth user removes them too.
+// Tables with a person's rows reference auth.users, or their links, with
+// ON DELETE CASCADE, so deleting the auth user removes those rows too. The two
+// without a foreign key, rate_limit_buckets and ai_allowlist, are cleared here.
+// ai_budget and ai_breaker hold nothing about anyone.
 
 import { createSupabaseContext } from 'npm:@supabase/server@1';
 import { json, preflight } from '../_server/http.ts';
@@ -20,6 +22,12 @@ export default {
     const userId = ctx.userClaims.id;
 
     await ctx.supabaseAdmin.from('rate_limit_buckets').delete().eq('key', 'user:' + userId);
+    const email = ctx.userClaims.email?.toLowerCase();
+    if (email) {
+      const { error: listError } = await ctx.supabaseAdmin.from('ai_allowlist').delete().eq('email', email);
+      // Not worth keeping the account for. Only the code: messages can quote the address.
+      if (listError) console.error('delete-account: ai_allowlist row not removed', listError.code);
+    }
     const { error: delError } = await ctx.supabaseAdmin.auth.admin.deleteUser(userId);
     if (delError) {
       console.error('delete-account failed', delError.message);

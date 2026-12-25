@@ -402,6 +402,7 @@ for (const scheme of ['dark', 'light'] as const) {
     // First-visit overview bento (before seeding)
     await page.goto('./');
     await page.locator('#appOverview').waitFor();
+    await expect(page.locator('#splash')).toBeHidden(); // it covers the page, and fades
 
     const scan = async () => (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze())
       .violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')
