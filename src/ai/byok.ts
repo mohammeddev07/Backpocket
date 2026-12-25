@@ -1,3 +1,4 @@
+import { settleFolders } from '@shared/classify.ts';
 import { AI_CONFIG } from '@shared/config.ts';
 import { GeminiError, generateJson } from '@shared/gemini.ts';
 import {
@@ -200,7 +201,8 @@ export async function byokCall<A extends keyof OwnKeyIO>(action: A, payload: Own
       const { input } = payload as OwnKeyIO['classify']['in'];
       admitLocally(AI_CONFIG.costs.classify);
       const raw = await generateJson({ apiKey, system: CLASSIFY_SYSTEM, prompt: classifyPrompt(input), schema: CLASSIFY_SCHEMA, timeoutMs: AI_CONFIG.timeoutsMs.classify, maxOutputTokens: 512 });
-      return { result: validateClassify(raw, new Set(input.folders.map((f) => f.id))), model: AI_CONFIG.model } as OwnKeyIO[A]['out'];
+      const result = settleFolders(validateClassify(raw, new Set(input.folders.map((f) => f.id))), input.folders);
+      return { result, model: AI_CONFIG.model } as OwnKeyIO[A]['out'];
     }
     if (action === 'plan') {
       const { input } = payload as OwnKeyIO['plan']['in'];

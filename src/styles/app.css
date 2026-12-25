@@ -51,6 +51,7 @@
   --icon-tile: #17181C;      /* dark base of the generated link tiles, same in both themes */
   --icon-paper: #F2EFE9;     /* the app icon's own tile (public/icons), same in both themes */
   --success: #10B981;
+  --progress-done: #2563EB;  /* a finished button bar: white text on it is 5.2:1 */
   --ease: cubic-bezier(.32, .72, 0, 1);
 
   /* Motion. Animate only transform and opacity. Nothing runs over
@@ -249,19 +250,15 @@ button { font-family: inherit; touch-action: manipulation; }
 :is(.btn-primary, .btn-ghost, .btn-danger, .btn-island, .save-cta).is-progress::before {
   content: ''; position: absolute; inset: 0; z-index: -1;
   width: var(--btn-prog, 0%);
-  background: color-mix(in srgb, #2563EB 26%, var(--paper-sunk));
+  background: color-mix(in srgb, var(--progress-done) 26%, var(--paper-sunk));
   transition: width 220ms var(--ease), background-color 280ms var(--ease);
 }
 :is(.btn-primary, .btn-ghost, .btn-danger, .btn-island, .save-cta).is-progress.is-progress-done {
-  background: #2563EB; border-color: #2563EB; color: #FFFFFF;
+  background: var(--progress-done); border-color: var(--progress-done); color: #FFFFFF;
   transform: scale(1.02);
 }
 :is(.btn-primary, .btn-ghost, .btn-danger, .btn-island, .save-cta).is-progress.is-progress-done::before {
-  width: 100%; background: #2563EB;
-}
-:root[data-theme="dark"] :is(.btn-primary, .btn-ghost, .btn-danger, .btn-island, .save-cta).is-progress.is-progress-done,
-:root[data-theme="dark"] :is(.btn-primary, .btn-ghost, .btn-danger, .btn-island, .save-cta).is-progress.is-progress-done::before {
-  background: #3B82F6; border-color: #3B82F6; color: #FFFFFF;
+  width: 100%; background: var(--progress-done);
 }
 .btn-ghost.with-icon .icon { width: 16px; height: 16px; }
 .modal-spacer-auto { margin-right: auto; }
@@ -2287,12 +2284,10 @@ button:active { transition-duration: var(--dur-press); }
 a.row-btn { text-decoration: none; }
 
 /* ---------- First-visit product overview & app footer ---------- */
-.app-overview {
-  margin-top: var(--space-6);
-  padding-top: var(--space-5);
-  border-top: 1px solid var(--line-soft);
-}
-.overview-head { max-width: 64ch; }
+.main:has(.app-overview:not([hidden])) .folder-title { max-width: 18em; }
+.main:has(.app-overview:not([hidden])) .folder-count { max-width: 60ch; margin-top: 10px; line-height: 1.55; text-wrap: pretty; }
+.overview-note { margin: 14px 0 0; font-size: var(--text-sm); line-height: 1.5; color: var(--ink-soft); }
+.overview-note a { color: var(--accent-text); text-underline-offset: 3px; }
 .overview-eyebrow {
   display: inline-flex;
   align-items: center;
@@ -2304,20 +2299,6 @@ a.row-btn { text-decoration: none; }
   color: var(--accent-text);
   font: 600 var(--text-xs)/1.2 var(--font-sans);
   letter-spacing: .02em;
-}
-.overview-title {
-  margin: 0 0 var(--space-2);
-  font: 700 var(--text-xl)/1.25 var(--font-sans);
-  letter-spacing: -.02em;
-  color: var(--ink);
-  text-wrap: balance;
-}
-.overview-lead {
-  margin: 0;
-  font-size: var(--text-base);
-  line-height: 1.6;
-  color: var(--ink-soft);
-  text-wrap: pretty;
 }
 .overview-grid {
   list-style: none;
@@ -2334,14 +2315,6 @@ a.row-btn { text-decoration: none; }
   border: 1px solid var(--line-soft);
   box-shadow: var(--shadow-card);
 }
-.overview-card.is-featured {
-  display: flex;
-  flex-direction: column;
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
-  background:
-    radial-gradient(120% 90% at 0% 0%, var(--selected-fill), transparent 65%),
-    var(--paper-raised);
-}
 .overview-icon {
   display: inline-flex;
   align-items: center;
@@ -2350,12 +2323,11 @@ a.row-btn { text-decoration: none; }
   height: 38px;
   margin-bottom: 12px;
   border-radius: var(--radius-md);
-  background: var(--paper-sunk);
-  color: var(--ink-soft);
+  background: var(--selected-fill);
+  color: var(--accent-text);
 }
 .overview-icon .icon { width: 19px; height: 19px; }
-.overview-icon.is-accent { background: var(--selected-fill); color: var(--accent-text); }
-.overview-card h3 {
+.overview-card h2 {
   margin: 0 0 6px;
   font: 600 var(--text-md)/1.35 var(--font-sans);
   letter-spacing: -.01em;
@@ -2368,14 +2340,6 @@ a.row-btn { text-decoration: none; }
   color: var(--ink-soft);
   text-wrap: pretty;
 }
-.overview-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: var(--space-5);
-}
-.overview-actions a { text-decoration: none; }
 .btn-island {
   display: inline-flex;
   align-items: center;
@@ -2406,10 +2370,7 @@ a.row-btn { text-decoration: none; }
 .btn-island-disc .icon { width: 16px; height: 16px; stroke-width: 2.2; }
 .btn-island:hover .btn-island-disc { transform: translateX(1px) scale(1.05); }
 @media (min-width: 768px) and (min-height: 520px) {
-  .overview-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; }
-  .overview-card.is-featured { grid-row: span 3; padding: 24px; }
-  .overview-card.is-featured h3 { font-size: var(--text-lg); }
-  .overview-card.is-featured .overview-actions { margin-top: auto; padding-top: var(--space-5); }
+  .overview-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 }
 .doc-404 .overview-eyebrow { display: flex; width: fit-content; margin-top: var(--space-5); }
 .doc-404 h1 { margin-top: var(--space-2); }

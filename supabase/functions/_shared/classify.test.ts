@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify } from './classify.ts';
+import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify, settleFolders } from './classify.ts';
 import { AI_CONFIG } from './config.ts';
 import { CLASSIFY_RULES, CLASSIFY_SYSTEM } from './prompts.ts';
-import type { ClassifyInput } from './schemas.ts';
+import { CLASSIFY_SCHEMA, type ClassifyInput } from './schemas.ts';
 
 const input = (over: Partial<ClassifyInput> = {}): ClassifyInput => ({
   url: 'https://example.com/a',
@@ -67,6 +67,15 @@ describe('numberedPrompt', () => {
     expect(NUMBERED_SYSTEM).toContain('JSON');
     expect(NUMBERED_SYSTEM).not.toContain('schema');
   });
+
+  it('asks for every field, the topic before the folder', () => {
+    for (const field of CLASSIFY_SCHEMA.required) {
+      expect(NUMBERED_SYSTEM).toContain(`"${field}": `);
+      expect(CLASSIFY_RULES).toContain(`- ${field}: `);
+    }
+    expect(NUMBERED_SYSTEM.indexOf('"topic"')).toBeLessThan(NUMBERED_SYSTEM.indexOf('"folder_id"'));
+    expect(CLASSIFY_SCHEMA.propertyOrdering[0]).toBe('topic');
+  });
 });
 
 describe('parseClassify', () => {
@@ -123,8 +132,56 @@ describe('parseClassify', () => {
     expect(parseClassify(reply({ folder_id: null, new_folder_path: 'null' }), ids)?.new_folder_path).toBeNull();
   });
 
+  it.each([false, 'false', 'No'])('names a new folder instead of the closest one when it says that does not fit (%j)', (fits) => {
+    expect(parseClassify(reply({ fits, new_folder_path: 'Woodworking' }), ids)).toMatchObject({ folder_id: null, new_folder_path: 'Woodworking' });
+  });
+
+  it.each([true, 'true', undefined])('keeps the folder when it fits, with the new one as another choice (%j)', (fits) => {
+    expect(parseClassify(reply({ fits, new_folder_path: 'Woodworking' }), ids)).toMatchObject({ folder_id: 'uuid-travel', new_folder_path: 'Woodworking' });
+  });
+
+  it('keeps the closest folder when no new one is named', () => {
+    expect(parseClassify(reply({ fits: false }), ids)).toMatchObject({ folder_id: 'uuid-travel', new_folder_path: null });
+  });
+
+  it.each(['Instagram', 'Other', 'videos', 'New folder', 'Saved links', 'Recipes › Misc'])('does not suggest a folder called "%s", which says nothing', (path) => {
+    expect(parseClassify(reply({ folder_id: null, new_folder_path: path }), ids)?.new_folder_path).toBeNull();
+  });
+
   it.each(['', 'I cannot help with that.', '{"folder_id": 1', '[1,2]', '{}', '{"answer": 2}'])('is null for %j', (text) => {
     expect(parseClassify(text, ids)).toBeNull();
+  });
+});
+
+describe('settleFolders', () => {
+  const folders = [{ id: 'a', path: 'Food', examples: [] }, { id: 'b', path: 'Food › Cakes', examples: [] }, { id: 'c', path: 'Trips', examples: [] }];
+  const named = (path: string) => settleFolders(parseClassify(reply({ folder_id: null, new_folder_path: path }), [])!, folders);
+
+  it.each([['trips', 'c'], ['Food > cakes', 'b'], ['Cakes', 'b']])('takes the folder the person has when "%s" is asked for as a new one', (path, id) => {
+    expect(named(path)).toMatchObject({ folder_id: id, new_folder_path: null });
+  });
+
+  it('keeps the folder the model chose when the new one exists too', () => {
+    const both = { ...parseClassify(reply({ new_folder_path: 'Cakes', tags: [] }), ids)!, folder_id: 'c' };
+    expect(settleFolders(both, folders)).toMatchObject({ folder_id: 'c', new_folder_path: null });
+  });
+
+  it.each([
+    [['wood-working', 'diy'], 'Wood working'],
+    [['trip', 'food-tips', 'instagram', '日本'], '日本'], // near a folder they have, or no subject at all
+    [['trip'], null],
+    [[], null],
+  ])('names a new folder from the tags %j when the model names none', (tags, path) => {
+    const picked = { ...parseClassify(reply({ tags }), ids)!, folder_id: 'c' };
+    expect(settleFolders(picked, folders)).toMatchObject({ folder_id: 'c', new_folder_path: path });
+  });
+
+  it('names none from the tags when the model picks no folder', () => {
+    expect(settleFolders(parseClassify(reply({ folder_id: null, tags: ['diy'] }), ids)!, folders)).toMatchObject({ folder_id: null, new_folder_path: null });
+  });
+
+  it.each(['Food › Soups', 'Trips › Cakes', 'Woodworking'])('leaves "%s" as a new folder', (path) => {
+    expect(named(path)).toMatchObject({ folder_id: null, new_folder_path: path });
   });
 });
 

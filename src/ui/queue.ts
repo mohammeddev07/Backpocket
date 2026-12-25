@@ -524,20 +524,27 @@ function restoreFocus(listEl: HTMLElement, memo: FocusMemo): void {
   target?.focus({ preventScroll: true });
 }
 
+// The same words as in index.html, so a first visit doesn't change under the reader.
+const PITCH = 'Save what you find, and actually come back to it';
+const PITCH_MORE = 'Keep links from Instagram, TikTok, YouTube and the rest of the web in one place. Free, works offline, and no account needed.';
+
 function renderQueue(listEl: HTMLElement): void {
   const first = currentUser()?.name?.trim().split(/\s+/)[0];
-  const firstVisit = !currentUser() && store.liveLinks().length === 0;
-  byId('folderTitle').textContent = firstVisit ? 'Backpocket' : first ? 'Hey ' + first + '!' : 'Hey there!';
-  if (firstVisit) {
-    byId('folderCount').textContent = 'Save what you find. A free, local-first bookmark manager.';
-  } else {
-    const n = currentStreak(streak, today());
-    const pill = document.createElement('span');
-    pill.className = 'streak-pill' + (loaded && shownStreak >= 0 && n > shownStreak ? ' is-up' : '');
-    pill.append(svgIcon('flame'), streakText());
-    byId('folderCount').replaceChildren(pill);
-    if (loaded) shownStreak = n;
+  const empty = store.liveLinks().length === 0;
+  const firstVisit = empty && !currentUser();
+  byId('folderTitle').textContent = firstVisit ? PITCH : first ? 'Hey ' + first + '!' : 'Hey there!';
+  if (empty) {
+    // #appOverview (list.ts) takes the queue's place until there is something to pick from.
+    byId('folderCount').textContent = firstVisit ? PITCH_MORE : 'Save your first link and it shows up in your Daily Queue.';
+    listEl.replaceChildren();
+    return;
   }
+  const n = currentStreak(streak, today());
+  const pill = document.createElement('span');
+  pill.className = 'streak-pill' + (loaded && shownStreak >= 0 && n > shownStreak ? ' is-up' : '');
+  pill.append(svgIcon('flame'), streakText());
+  byId('folderCount').replaceChildren(pill);
+  if (loaded) shownStreak = n;
 
   const prevSkeleton = listEl.querySelector<HTMLElement>('.queue-skeleton');
   const memo = focusMemo(listEl);
@@ -572,9 +579,7 @@ function renderQueue(listEl: HTMLElement): void {
   if (!navigator.onLine) section.appendChild(offlineNote());
 
   if (!items.length) {
-    section.appendChild(store.liveLinks().length
-      ? restingState('All caught up', 'You\'ve finished every save. New ones show up here.', '', { label: 'Browse Library', onClick: () => go('all') })
-      : restingState('Nothing to catch up on yet', 'Save a link and it shows up here.'));
+    section.appendChild(restingState('All caught up', 'You\'ve finished every save. New ones show up here.', '', { label: 'Browse Library', onClick: () => go('all') }));
   } else if (!left.length) {
     const days = currentStreak(streak, today());
     const just = shownDone?.day === today() && shownDone.n < items.length;

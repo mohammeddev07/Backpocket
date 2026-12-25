@@ -3,11 +3,13 @@ import { getAutoRules, loadAutoRules, suggestFolderLocally } from '../data/rules
 import { store } from '../data/store';
 import { pathLabel } from '../data/tree';
 import type { Link } from '../data/types';
+import { runButtonProgress } from '../ui/interactions';
 import { addCardDecorator, addHeaderExtra } from '../ui/list';
 import { onLinkSaved } from '../ui/saveBox';
 import { showToast } from '../ui/toast';
 import { renderMain, view } from '../ui/view';
 import { aiReady } from './access';
+import type { RunResult } from './client';
 import { requestSort, sortFailedMessage, sortNewSave } from './serverSort';
 import { alwaysAction, changeFolder, inboxSortMessage, setOutcome, suggestedFolders, undoMove } from './sortResult';
 
@@ -114,42 +116,48 @@ export function needsSort(l: Link): boolean {
     || (outcome === 'suggested' && !suggestedFolders(l).length));
 }
 
-let batchSorting = false;
+/** The button that shows the progress. The header is rebuilt on every change, so it is put back each time. */
+let sortingBtn: HTMLButtonElement | null = null;
 
-async function sortInboxBatch(): Promise<void> {
-  if (batchSorting || !aiReady()) return;
+async function sortInboxBatch(btn: HTMLButtonElement): Promise<void> {
+  if (sortingBtn || !aiReady()) return;
   const todo = store.liveLinks()
     .filter(needsSort)
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, 5);
   if (!todo.length) { showToast('Everything in Inbox is already sorted or suggested.', true); return; }
 
-  batchSorting = true;
-  renderMain();
+  sortingBtn = btn;
   try {
     const ids = todo.map((l) => l.id);
-    const result = await requestSort(ids);
+    const result = await runButtonProgress(btn, () => requestSort(ids), {
+      workingLabel: 'Sorting…',
+      doneLabel: 'Done',
+      doneHoldMs: 900,
+      pace: 0.03, // sorting takes a few seconds per link
+      isSuccess: (r) => { const run = r as RunResult | null; return !!run?.done.length && !run.limit; },
+    });
     if (!result) { showToast(sortFailedMessage(), false); return; }
     if (result.limit) return; // it has its own message
     // Only results that have arrived here: the sync after the sort may have failed.
     const done = todo.map((l) => store.link(l.id)).filter((l, i) => l !== undefined && l.aiMeta !== null && l.aiMeta.at !== todo[i].aiMeta?.at) as Link[];
     showToast(inboxSortMessage(ids.length, done, result.waiting), true);
   } finally {
-    batchSorting = false;
+    sortingBtn = null;
     renderMain();
   }
 }
 
-function inboxSortHeaderButton(container: HTMLElement): void {
+export function inboxSortHeaderButton(container: HTMLElement): void {
   if (view.mode !== 'folder' || view.folderId !== inboxId() || !aiReady()) return;
+  if (sortingBtn) { container.prepend(sortingBtn); return; }
   const unsorted = store.liveLinks().filter(needsSort);
-  if (!unsorted.length && !batchSorting) return;
+  if (!unsorted.length) return;
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'btn-ghost';
-  btn.disabled = batchSorting;
-  btn.textContent = batchSorting ? 'Sorting…' : `Sort Inbox (${Math.min(unsorted.length, 5)})`;
-  btn.onclick = () => void sortInboxBatch();
+  btn.textContent = `Sort Inbox (${Math.min(unsorted.length, 5)})`;
+  btn.onclick = () => void sortInboxBatch(btn);
   container.prepend(btn);
 }
 

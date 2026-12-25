@@ -201,12 +201,13 @@ describe('sorting a save', () => {
     expect((await link(id)).folder_id).toBe(voted);
   });
 
-  it('offers up to three folders: the closest, the model\'s, then the next closest', async () => {
+  it('offers up to three folders: the closest, the model\'s, then the next closest, and a new one when unsure', async () => {
     const user = await person();
     const [a, b, c, d] = [await db.addFolder(user, { name: 'A' }), await db.addFolder(user, { name: 'B' }),
       await db.addFolder(user, { name: 'C' }), await db.addFolder(user, { name: 'D' })];
     for (const [folder, count] of [[a, 3], [b, 2], [c, 1]] as const) await filed(user, folder, count);
     const offers = async (chat: (p: string) => string) => {
+      await db.pg.exec('truncate public.ai_usage'); // more links than the burst of 5 allows
       const id = await save(user, { title: 'Pasta' });
       await runFor(user, fake({ chat }));
       const l = await link(id);
@@ -215,10 +216,19 @@ describe('sorting a save', () => {
       return l.ai_meta.suggestion;
     };
     const has = (folderId: string) => ({ folderId, newFolderPath: null });
+    // The model names no new folder, so its tag does.
+    const fromTag = { folderId: null, newFolderPath: 'Food' };
     expect(await offers((p) => answer({ folder_id: numberOf(p, 'D') })))
-      .toEqual({ ...has(a), reason: 'Similar to your other saves there', confidence: 0, more: [has(d), has(b)] });
+      .toEqual({ ...has(a), reason: 'Similar to your other saves there', confidence: 0, more: [has(d), has(b), fromTag] });
     expect(await offers((p) => answer({ folder_id: numberOf(p, 'A') }))).toEqual({ ...has(a), reason: 'Fits', confidence: 0.9, more: [has(b), has(c)] });
-    expect(await offers(() => answer({ new_folder_path: 'Food' }))).toMatchObject({ ...has(a), more: [{ folderId: null, newFolderPath: 'Food' }, has(b)] });
+    // Nothing they have fits, so the new folder comes first.
+    expect(await offers((p) => answer({ folder_id: numberOf(p, 'D'), fits: false, new_folder_path: 'Food' })))
+      .toEqual({ folderId: null, newFolderPath: 'Food', reason: 'Fits', confidence: 0.9, more: [has(a), has(b), has(c)] });
+    // Unsure, because the closest saves are elsewhere: the new folder comes last.
+    expect((await offers((p) => answer({ folder_id: numberOf(p, 'D'), new_folder_path: 'Soups' }))).more)
+      .toEqual([has(d), has(b), { folderId: null, newFolderPath: 'Soups' }]);
+    // Asked for as new, but it is there already.
+    expect(await offers(() => answer({ new_folder_path: 'd' }))).toMatchObject({ ...has(a), more: [has(d), has(b)] });
     // Without a usable answer, the closest folders still help.
     expect(await offers(() => answer())).toMatchObject({ ...has(a), more: [has(b), has(c)] });
   });
@@ -247,7 +257,7 @@ describe('sorting a save', () => {
         await db.pg.exec('truncate public.ai_usage'); // more taps than the burst of 5 allows
         await api.rpc('queue_sort', { p_user: user, p_links: [id] });
         await runFor(user, fake({ chat: (p) => answer({ folder_id: named ? numberOf(p, 'Other') : null }) }));
-        const offered = { folderId: voted, more: named ? [{ folderId: other, newFolderPath: null }] : undefined };
+        const offered = { folderId: voted, more: named ? [{ folderId: other, newFolderPath: null }, { folderId: null, newFolderPath: 'Food' }] : undefined };
         const { folder_id, ai_meta } = await link(id);
         expect(folder_id).toBe(user);
         expect(ai_meta).toMatchObject({ outcome: 'suggested', decided: true, suggestion: { folderId: offered.folderId } });

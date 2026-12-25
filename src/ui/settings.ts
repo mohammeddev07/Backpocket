@@ -1,4 +1,5 @@
 import { backfillThumbnails } from '../actions';
+import { APP_VERSION } from '../config';
 import { THEME_KEY } from '../data/migrate';
 import { store } from '../data/store';
 import { byId, svgIcon } from './dom';
@@ -192,14 +193,15 @@ export function initSettings(): void {
     if ((e.target as Element).closest('[data-leaves-settings]')) closeModal(settingsModal);
   }, true);
 
-  // Privacy: local-icons-only toggle.
-  const toggle = byId<HTMLInputElement>('faviconPrivacyToggle');
-  toggle.checked = store.settings.localIconsOnly;
+  // Privacy: off means no lookups at Google, YouTube or TikTok.
+  const toggle = byId<HTMLInputElement>('previewsToggle');
+  toggle.checked = !store.settings.localIconsOnly;
   toggle.addEventListener('change', () => {
-    store.setSettings({ localIconsOnly: toggle.checked });
+    store.setSettings({ localIconsOnly: !toggle.checked });
     renderMain();
-    if (!toggle.checked) void backfillThumbnails();
+    if (toggle.checked) void backfillThumbnails();
   });
+  byId('appVersion').textContent = APP_VERSION;
 
   renderStats();
   renderLayoutPicker();
