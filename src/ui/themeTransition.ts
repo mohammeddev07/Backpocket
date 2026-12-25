@@ -1,4 +1,4 @@
-import { reducedMotion, token } from './motion';
+import { reducedMotion, token, tokenMs } from './motion';
 
 export interface InkRect {
   left: number;
@@ -52,7 +52,7 @@ export function transitionThemeInk(apply: () => void, originEl?: Element | null)
     originEl?.getBoundingClientRect() ?? null,
     { width: window.innerWidth, height: window.innerHeight },
   );
-  const duration = parseFloat(token('--dur-theme')) || 950;
+  const duration = tokenMs('--dur-theme', 950);
   const easing = token('--ease-ink') || 'cubic-bezier(.25, .8, .25, 1)';
   const root = document.documentElement;
   const seq = ++transitionSeq;

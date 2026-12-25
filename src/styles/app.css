@@ -1980,7 +1980,7 @@ button:active { transition-duration: var(--dur-press); }
 }
 
 /* Top bar only (desktop). */
-.tabbar-brand, .tab-add-label, .tabbar-tools { display: none; }
+.tabbar-brand, .tab-add-label, .side-add-kbd, .tabbar-tools { display: none; }
 .tab.is-drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--selected-fill); color: var(--ink); }
 
 /* ---------- Phones & small tablets ---------- */
@@ -2074,7 +2074,9 @@ button:active { transition-duration: var(--dur-press); }
     background: color-mix(in srgb, var(--paper) 95%, transparent); border-bottom: 1px solid var(--line);
   }
   @supports (animation-timeline: scroll()) {
-    .tabbar::after { animation: bar-edge linear both; animation-timeline: scroll(root); animation-range: 0 32px; }
+    @media (prefers-reduced-motion: no-preference) {
+      .tabbar::after { opacity: 0; animation: bar-edge linear both; animation-timeline: scroll(root); animation-range: 0 32px; }
+    }
   }
   .tabbar > * { grid-row: 1; }
   .tabbar-brand { display: flex; align-items: center; gap: 10px; min-width: 0; grid-column: 1; }
@@ -2128,9 +2130,11 @@ button:active { transition-duration: var(--dur-press); }
   .tabbar-tools .avatar:has(.icon) { background: var(--paper-sunk); color: var(--ink-soft); box-shadow: inset 0 0 0 1px var(--line); } /* guest: Save is the one orange button */
   .tabbar-tools .me-btn[aria-current="page"] .avatar { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--accent-edge); }
 
-  /* Storefront search: always open, wide and round. */
+  /* Storefront search: readable at rest, and it still unrolls to full width when used. */
   .list-toolbar { flex-wrap: nowrap; gap: 10px; margin-bottom: 16px; }
-  .list-toolbar .search-field { flex: 1 1 320px; max-width: 640px; }
+  .list-toolbar .search-field { flex: 0 1 340px; transition: flex-basis 340ms var(--ease); }
+  .list-toolbar .search-field:is(:focus-within, :has(input:not(:placeholder-shown)), :has(.ask-btn:not([hidden]))) { flex-basis: 640px; }
+  .list-toolbar .search-field:focus-within .search-icon { left: 17px; color: var(--accent-text); transform: translateY(-50%) translateX(-1px) rotate(-10deg) scale(.94); }
   .list-toolbar .search-field input { min-height: 48px; padding-left: 46px; border-radius: var(--radius-pill); font-size: 16px; } /* smaller zooms the page on iPad */
   .list-toolbar .search-field .search-icon { left: 18px; }
   .list-toolbar .search-field .search-kbd { right: 14px; }
@@ -2179,12 +2183,20 @@ button:active { transition-duration: var(--dur-press); }
   .settings-seg { flex: 0 0 auto; min-width: 224px; }
 }
 
-@keyframes bar-edge { from { opacity: 0; } }
+@keyframes bar-edge { to { opacity: 1; } }
 /* The top bar spells more out as it gets room, never at the cost of the centred places. */
 @media (min-width: 880px) and (min-height: 520px) { .tabbar-brand .brand { display: block; } }
 @media (min-width: 1100px) and (min-height: 520px) {
   .tab-add { width: auto; padding: 0 18px 0 14px; }
   .tab-add-label { display: inline; }
+}
+@media (min-width: 1400px) and (min-height: 520px) and (hover: hover) {
+  .tab-add { padding-right: 12px; }
+  .side-add-kbd {
+    display: inline-block; min-width: 20px; padding: 2px 5px; border-radius: var(--radius-xs);
+    background: rgba(26, 13, 0, .14); color: var(--accent-ink); font: 700 var(--text-2xs)/1.2 var(--font-sans); text-align: center;
+  }
+  .side-add-kbd::before { content: attr(data-key); }
 }
 @media (min-width: 1340px) and (min-height: 520px) {
   :root { --jump-w: 164px; }
