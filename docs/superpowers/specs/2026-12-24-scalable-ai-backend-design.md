@@ -65,6 +65,8 @@ The write also requires that the link is still in the Inbox, its `updated_at` is
 
 **Embeddings get their own table.** `link_embeddings(user_id, link_id, embedding, hash, model, sort_tried_at)`, primary key `(user_id, link_id)`, cascade from `links`, plain storage. Users can read their own rows; only the service role writes. The model is EmbeddingGemma 2, which costs about a seventh of BGE-M3 and uses the text format the prompts already have. The size is `halfvec(768)`, or `halfvec(256)` if the test below shows at most 2 points lower accuracy. The old column is dropped, and `set_link_embeddings` and the `embed` action accept old calls and do nothing.
 
+**Check the change limit first.** The `embed` action must check the daily change limit before calling the AI.
+
 **No global counter rows.** Replace `ai_admit`. Each user has their own bucket and daily row. Total spend is added to one of 16 random shard rows per UTC day and read as a sum. A small overshoot is fine because Cloudflare enforces the real limit.
 
 **Provider.** A server-only Workers AI client sits in `supabase/functions/_server/`, called over Cloudflare's REST API with an account ID and token stored as function secrets. Prompts, schemas and validators stay in `_shared/`. The browser keeps its Gemini client for own keys. The project's Gemini key and the allowlist are retired.
@@ -115,8 +117,9 @@ It shows the reset time in local time. For search, recap and the other actions t
 | Embeddings per person | 500 links a day; the rest wait | Bulk re-embedding |
 | Accounts under 24 hours old | 10 model calls a day each, and 25% of the live budget together | Farms of new accounts |
 | Everyone together | The daily neuron budget | Everything else |
-| Stored rows per person | 10,000 links, 500 folders, 200 plans, and twice that counting deleted ones | Filling the database |
-| Changed rows per person | 50,000 a day | Write floods |
+| Stored rows per person | 10,000 live links, 500 live folders, 200 live plans, and twice that counting deleted rows | Filling the database |
+| Stored size per person | 30 MB, with each plan's items at most 256 KB | Filling the database |
+| Changes per person | 50,000 rows a day, each write costing at least 10, and 100 MB written a day | Write floods |
 
 - **Counting:** one database call checks and charges the limits before any model call, with that person's row locked, so parallel requests can't slip past. A retry isn't charged to the person again but does count toward the global budget.
 - **The client is never trusted.** `sort` and `embed` jobs read links and folders from the database for the verified user. The app can't send text to be sorted, so the AI can't be used as a free chatbot. Request size is capped.
