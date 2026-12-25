@@ -1,4 +1,4 @@
-import { aiCheckFailed, aiMode, onAiModeChange, setAiChoices } from '../ai/access';
+import { aiMode, onAiModeChange, setAiChoices } from '../ai/access';
 import { AI_ASKED_PREFIX, hasByokKey } from '../ai/byok';
 import { currentUser } from '../cloud/auth';
 import { onAccountConnected } from './account';
@@ -21,11 +21,11 @@ export function openAiConsent(): void {
   openModal(byId('aiConsentModal'));
 }
 
-/** The account connected and is waiting for its AI choice to be read. */
+/** The account connected and hasn't been asked yet. Stays set until its choice is known. */
 let waiting = false;
 
 function askOnce(): void {
-  if (!waiting || (aiMode() === 'checking' && !aiCheckFailed())) return;
+  if (!waiting || aiMode() === 'checking') return;
   waiting = false;
   if (aiMode() !== 'not-agreed' || wasAsked()) return;
   // Not on top of something else, and not under someone's typing. Next visit will do.
@@ -33,7 +33,9 @@ function askOnce(): void {
   openAiConsent();
 }
 
+let agreeing = false;
 async function agree(): Promise<void> {
+  agreeing = true;
   const err = byId('aiConsentError');
   const later = byId<HTMLButtonElement>('aiConsentLaterBtn');
   err.hidden = true;
@@ -48,6 +50,7 @@ async function agree(): Promise<void> {
     err.textContent = 'Couldn\'t turn on AI. Check your connection and try again.';
     err.hidden = false;
   } finally {
+    agreeing = false;
     later.disabled = false;
   }
 }
@@ -58,8 +61,9 @@ export function initAiConsent(): void {
   byId('aiConsentLaterBtn').onclick = () => closeModal(modal);
   onAccountConnected(() => { waiting = true; askOnce(); });
   onAiModeChange((mode) => {
-    // A yes must come from the account that was asked. 'on' closes itself above.
-    if (mode !== 'not-agreed' && mode !== 'on') closeModal(modal);
+    // A yes must come from the account that was asked, and may already have been
+    // given in another tab. A yes given here closes the sheet itself, above.
+    if (mode !== 'not-agreed' && !(mode === 'on' && agreeing)) closeModal(modal);
     askOnce();
   });
 }

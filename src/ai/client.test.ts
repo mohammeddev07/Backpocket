@@ -4,9 +4,10 @@ const state = vi.hoisted(() => ({ ready: true, own: true, allowed: true, keyErro
 const access = vi.hoisted(() => ({ refresh: vi.fn(async () => {}), invalid: vi.fn() }));
 const byokCall = vi.hoisted(() => vi.fn());
 const user = { id: 'ann', email: null, name: null, avatarUrl: null };
+const session = vi.hoisted(() => ({ user: null as unknown, onToken: () => {} }));
 
 vi.mock('../config', () => ({ SUPABASE_ANON_KEY: 'anon' }));
-vi.mock('../cloud/auth', () => ({ accessToken: async () => 'token', currentUser: () => user }));
+vi.mock('../cloud/auth', () => ({ accessToken: async () => { session.onToken(); return 'token'; }, currentUser: () => session.user }));
 vi.mock('../cloud/supabase', () => ({ functionUrl: () => 'https://example.test/ai' }));
 vi.mock('./access', () => ({
   aiReady: () => state.ready, ownKeyReady: () => state.own, ownKeyAllowed: () => state.allowed, byokErrorReason: () => state.keyError,
@@ -23,6 +24,7 @@ const plan = () => aiCall('plan', { input: {} as never });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.assign(session, { user, onToken: () => {} });
   Object.assign(state, { ready: true, own: true, allowed: true, keyError: null });
 });
 
@@ -40,6 +42,15 @@ describe('aiCall', () => {
     reply(200, { hits: [] });
     await expect(search()).resolves.toEqual({ hits: [] });
     expect(byokCall).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing if permission or the account changes while getting ready', async () => {
+    session.onToken = () => { state.ready = false; };
+    await expect(search()).rejects.toMatchObject({ code: 'unavailable' });
+    state.ready = true;
+    session.onToken = () => { session.user = { ...user, id: 'bob' }; };
+    await expect(search()).rejects.toMatchObject({ code: 'unavailable' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('uses the own key for plans and nudges, never the server', async () => {

@@ -34,11 +34,13 @@ export interface ActionIO {
   recap: { in: { input: RecapInput }; out: { recap: RecapOutput | null; model: string } };
 }
 
-/** Calls the Edge Function. Doesn't check access; aiCall does. */
+/** Calls the Edge Function. Checks access itself, right before sending. */
 export async function serverCall<A extends AiAction>(action: A, payload: ActionIO[A]['in']): Promise<ActionIO[A]['out']> {
   if (!navigator.onLine) throw new AiError('offline', 'You\'re offline.');
+  const sender = currentUser()?.id;
   const token = await accessToken();
   if (!token) throw new AiError('unavailable', 'Sign in to use AI.');
+  if (!aiReady() || currentUser()?.id !== sender) throw new AiError('unavailable', 'AI isn\'t available right now.');
   const ctrl = new AbortController();
   const limit = (AI_CONFIG.timeoutsMs as Record<string, number>)[action] ?? 10_000;
   const timer = setTimeout(() => ctrl.abort(), limit + 3000);

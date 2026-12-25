@@ -44,13 +44,13 @@ const MIN_AGE = () => APP_CONFIG.revisitMinAgeDays;
 
 /** Smart pick (closest to recent saves) when available, else the daily rotation; skips recent nudges. */
 async function chooseLink(now: number): Promise<Link | null> {
-  const links = store.liveLinks();
   const skip = recentlyNudged(await store.db.getMeta<NudgeHistoryEntry[]>(NUDGE_HISTORY_KEY), now);
   for (const id of await revisitPickIds(MIN_AGE())) {
     const l = store.link(id);
     if (isNudgeable(l, now, MIN_AGE()) && !skip.has(l.id)) return l;
   }
-  return pickForgotten(links, now, MIN_AGE(), skip);
+  // Read last: an account switch may have replaced the saves meanwhile.
+  return pickForgotten(store.liveLinks(), now, MIN_AGE(), skip);
 }
 
 /** AI-written title + body with the person's own Gemini key; the built-in templates otherwise (or if AI fails). */

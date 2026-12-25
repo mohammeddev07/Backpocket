@@ -73,7 +73,7 @@ export function createManualPlan(folder: Folder): void {
 
 export async function makePlan(folder: Folder, confirmReplace = true): Promise<void> {
   if (!requireOwnKey('make AI plans')) return;
-  const links = folderLinks(folder.id);
+  let links = folderLinks(folder.id);
   if (links.length < 2) { showToast('A plan needs at least 2 links in the folder.', false); return; }
   const existing = currentPlan(folder.id);
   if (existing && confirmReplace) {
@@ -85,6 +85,8 @@ export async function makePlan(folder: Folder, confirmReplace = true): Promise<v
       danger: true,
     });
     if (!ok) return;
+    links = folderLinks(folder.id); // the saves may have changed while the question was open
+    if (links.length < 2) return;
   }
   if (generating.has(folder.id)) return;
 

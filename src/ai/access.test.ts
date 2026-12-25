@@ -11,11 +11,12 @@ const server = vi.hoisted(() => ({
   writes: [] as Array<{ kind: 'insert' | 'update'; values: Record<string, unknown> }>,
 }));
 const config = vi.hoisted(() => ({ CLOUD_CONFIGURED: true }));
-const session = vi.hoisted(() => ({ stored: false }));
+const session = vi.hoisted(() => ({ stored: false, user: null as { id: string } | null }));
 
 const local = vi.hoisted(() => ({ aiEnabled: true }));
 
 vi.mock('../config', () => config);
+vi.mock('../cloud/auth', () => ({ currentUser: () => session.user }));
 vi.mock('../data/store', () => ({ store: { settings: local, setSettings: (p: object) => { Object.assign(local, p); } } }));
 vi.mock('../cloud/supabase', () => {
   const reply = async (work: () => { data: unknown; error: unknown }) => {
@@ -56,7 +57,16 @@ const bob = person('bob');
 /** A fresh copy of the module, as after reloading the page. */
 async function load() {
   vi.resetModules();
-  return { ...(await import('./access')), ...(await import('./byok')) };
+  const access = await import('./access');
+  return {
+    ...access, ...(await import('./byok')),
+    /** Signs in on a device that already holds this account's saves, unless told otherwise. */
+    refreshAiAccess: (u: AuthUser | null, link: 'linked' | null = 'linked') => {
+      session.user = u;
+      access.setAccountLink(u && link ? u.id : null);
+      return access.refreshAiAccess(u);
+    },
+  };
 }
 
 beforeEach(() => {
@@ -67,6 +77,7 @@ beforeEach(() => {
   server.gate = null;
   config.CLOUD_CONFIGURED = true;
   session.stored = false;
+  session.user = null;
   local.aiEnabled = true;
 });
 
@@ -116,7 +127,7 @@ describe('AI mode', () => {
     const a = await load();
     await a.refreshAiAccess(ann);
     expect(a.aiMode()).toBe('checking');
-    expect(a.aiCheckFailed()).toBe(true);
+    expect(a.aiProblem()).toBe('unanswered');
     expect(a.aiReady()).toBe(false);
   });
 
@@ -172,6 +183,82 @@ describe('AI mode', () => {
     await a.refreshAiAccess(ann);
     await wait;
     expect(settled).toBe(true);
+  });
+});
+
+describe('whose saves are on this device', () => {
+  const AGREED = { ai_enabled: true, weekly_sort: true };
+
+  it('nothing is ready until the saves here belong to the account', async () => {
+    server.rows.set('bob', AGREED);
+    const a = await load();
+    a.setByokKey(KEY);
+    await a.refreshAiAccess(bob, null);
+    expect([a.aiMode(), a.aiReady(), a.ownKeyReady()]).toEqual(['checking', false, false]);
+    a.setAccountLink('ann');
+    expect([a.aiMode(), a.aiReady(), a.ownKeyReady()]).toEqual(['checking', false, false]);
+    a.setAccountLink('bob');
+    expect([a.aiMode(), a.aiReady(), a.ownKeyReady()]).toEqual(['on', true, true]);
+    a.setAccountLink(null);
+    expect(a.aiMode()).toBe('checking');
+  });
+
+  it('says why after a declined upload or a failed connection', async () => {
+    server.rows.set('bob', AGREED);
+    const a = await load();
+    await a.refreshAiAccess(bob, null);
+    expect(a.aiProblem()).toBeNull();
+    a.setAccountLink('bob', 'declined');
+    expect([a.aiMode(), a.aiProblem()]).toEqual(['checking', 'needs-upload']);
+    a.setAccountLink('bob', 'failed');
+    expect([a.aiMode(), a.aiProblem()]).toEqual(['checking', 'not-connected']);
+  });
+
+  it('is off the moment the session belongs to someone else', async () => {
+    server.rows.set('ann', AGREED);
+    const a = await load();
+    await a.refreshAiAccess(ann);
+    session.user = bob; // before the app has been told
+    expect(a.aiMode()).toBe('checking');
+  });
+
+  it.each(['linked', 'declined', 'failed'] as const)('aiSettled waits for the saves to be sorted out: %s', async (state) => {
+    const a = await load();
+    let settled = false;
+    const wait = a.aiSettled().then(() => { settled = true; });
+    await a.refreshAiAccess(bob, null);
+    await new Promise((r) => setTimeout(r));
+    expect(settled).toBe(false);
+    a.setAccountLink('bob', state);
+    await wait;
+    expect(settled).toBe(true);
+  });
+
+  it('aiSettled gives up after 10 s while a question is open', async () => {
+    vi.useFakeTimers();
+    try {
+      const a = await load();
+      const wait = a.aiSettled();
+      await a.refreshAiAccess(bob, null);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await wait;
+      expect(a.aiReady()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('another tab', () => {
+  it('a choice made there counts here at once, even if the server can\'t be asked', async () => {
+    server.rows.set('ann', { ai_enabled: true, weekly_sort: true });
+    const a = await load();
+    await a.refreshAiAccess(ann);
+    server.down = true;
+    const key = 'backpocket_ai_choices:ann';
+    localStorage.setItem(key, JSON.stringify({ enabled: false, weeklySort: true }));
+    a.onStorageChange('backpocket_ai_choices:bob');
+    expect(a.aiMode()).toBe('on');
+    a.onStorageChange(key);
+    expect(a.aiMode()).toBe('off');
   });
 });
 
@@ -257,10 +344,13 @@ describe('choices', () => {
     let open!: () => void;
     server.gate = new Promise((r) => { open = r; });
     const yes = a.setAiChoices({ enabled: true });
+    local.aiEnabled = false;
     const next = a.refreshAiAccess(bob);
     open();
-    await Promise.all([yes.catch(() => {}), next]);
+    await Promise.all([yes, next]);
+    expect(server.rows.has('ann')).toBe(true);
     expect(a.aiMode()).toBe('not-agreed');
+    expect(local.aiEnabled).toBe(false);
   });
 });
 

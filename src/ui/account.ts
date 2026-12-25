@@ -1,5 +1,5 @@
 import { accessToken, currentUser, initAuth, oauthCallbackInfo, onAuthChange, signInWithGoogle, signOut, type AuthUser } from '../cloud/auth';
-import { byokKeyChanged } from '../ai/access';
+import { byokKeyChanged, setAccountLink } from '../ai/access';
 import { clearByokStorage } from '../ai/byok';
 import { functionUrl } from '../cloud/supabase';
 import { CLOUD_CONFIGURED, SUPABASE_ANON_KEY } from '../config';
@@ -28,12 +28,13 @@ const accountListeners: AccountListener[] = [];
 export function onAccountChange(fn: AccountListener): void { accountListeners.push(fn); }
 
 const connectedListeners: Array<(u: AuthUser) => void> = [];
-/**
- * Runs once the account is connected to this device, unless that already took
- * a question: one sheet per sign-in is enough.
- */
+/** Runs each time this device's saves have been connected to the signed-in account. */
 export function onAccountConnected(fn: (u: AuthUser) => void): void { connectedListeners.push(fn); }
-function notifyConnected(u: AuthUser): void {
+/** Whose saves this tab has in memory; null for a guest's. */
+let savesOf: string | null = null;
+function connectedTo(u: AuthUser): void {
+  savesOf = u.id;
+  setAccountLink(u.id);
   setTimeout(() => connectedListeners.forEach((fn) => fn(u)), 250);
 }
 
@@ -75,7 +76,7 @@ function renderStatus(s: SyncState = syncState()): void {
     case 'signed-out': text('Signed out · changes stay on this device'); break;
     case 'pending-link':
       text(s.message || 'Your local saves aren\'t in your account yet');
-      action('Upload', () => { const u = currentUser(); if (u) void connectAccount(u, true); });
+      action('Upload', uploadSaves);
       break;
     case 'syncing': text(s.message || 'Syncing…'); break;
     case 'synced': text('Synced · ' + (s.lastSyncedAt ? relativeTime(s.lastSyncedAt) : 'just now')); break;
@@ -187,7 +188,13 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
   connecting = true;
   try {
     const linked = await linkedUserId();
-    if (linked === u.id && !forcePrompt) { startSync(u.id); notifyConnected(u); return; }
+    if (linked === u.id && !forcePrompt) {
+      // Another tab connected this account, so what's in memory here is older.
+      if (savesOf !== u.id) { await store.init(store.db); go('all'); }
+      startSync(u.id);
+      connectedTo(u);
+      return;
+    }
 
     setSyncState({ status: 'syncing', message: 'Connecting your account…' });
     const account = await fetchAccount();
@@ -213,14 +220,14 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
       await adoptAccount(u.id, account);
       go('all');
       showToast('Signed in as ' + (u.email || 'your account'), true);
-      if (!pending) notifyConnected(u);
+      connectedTo(u);
       return;
     }
 
     if (hasGuestData(local)) {
       const merge = mergeGuestIntoAccount(local, account.snapshot, u.id);
       const ok = await askUpload(countLive(local), merge.addedLinks, merge.skippedDuplicates);
-      if (!ok) { stopSync('pending-link'); return; }
+      if (!ok) { stopSync('pending-link'); setAccountLink(u.id, 'declined'); return; }
       const btn = byId<HTMLButtonElement>('uploadConfirmBtn');
       try {
         await runButtonProgress(btn, () => adoptAccount(u.id, account, merge), {
@@ -231,23 +238,32 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
         go('all');
         showToast('Uploaded ' + plural(merge.addedLinks, 'link') +
           (merge.skippedDuplicates ? ' (' + merge.skippedDuplicates + ' already there)' : ''), true);
+        connectedTo(u);
       } catch (e) {
         const err = byId('uploadError');
         err.textContent = 'Upload failed - nothing was changed on this device. ' + ((e as Error)?.message || '');
         err.hidden = false;
         stopSync('pending-link', 'Upload failed - your saves are still on this device');
+        setAccountLink(u.id, 'declined');
       }
       return;
     }
 
     await adoptAccount(u.id, account);
     go('all');
-    notifyConnected(u);
+    connectedTo(u);
   } catch (e) {
     setSyncState({ status: 'error', message: (e as Error)?.message });
+    setAccountLink(u.id, 'failed');
   } finally {
     connecting = false;
   }
+}
+
+/** Asks again to upload the saves on this device, after an earlier "Not now". */
+export function uploadSaves(): void {
+  const u = currentUser();
+  if (u) void connectAccount(u, true);
 }
 
 let handledUserId: string | null | undefined;
@@ -256,6 +272,7 @@ async function onUser(u: AuthUser | null): Promise<void> {
   if (id === handledUserId) return;
   handledUserId = id;
   renderAccount(u);
+  setAccountLink(null);
   accountListeners.forEach((fn) => fn(u));
   if (!u) {
     stopSync((await linkedUserId()) ? 'signed-out' : 'local');
@@ -265,6 +282,12 @@ async function onUser(u: AuthUser | null): Promise<void> {
 }
 
 // ---- Sign out / delete ----
+async function forgetAccount(): Promise<void> {
+  savesOf = null;
+  setAccountLink(null);
+  await unlinkAccount();
+}
+
 async function doSignOut(removeLocal: boolean): Promise<void> {
   if (removeLocal) {
     const pending = (await store.db.outboxAll()).length;
@@ -283,7 +306,7 @@ async function doSignOut(removeLocal: boolean): Promise<void> {
     clearByokStorage();
     byokKeyChanged();
     await store.db.vectorsClear().catch(() => {});
-    await unlinkAccount();
+    await forgetAccount();
     await store.replaceAll(freshInboxSnapshot());
     go('all');
     stopSync('local');
@@ -330,7 +353,7 @@ async function deleteAccount(): Promise<void> {
     cancelLabel: 'Clear this device',
     danger: false,
   });
-  await unlinkAccount();
+  await forgetAccount();
   if (!keep) {
     clearByokStorage();
     byokKeyChanged();
@@ -371,7 +394,8 @@ export async function initAccount(): Promise<void> {
   installSyncTriggers();
   // A device already linked to an account keeps queueing edits even while
   // signed out, so they upload on the next sign-in.
-  if (await linkedUserId()) { store.trackOutbox = true; setSyncState({ status: 'signed-out' }); }
+  savesOf = await linkedUserId();
+  if (savesOf) { store.trackOutbox = true; setSyncState({ status: 'signed-out' }); }
 
   try {
     const u = await initAuth();

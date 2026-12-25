@@ -19,7 +19,8 @@ import { quantizeVector, searchLocalVectors } from './localVectors';
 // through our server, never on the project's quota. A local token bucket with
 // the same limits as the server keeps a runaway loop from burning their quota.
 
-const KEY = 'backpocket_gemini_key';
+/** Where the key is stored. */
+export const BYOK_KEY = 'backpocket_gemini_key';
 const BUCKET = 'backpocket_byok_bucket';
 const DAILY = 'backpocket_byok_daily';
 /** The account's cached AI choices; the account id follows. */
@@ -48,13 +49,13 @@ export function getByokHealth(): KeyCheckResult | null { return lastCheck; }
 export function setByokHealth(next: KeyCheckResult | null): void { lastCheck = next; }
 
 export function getByokKey(): string | null {
-  try { return localStorage.getItem(KEY); } catch { return null; }
+  try { return localStorage.getItem(BYOK_KEY); } catch { return null; }
 }
 export function hasByokKey(): boolean { return !!getByokKey(); }
 export function setByokKey(key: string | null): void {
   try {
-    if (key) localStorage.setItem(KEY, key.trim());
-    else localStorage.removeItem(KEY);
+    if (key) localStorage.setItem(BYOK_KEY, key.trim());
+    else localStorage.removeItem(BYOK_KEY);
   } catch { /* ignore */ }
   if (!key) lastCheck = null;
 }
@@ -64,7 +65,7 @@ export function clearByokStorage(): void {
   lastCheck = null;
   queryCache.clear();
   try {
-    localStorage.removeItem(KEY);
+    localStorage.removeItem(BYOK_KEY);
     localStorage.removeItem(BUCKET);
     localStorage.removeItem(DAILY);
     for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -203,7 +204,12 @@ function admitLocally(cost: number): void {
 const queryCache = new Map<string, number[]>();
 
 export async function byokCall<A extends Exclude<AiAction, 'status'>>(action: A, payload: ActionIO[A]['in']): Promise<ActionIO[A]['out']> {
-  const { AiError } = await import('./client');
+  const sender = currentUser()?.id;
+  const [{ AiError }, { aiReady, ownKeyReady }] = await Promise.all([import('./client'), import('./access')]);
+  // Asked here too, right before sending: the account may have changed since the
+  // call was made. Sorting and the recap are part of the agreement.
+  const allowed = ownKeyReady() && (action === 'plan' || action === 'nudge' || aiReady());
+  if (!allowed || currentUser()?.id !== sender) throw new AiError('unavailable', 'AI isn\'t available right now.');
   const apiKey = getByokKey();
   if (!apiKey) throw new AiError('unavailable', 'Add your Gemini key in Settings.');
   if (!navigator.onLine) throw new AiError('offline', 'You\'re offline.');

@@ -1,12 +1,12 @@
 import { AI_CONFIG } from '@shared/config.ts';
 import {
-  aiCheckFailed, aiMode, allowOwnKey, byokErrorReason, byokKeyChanged, clearByokInvalid, onAiModeChange, ownKeyAllowed, ownKeyPaused, ownKeyReady, refreshAiAccess, setAiChoices,
+  aiMode, aiProblem, allowOwnKey, byokErrorReason, byokKeyChanged, clearByokInvalid, onAiModeChange, ownKeyAllowed, ownKeyPaused, ownKeyReady, refreshAiAccess, setAiChoices,
 } from '../ai/access';
 import {
   getByokHealth, getByokKey, getByokUsage, hasByokKey, looksLikeGeminiKey, setByokHealth, setByokKey, testByokKey,
 } from '../ai/byok';
 import { currentUser } from '../cloud/auth';
-import { openSignIn } from './account';
+import { openSignIn, uploadSaves } from './account';
 import { initAiConsent, openAiConsent } from './aiConsent';
 import { byId } from './dom';
 import { runButtonProgress } from './interactions';
@@ -38,10 +38,17 @@ export function requireAi(): boolean {
     case 'not-agreed': openAiConsent(); break;
     case 'off': showToast('AI is turned off in Settings.', false, [{ label: 'Settings', onClick: openSettings }]); break;
     case 'checking':
-      if (aiCheckFailed()) {
-        showToast('Couldn\'t check your AI settings. Check your connection and try again.', false);
-        void refreshAiAccess(currentUser());
-      } else showToast('Checking your AI settings. Try again in a moment.', false);
+      switch (aiProblem()) {
+        case 'needs-upload':
+          showToast('Upload the saves on this device to your account first, then you can use AI.', false, [{ label: 'Upload', onClick: uploadSaves }], 8000);
+          break;
+        case 'not-connected': showToast('This device isn\'t connected to your account yet. Check your connection and reload the page.', false); break;
+        case 'unanswered':
+          showToast('Couldn\'t check your AI settings. Check your connection and try again.', false);
+          void refreshAiAccess(currentUser());
+          break;
+        default: showToast('Checking your AI settings. Try again in a moment.', false);
+      }
       break;
     case 'unavailable': showToast('AI isn\'t set up for this copy of Backpocket.', false); break;
   }
@@ -65,7 +72,13 @@ function accountStatus(): { dot: string; title: string; desc: string } {
     case 'not-agreed':
       return { dot: 'local', title: 'AI sorting and search are off', desc: 'Turn on AI to get new saves sorted and to search by meaning.' };
     case 'checking':
-      return aiCheckFailed()
+      if (aiProblem() === 'needs-upload') {
+        return { dot: 'local', title: 'Upload your saves to use AI', desc: 'The saves on this device aren\'t in your account yet. AI works only with saves in your account.' };
+      }
+      if (aiProblem() === 'not-connected') {
+        return { dot: 'offline', title: 'AI is paused', desc: 'This device isn\'t connected to your account yet. Check your connection and reload the page.' };
+      }
+      return aiProblem()
         ? { dot: 'offline', title: 'AI is paused', desc: 'Couldn\'t check your AI settings. Backpocket tries again when you\'re back online.' }
         : { dot: 'syncing', title: 'Checking AI…', desc: 'Looking up the choice you made for this account.' };
     default:
@@ -167,7 +180,8 @@ function renderAiSettings(): void {
   byId('aiToggleRow').hidden = mode === 'guest' || mode === 'checking' || mode === 'unavailable';
   renderActions(byId('aiActions'),
     mode === 'guest' ? [{ label: 'Sign in', cls: 'accent', run: () => { closeModal(byId('settingsModal')); openSignIn(); } }]
-      : mode === 'checking' && aiCheckFailed() ? [{ label: 'Try again', run: () => void refreshAiAccess(currentUser()) }]
+      : aiProblem() === 'needs-upload' ? [{ label: 'Upload', cls: 'accent', run: uploadSaves }]
+        : aiProblem() === 'unanswered' ? [{ label: 'Try again', run: () => void refreshAiAccess(currentUser()) }]
         : []);
 
   const saved = hasByokKey();

@@ -1,8 +1,8 @@
-import type { AuthUser } from '../cloud/auth';
+import { currentUser, type AuthUser } from '../cloud/auth';
 import { getSupabase, hasStoredSession } from '../cloud/supabase';
 import { CLOUD_CONFIGURED } from '../config';
 import { store } from '../data/store';
-import { AI_CHOICES_PREFIX, hasByokKey, setByokHealth } from './byok';
+import { AI_CHOICES_PREFIX, BYOK_KEY, hasByokKey, setByokHealth } from './byok';
 
 // Who may use AI. Two separate questions:
 //  - aiReady: Backpocket's own AI. Needs an account that agreed (a user_ai
@@ -11,11 +11,15 @@ import { AI_CHOICES_PREFIX, hasByokKey, setByokHealth } from './byok';
 //    a key is its own choice, so this needs an account and a key Google
 //    accepts, but not the agreement. Switching AI off stops it too, and so
 //    does an "AI off" from before accounts had a switch.
+// Both also need the saves on this device to be the account's own. After an
+// account switch, or while guest saves wait to be uploaded, they are someone
+// else's or nobody's, and no agreement covers them.
 // Not knowing the answer never counts as a yes.
 
 //  unavailable - this build has no accounts
 //  guest       - not signed in
-//  checking    - signed in, but the choice isn't known yet (or couldn't be read)
+//  checking    - signed in, but the choice or whose saves these are isn't known
+//                yet. aiProblem says if waiting won't help.
 //  not-agreed  - never said yes
 //  off / on    - agreed, with the account's AI switch off or on
 export type AiMode = 'unavailable' | 'guest' | 'checking' | 'not-agreed' | 'off' | 'on';
@@ -30,6 +34,11 @@ let userId: string | null | undefined = hasStoredSession() ? undefined : null;
 /** undefined: not known. null: the server says there is no agreement. */
 let choices: AiChoices | null | undefined;
 let checkFailed = false;
+/** The current account's choice was looked up at least once. */
+let checked = false;
+type LinkState = 'linked' | 'declined' | 'failed';
+/** What came of connecting an account to the saves here. null: not decided. */
+let link: { uid: string; state: LinkState } | null = null;
 let keyError: string | null = null;
 let checkSeq = 0;
 let saving = 0;
@@ -42,8 +51,15 @@ const notify = () => listeners.forEach((fn) => fn(aiMode()));
 let settle!: () => void;
 const settled = new Promise<void>((resolve) => { settle = resolve; });
 if (!CLOUD_CONFIGURED) settle();
+function settleIfDecided(): void {
+  if (userId && checked && link?.uid === userId) settle();
+}
 
-/** Resolves once the first access check has finished (or after 10 s). */
+/**
+ * Resolves once the account's choice was looked up and its saves were linked,
+ * or linking was declined or failed. While the upload question stays open it
+ * gives up after 10 s, with AI not ready.
+ */
 export function aiSettled(): Promise<void> {
   return Promise.race([settled, new Promise<void>((resolve) => setTimeout(resolve, 10_000))]);
 }
@@ -51,7 +67,9 @@ export function aiSettled(): Promise<void> {
 export function aiMode(): AiMode {
   if (!CLOUD_CONFIGURED) return 'unavailable';
   if (userId === null) return 'guest';
-  if (userId === undefined || choices === undefined) return 'checking';
+  // The session changes a moment before the app hears about it.
+  if (userId === undefined || currentUser()?.id !== userId) return 'checking';
+  if (link?.uid !== userId || link.state !== 'linked' || choices === undefined) return 'checking';
   if (!choices) return 'not-agreed';
   return choices.enabled ? 'on' : 'off';
 }
@@ -69,8 +87,20 @@ export function allowOwnKey(): void {
   if (!store.settings.aiEnabled) store.setSettings({ aiEnabled: true });
   notify();
 }
-/** The last look at the account's choice didn't get an answer. */
-export function aiCheckFailed(): boolean { return checkFailed; }
+/** Why the mode stays 'checking', if waiting won't help. */
+export function aiProblem(): 'needs-upload' | 'not-connected' | 'unanswered' | null {
+  if (aiMode() !== 'checking' || !userId) return null;
+  if (link?.uid === userId && link.state === 'declined') return 'needs-upload';
+  if (link?.uid === userId && link.state === 'failed') return 'not-connected';
+  return checkFailed ? 'unanswered' : null;
+}
+
+/** Says whose saves this device holds now, or how connecting them ended. */
+export function setAccountLink(uid: string | null, state: LinkState = 'linked'): void {
+  link = uid ? { uid, state } : null;
+  notify();
+  settleIfDecided();
+}
 export function byokErrorReason(): string | null { return keyError; }
 
 /** Runs when the mode or the state of the own key changes. */
@@ -106,6 +136,7 @@ export async function refreshAiAccess(user: AuthUser | null): Promise<void> {
     userId = uid;
     choices = uid ? readCache(uid) : undefined;
     checkFailed = false;
+    checked = false;
     notify();
   }
   try {
@@ -119,10 +150,23 @@ export async function refreshAiAccess(user: AuthUser | null): Promise<void> {
       else row = data as ChoicesRow | null;
     } catch { failed = true; }
     if (mine !== checkSeq) return;
+    checked = true;
     checkFailed = failed;
     if (!failed) setChoices(uid, row && fromRow(row));
     notify();
-  } finally { settle(); }
+  } finally {
+    if (uid) settleIfDecided();
+    else settle();
+  }
+}
+
+/** Another tab wrote to localStorage. */
+export function onStorageChange(key: string): void {
+  if (key === BYOK_KEY) { byokKeyChanged(); return; }
+  if (!userId || key !== AI_CHOICES_PREFIX + userId || saving) return;
+  choices = readCache(userId) ?? choices;
+  notify();
+  void refreshAiAccess(currentUser());
 }
 
 /**
@@ -145,7 +189,9 @@ export async function setAiChoices(p: { enabled?: boolean; weeklySort?: boolean 
   }
   try {
     const row = await saveChoices(uid, p, !before);
-    if (userId === uid) { checkFailed = false; setChoices(uid, fromRow(row)); }
+    if (userId !== uid) return;
+    checkFailed = false;
+    setChoices(uid, fromRow(row));
     if (p.enabled && !store.settings.aiEnabled) store.setSettings({ aiEnabled: true });
   } catch (e) {
     if (userId === uid) choices = before;

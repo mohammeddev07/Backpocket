@@ -9,6 +9,7 @@ const db = vi.hoisted(() => ({ rows: new Map<string, unknown>(), down: false }))
 const session = vi.hoisted(() => ({ user: null as { id: string } | null }));
 const toasts = vi.hoisted(() => [] as string[]);
 const openSignIn = vi.hoisted(() => vi.fn());
+const uploadSaves = vi.hoisted(() => vi.fn());
 const connected = vi.hoisted(() => [] as Array<(u: unknown) => void>);
 
 vi.mock('../config', async (original) => ({ ...(await original<object>()), CLOUD_CONFIGURED: true }));
@@ -25,14 +26,14 @@ vi.mock('../cloud/supabase', () => {
   };
 });
 vi.mock('../cloud/auth', () => ({ currentUser: () => session.user }));
-vi.mock('./account', () => ({ openSignIn, onAccountConnected: (fn: (u: unknown) => void) => connected.push(fn), onAccountChange: () => {} }));
+vi.mock('./account', () => ({ openSignIn, uploadSaves, onAccountConnected: (fn: (u: unknown) => void) => connected.push(fn), onAccountChange: () => {} }));
 vi.mock('./toast', () => ({ showToast: (m: string) => { toasts.push(m); } }));
 vi.mock('./view', () => ({ renderMain: () => {}, renderNav: () => {}, view: {} }));
 
 const { store } = await import('../data/store');
 const { DEFAULT_SETTINGS } = await import('../data/types');
 const { openLocalDb } = await import('../data/localStore');
-const { refreshAiAccess, aiMode, byokKeyChanged } = await import('../ai/access');
+const { refreshAiAccess, aiMode, byokKeyChanged, setAccountLink } = await import('../ai/access');
 const { setByokKey } = await import('../ai/byok');
 const { initAiUi, requireAi, requireOwnKey } = await import('./aiUi');
 const { byId } = await import('./dom');
@@ -45,6 +46,7 @@ const toggle = () => byId<HTMLInputElement>('aiEnabledToggle');
 const wait = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 async function signIn(u: AuthUser | null) {
   session.user = u;
+  setAccountLink(u?.id ?? null);
   await refreshAiAccess(u);
   if (u) connected.forEach((fn) => fn(u));
   await wait(5);
@@ -171,6 +173,44 @@ describe('the agreement sheet', () => {
   });
 });
 
+describe('asking after a slow start', () => {
+  it('a failed check followed by a good one still asks, once', async () => {
+    db.down = true;
+    await signIn(ann);
+    expect(open()).toBe(false);
+    db.down = false;
+    await refreshAiAccess(ann);
+    expect(open()).toBe(true);
+    byId('aiConsentLaterBtn').click();
+    await refreshAiAccess(ann);
+    expect(open()).toBe(false);
+  });
+
+  it('closes when the same account agrees in another tab', async () => {
+    await signIn(ann);
+    db.rows.set('ann', ON);
+    await refreshAiAccess(ann);
+    expect(open()).toBe(false);
+  });
+});
+
+describe('saves that aren\'t in the account', () => {
+  it('a tapped feature says to upload first, and so does Settings', async () => {
+    db.rows.set('ann', ON);
+    setByokKey(KEY);
+    session.user = ann;
+    await refreshAiAccess(ann);
+    setAccountLink('ann', 'declined');
+    expect(requireAi()).toBe(false);
+    expect(requireOwnKey('make AI plans')).toBe(false);
+    expect(toasts[0]).toBe('Upload the saves on this device to your account first, then you can use AI.');
+    expect(byId('aiToggleRow').hidden).toBe(true);
+    expect(byId('aiStatusTitle').textContent).toBe('Upload your saves to use AI');
+    byId('aiActions').querySelector('button')!.click();
+    expect(uploadSaves).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('the gates', () => {
   it('send guests to sign in, even with a saved key', () => {
     setByokKey(KEY);
@@ -287,6 +327,12 @@ describe('Settings', () => {
     vi.unstubAllGlobals();
     expect(store.settings.aiEnabled).toBe(true);
     expect(requireOwnKey('make AI plans')).toBe(true);
+  });
+
+  it('says what is sent, including example titles and the recap', () => {
+    const text = byId('aiConsentText').textContent!;
+    expect(text).toContain('plus your folder names and a few titles from each');
+    expect(text).toContain('weekly recap');
   });
 
   it('has no dashes in the AI copy', () => {

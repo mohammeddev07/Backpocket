@@ -73,6 +73,7 @@ async function run(): Promise<void> {
       .sort((a, b) => (store.link(b.id)?.updatedAt || 0) - (store.link(a.id)?.updatedAt || 0));
 
     for (let b = 0; b < BATCHES_PER_RUN && todo.length; b++) {
+      if (currentUser()?.id !== user.id) return; // these texts belong to the account just left
       const items = todo.splice(0, AI_CONFIG.embedBatchMax);
       const { updated } = await aiCall('embed', { items });
       for (const it of items) serverHashes.set(it.id, textHash(it.text));

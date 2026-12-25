@@ -30,12 +30,13 @@ async function checkRecap(): Promise<void> {
   if (!recap) { await save({ at: now, headline: '', summary: '', pickIds: [], dismissed: true, ai: false }); return; }
   if (!recapDue(recap, now)) { render(); return; }
 
+  // Before looking at the saves: an account switch may still be replacing them.
+  await aiSettled();
   const stats = weekStats(store.liveLinks(), store.liveFolders(), now);
   if (stats.count < RECAP_MIN_LINKS) { await save({ ...recap, at: now, dismissed: true }); return; }
 
   let out = statsRecap(stats);
   let ai = false;
-  await aiSettled();
   if (aiReady()) {
     try {
       const folders = store.liveFolders();
