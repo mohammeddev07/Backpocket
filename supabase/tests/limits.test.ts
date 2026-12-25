@@ -402,7 +402,7 @@ describe('stored bytes', () => {
       });
     }
     const before = [await bytes(a), await bytes(b)];
-    await setStored(a, 0);
+    await setStored(a, 5_000_000);
     await db.pg.query('delete from public.sync_state where user_id = $1', [b]);
     const sql = await readFile(new URL('../migrations/20261224000003_storage_limits.sql', import.meta.url), 'utf8');
     await db.pg.exec(sql.slice(sql.lastIndexOf('do $$')));
@@ -499,6 +499,95 @@ describe('ways around the limits', () => {
       }
       await expect(plan({ items: items(262_144) })).rejects.toMatchObject({ code: '23514', constraint: 'plans_items_size' });
       await expect(plan({ model: 'x'.repeat(101) })).rejects.toMatchObject({ code: '23514', constraint: 'plans_model_size' });
+    });
+  });
+
+  it('new column checks do not look at rows already there', async () => {
+    const { rows } = await db.pg.query(
+      `select conname, convalidated from pg_constraint
+       where contype = 'c' and conrelid in ('public.links'::regclass, 'public.plans'::regclass)
+         and conname ~ '_(size|values)$' order by conname`);
+    expect(rows).toEqual([
+      'links_ai_meta_size', 'links_ai_meta_values', 'links_embedding_hash_size', 'links_platform_size', 'links_tags_size',
+      'plans_items_size', 'plans_items_values', 'plans_model_size',
+    ].map((conname) => ({ conname, convalidated: false })));
+  });
+});
+
+// Postgres stores 1e131071 in a few bytes but prints it as 131,072 digits, so a
+// small write could make every read of the row huge.
+describe('numbers that print far longer than they are stored', () => {
+  const BAD = ['1e131071', '-1e131071', '1e-16383', '0e-16383', '1e15', '-1e15'];
+  const SHAPES = [(n: string) => `[${n}]`, (n: string) => `[{"a": [1, {"b": [[${n}]]}]}]`];
+  const saveLink = (meta: string) =>
+    db.pg.query(
+      `insert into public.links (id, folder_id, url, normalized_url, ai_meta) values (gen_random_uuid(), auth.uid(), 'u', 'u', $1::text::jsonb)`,
+      [meta]);
+  const savePlan = (items: string) =>
+    db.pg.query(
+      `insert into public.plans (id, folder_id, title, items) values (gen_random_uuid(), auth.uid(), 'Plan', $1::text::jsonb)`, [items]);
+
+  it('are refused in ai_meta and plan items, at any depth', async () => {
+    const user = await db.addUser();
+    await db.asUser(user, async () => {
+      for (const n of BAD) {
+        for (const shape of SHAPES) {
+          const json = shape(n);
+          await expect(saveLink(json), json).rejects.toMatchObject({ code: '23514', constraint: 'links_ai_meta_values' });
+          await expect(savePlan(json), json).rejects.toMatchObject({ code: '23514', constraint: 'plans_items_values' });
+        }
+      }
+      await expect(saveLink('1e131071')).rejects.toMatchObject({ code: '23514' });
+      await saveLink('{}');
+      await expect(db.pg.query(`update public.links set ai_meta = '{"at": 1e131071}'`)).rejects.toMatchObject({ code: '23514' });
+    });
+  });
+
+  it('ordinary ai_meta and plans are accepted, and their size goes back to 0', async () => {
+    const user = await db.addUser();
+    await db.asUser(user, async () => {
+      const meta = {
+        source: 'server', model: 'm', at: Date.now(), outcome: 'suggested',
+        output: { reason: 'fits', confidence: 0.8500000000000001, tags: ['a'] },
+        suggestion: { folderId: null, newFolderPath: 'A', reason: 'fits', confidence: 1e-7 },
+      };
+      await saveLink(JSON.stringify(meta));
+      await saveLink('null');
+      await savePlan('[]');
+      await savePlan(JSON.stringify([{ id: 'a', text: 'Cook 1e131071 eggs '.repeat(500), done: false, link_ids: ['b'] }]));
+      expect((await bytes(user))!.stored).toBeGreaterThan(9_000);
+      await db.pg.query('delete from public.links');
+      await db.pg.query('delete from public.plans');
+    });
+    expect((await bytes(user))!.stored).toBe(0);
+  });
+
+  it('are measured at their stored size', async () => {
+    const { rows: sql } = await db.pg.query<{ plan: string; link: string }>(
+      `select public.bp_row_bytes('plans') as plan, public.bp_row_bytes('links') as link`);
+    const { rows } = await db.pg.query<{ plan: number; link: number }>(
+      `select ${sql[0]!.plan} as plan, ${sql[0]!.link} as link
+       from (select '[1e131071]'::jsonb as items, '[1e131071]'::jsonb as ai_meta, '' as title, '' as summary, '' as model,
+         '' as url, '' as normalized_url, '' as platform, '' as note, '' as shared_text, '' as thumbnail_url, '{}'::text[] as tags) r`);
+    expect(rows[0]!.plan).toBeLessThan(260);
+    expect(rows[0]!.link).toBeLessThan(260);
+  });
+
+  it('are refused by the functions a client can send JSON to', async () => {
+    const user = await db.addUser();
+    await db.asUser(user, async () => {
+      const id = await db.addLink(user);
+      const vector = `[${Array(768).fill(1).join(',')}]`;
+      const embed = (items: string) => db.pg.query('select public.set_link_embeddings($1::text::jsonb)', [items]);
+      const match = (filters: string | null) =>
+        db.pg.query('select id from public.match_links($1::text::extensions.vector, $2, $3::text::jsonb)', [vector, user, filters]);
+      await expect(embed(`[{"id": "${id}", "hash": [1e131071]}]`)).rejects.toMatchObject({ code: '23514' });
+      await expect(match('{"platform": [1e131071]}')).rejects.toMatchObject({ code: '23514' });
+      await embed(JSON.stringify([{ id, embedding: vector, hash: 'x' }]));
+      expect((await match('{"platform": "Link"}')).rows).toEqual([{ id }]);
+      expect((await match('{}')).rows).toEqual([{ id }]);
+      expect((await match(null)).rows).toEqual([{ id }]);
+      expect((await match('{"platform": "Other"}')).rows).toEqual([]);
     });
   });
 });

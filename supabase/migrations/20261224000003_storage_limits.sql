@@ -7,6 +7,16 @@
 -- They apply only to signed-in users (auth.uid() is set), not to the service
 -- role or SQL run by the owner. Refusals: BP001 (full), BP002 (too many changes).
 
+-- A save locks its own table and then sync_state, so take the locks in that order
+-- too, or a save during the deploy could deadlock with it. Inside a do block
+-- because a bare lock table fails when the file isn't run in a transaction block.
+-- Reads wait as well until the migration is done: the constraints below need that.
+do $$
+begin
+  lock table public.folders, public.links, public.plans in access exclusive mode;
+end;
+$$;
+
 alter table public.sync_state
   add column change_day date,
   add column change_count integer not null default 0,
@@ -14,9 +24,10 @@ alter table public.sync_state
   add column stored_bytes bigint not null default 0;
 
 -- ---------------------------------------------------------------- row size
--- The SQL that measures one row: its free text plus 200 bytes for the rest.
--- Text length and not pg_column_size, which shrinks once a value is compressed
--- on disk, so adding a row and removing it again would not cancel out.
+-- The SQL that measures one row: its free text and JSON plus 200 bytes for the rest.
+-- Not pg_column_size of the stored value, which shrinks once it is compressed on
+-- disk, so adding a row and removing it again would not cancel out. JSON is
+-- rebuilt to undo that, and never turned into text (see bp_json_numbers_ok).
 -- Leaves out embeddings (system data) and anything an edit can't make bigger.
 create function public.bp_row_bytes(p_table text)
 returns text
@@ -24,11 +35,13 @@ language sql
 immutable
 set search_path = ''
 as $$
-  select 'octet_length(concat(' || case p_table
-    when 'folders' then 'name, color'
-    when 'links' then 'url, normalized_url, platform, title, note, shared_text, thumbnail_url, tags, ai_meta'
-    when 'plans' then 'title, summary, items, model'
-  end || ')) + 200';
+  select '200 + ' || case p_table
+    when 'folders' then 'octet_length(concat(name, color))'
+    when 'links' then 'octet_length(concat(url, normalized_url, platform, title, note, shared_text, thumbnail_url, tags))
+      + pg_catalog.pg_column_size(pg_catalog.jsonb_build_array(ai_meta))'
+    when 'plans' then 'octet_length(concat(title, summary, model))
+      + pg_catalog.pg_column_size(pg_catalog.jsonb_build_array(items))'
+  end;
 $$;
 revoke all on function public.bp_row_bytes(text) from public, anon, authenticated;
 
@@ -260,24 +273,107 @@ create trigger plans_touch_delete after delete on public.plans
   referencing old table as old_rows
   for each statement execute function public.bp_touch_deleted();
 
--- ---------------------------------------------------------------- column sizes
+-- ---------------------------------------------------------------- JSON numbers
+-- False when any number in the JSON is 1e15 or more, or has over 40 decimals.
+-- Postgres stores 1e131071 in a few bytes but prints it as 131,072 digits, so a
+-- small write could make every read of the row use gigabytes. The app only stores
+-- times in ms and a 0 to 1 confidence. Never converts to text, for the same reason.
+create function public.bp_json_numbers_ok(p_json jsonb)
+returns boolean
+language plpgsql
+immutable
+set search_path = ''
+as $$
+begin
+  return not exists (
+    select 1
+    from pg_catalog.jsonb_path_query(p_json, 'strict $.** ? (@.type() == "number")') as n (v)
+    where pg_catalog.abs(n.v::numeric) >= 1e15 or pg_catalog.scale(n.v::numeric) > 40
+  );
+end;
+$$;
+-- Signed-in users need it: check constraints run as the caller.
+revoke all on function public.bp_json_numbers_ok(jsonb) from public, anon;
+grant execute on function public.bp_json_numbers_ok(jsonb) to authenticated, service_role;
+
+-- These two turn parts of the caller's JSON into text, so they check it first.
+create or replace function public.set_link_embeddings(items jsonb)
+returns integer
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  if not public.bp_json_numbers_ok(items) then
+    raise exception using errcode = '23514', message = 'A number in items is out of range.';
+  end if;
+  update public.links l
+  set embedding = (x->>'embedding')::extensions.vector(768),
+      embedding_hash = x->>'hash'
+  from jsonb_array_elements(items) as x
+  where l.id = (x->>'id')::uuid
+    and l.user_id = (select auth.uid());
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+create or replace function public.match_links(
+  query_embedding extensions.vector(768),
+  match_user uuid,
+  filters jsonb default '{}'::jsonb,
+  match_count integer default 30
+)
+returns table (id uuid, similarity double precision)
+language plpgsql
+stable
+security invoker
+set search_path = ''
+as $$
+begin
+  if not public.bp_json_numbers_ok(filters) then
+    raise exception using errcode = '23514', message = 'A number in filters is out of range.';
+  end if;
+  return query
+  select l.id, 1 - (l.embedding operator(extensions.<=>) query_embedding)
+  from public.links l
+  where l.user_id = match_user
+    and match_user = (select auth.uid())
+    and l.deleted_at is null
+    and l.embedding is not null
+    and (filters->>'platform' is null or l.platform = filters->>'platform')
+    and (filters->>'after' is null or l.created_at >= (filters->>'after')::timestamptz)
+    and (filters->>'before' is null or l.created_at < (filters->>'before')::timestamptz)
+  order by l.embedding operator(extensions.<=>) query_embedding
+  limit least(greatest(coalesce(match_count, 30), 1), 100);
+end;
+$$;
+
+-- ---------------------------------------------------------------- column rules
 -- Not valid: only new writes are checked, so an existing row can't block the deploy.
+-- Postgres checks these in name order, so _size stops a huge value before _values
+-- has to walk through it.
 alter table public.links
   add constraint links_tags_size
     check (cardinality(tags) <= 50 and char_length(array_to_string(tags, '')) <= 2000) not valid,
   add constraint links_ai_meta_size check (pg_column_size(ai_meta) <= 8192) not valid,
+  add constraint links_ai_meta_values check (public.bp_json_numbers_ok(ai_meta)) not valid,
   add constraint links_platform_size check (char_length(platform) <= 100) not valid,
   add constraint links_embedding_hash_size check (char_length(embedding_hash) <= 100) not valid;
 
 alter table public.plans
   add constraint plans_items_size check (pg_column_size(items) <= 262144) not valid,
+  add constraint plans_items_values check (public.bp_json_numbers_ok(items)) not valid,
   add constraint plans_model_size check (char_length(model) <= 100) not valid;
 
 -- ---------------------------------------------------------------- existing accounts
 -- Last, with the triggers in place and writes held off, so no save made during
--- the deploy is missed.
+-- the deploy is missed. Overwrites, so it is right whatever was there before.
 do $$
 begin
+  -- Already held when the whole file runs in one transaction.
   lock table public.folders, public.links, public.plans in share row exclusive mode;
   execute format(
     'insert into public.sync_state as s (user_id, stored_bytes)
