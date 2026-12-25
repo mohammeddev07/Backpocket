@@ -23,6 +23,8 @@ interface Charge {
   granted: number;
   reason: string | null;
   retry_at: string | null;
+  day: string | null;
+  new_account: boolean | null;
 }
 interface Ask {
   kind?: string;
@@ -34,7 +36,7 @@ interface Ask {
   now?: Date | null;
 }
 
-async function charge(user: string, o: Ask = {}) {
+async function reply(user: string, o: Ask = {}): Promise<Charge> {
   const { rows } = await db.asService(() =>
     db.pg.query<{ r: Charge }>('select public.ai_charge($1, $2, $3, $4, $5, $6, $7, $8) as r', [
       user, o.kind ?? 'model', o.units ?? 1, o.neurons ?? 1, o.pool ?? 'live', o.retry ?? false,
@@ -43,6 +45,11 @@ async function charge(user: string, o: Ask = {}) {
   );
   const r = rows[0]!.r;
   return { ...r, retry_at: r.retry_at && new Date(r.retry_at).toISOString() };
+}
+
+async function charge(user: string, o: Ask = {}) {
+  const { granted, reason, retry_at } = await reply(user, o);
+  return { granted, reason, retry_at };
 }
 
 const OK = { granted: 1, reason: null, retry_at: null };
@@ -258,68 +265,135 @@ describe('the daily budget', () => {
     expect(await charge(user, { kind: 'search' })).toMatchObject({ reason: 'service_daily' });
   });
 
+  const settle = (pool: string, delta: number, day: string | null, fresh = false) =>
+    db.asService(() => db.pg.query('select public.ai_settle($1, $2, $3, $4)', [pool, delta, day, fresh]));
+
   it('ai_settle corrects the total', async () => {
     const user = await person();
-    const settle = (pool: string, delta: number) =>
-      db.asService(() => db.pg.query('select public.ai_settle($1, $2)', [pool, delta]));
-    await charge(user, { neurons: 6000, now: null });
-    expect(await charge(user, { now: null })).toMatchObject({ reason: 'service_daily' });
-    await settle('live', -10.5);
-    await settle('batch', 3);
+    expect(await reply(user, { neurons: 6000 })).toEqual({ ...OK, day: '2026-03-10', new_account: false });
+    expect(await reply(user)).toEqual({ ...refused('service_daily', MIDNIGHT), day: '2026-03-10', new_account: false });
+    await settle('live', -10.5, '2026-03-10');
+    await settle('batch', 3, '2026-03-10', true);
     expect(await spent()).toEqual({ live: 5989.5, batch: 3, new_accounts: 0 });
-    expect(await charge(user, { neurons: 10.5, now: null })).toEqual(OK);
-    for (const [pool, delta] of [['other', 1], ['live', NaN], ['live', Infinity]] as const) {
-      await expect(settle(pool, delta)).rejects.toMatchObject({ code: '22023' });
+    expect(await charge(user, { neurons: 10.5 })).toEqual(OK);
+    for (const [pool, delta, day] of [
+      ['other', 1, '2026-03-10'], ['live', NaN, '2026-03-10'], ['live', Infinity, '2026-03-10'], ['live', 1, null],
+    ] as const) {
+      await expect(settle(pool, delta, day)).rejects.toMatchObject({ code: '22023' });
     }
+  });
+
+  it("ai_settle corrects the day that was charged and the new accounts' share", async () => {
+    const [a, b] = [await person(after(-3600).toISOString()), await person(after(-3600).toISOString())];
+    const late = new Date('2026-03-10T23:59:59Z');
+    const { day, new_account } = await reply(a, { neurons: 1500, now: late });
+    expect({ day, new_account }).toEqual({ day: '2026-03-10', new_account: true });
+    expect(await charge(b, { now: late })).toEqual(refused('service_daily', MIDNIGHT));
+    // The answer comes after midnight.
+    await settle('live', -100, day, new_account!);
+    expect(await spent()).toEqual({ live: 1400, batch: 0, new_accounts: 1400 });
+    expect((await db.pg.query('select distinct day::text from public.ai_budget')).rows).toEqual([{ day: '2026-03-10' }]);
+    expect(await charge(b, { neurons: 100, now: late })).toEqual(OK);
   });
 });
 
 describe('the breaker', () => {
-  const allow = async () =>
-    (await db.asService(() => db.pg.query<{ ok: boolean }>('select public.ai_breaker_allow() as ok'))).rows[0]!.ok;
+  let user: string;
+  beforeEach(async () => {
+    user = await person();
+  });
+  const call = (o: Ask = {}) => charge(user, { kind: 'search', now: null, ...o });
   const note = (ok: boolean) => db.asService(() => db.pg.query('select public.ai_breaker_note($1)', [ok]));
+  const fail = async (times: number) => {
+    for (let i = 0; i < times; i++) await note(false);
+  };
   const row = async () =>
-    (await db.pg.query<{ failures: number; wait: number | null }>(
-      `select failures, extract(epoch from open_until - clock_timestamp())::float as wait from public.ai_breaker`)).rows[0];
-  const pass5Minutes = () => db.pg.query(`update public.ai_breaker set open_until = open_until - interval '5 minutes'`);
+    (await db.pg.query<{ failures: number; testing: boolean; open_until: Date | null; wait: number | null; version: string }>(
+      `select failures, testing, open_until, extract(epoch from open_until - clock_timestamp())::float as wait,
+         xmin::text as version from public.ai_breaker`)).rows[0];
+  const pass = (minutes: number) =>
+    db.pg.query(`update public.ai_breaker set open_until = open_until - make_interval(mins => $1)`, [minutes]);
+  const PAUSED = { granted: 0, reason: 'paused' };
 
-  it('five failures open the breaker for 5 minutes, then one caller may test; success closes it', async () => {
-    expect(await allow()).toBe(true);
-    for (let i = 0; i < 4; i++) await note(false);
-    expect(await allow()).toBe(true);
-    await note(false);
-    expect(await allow()).toBe(false);
-    const { wait } = (await row())!;
+  it('five failures pause every call for 5 minutes, then one caller may test; success closes it', async () => {
+    await fail(4);
+    expect(await call()).toEqual(OK);
+    await fail(1);
+    const { wait, open_until } = (await row())!;
     expect(wait).toBeGreaterThan(290);
     expect(wait).toBeLessThanOrEqual(300);
+    const before = [await usage(user), await spent()];
+    for (const o of [{}, { kind: 'model' }, { kind: 'embed', units: 9 }, { pool: 'batch' }, { retry: true }]) {
+      expect(await call(o)).toEqual({ ...PAUSED, retry_at: open_until!.toISOString() });
+    }
+    expect([await usage(user), await spent()]).toEqual(before);
 
-    await pass5Minutes();
-    expect([await allow(), await allow()]).toEqual([true, false]);
+    await pass(5);
+    expect(await call()).toEqual(OK);
+    expect(await call()).toMatchObject(PAUSED);
     // The test fails: closed to everyone for another 5 minutes.
-    await note(false);
-    expect(await allow()).toBe(false);
+    await fail(1);
+    expect((await row())!.wait).toBeGreaterThan(290);
+    expect(await call()).toMatchObject(PAUSED);
 
-    await pass5Minutes();
-    expect(await allow()).toBe(true);
+    await pass(5);
+    expect(await call()).toEqual(OK);
     await note(true);
-    expect([await allow(), await allow()]).toEqual([true, true]);
-    expect(await row()).toEqual({ failures: 0, wait: null });
+    expect([await call(), await call()]).toEqual([OK, OK]);
+    expect(await row()).toMatchObject({ failures: 0, testing: false, open_until: null });
   });
 
-  it('a success in between starts the count again, and success alone writes nothing', async () => {
+  it('a test caller that never reports back blocks others for 5 minutes only', async () => {
+    await fail(5);
+    await pass(5);
+    expect(await call()).toEqual(OK);
+    await pass(4);
+    expect(await call()).toMatchObject(PAUSED);
+    await pass(1);
+    expect([await call(), await call()]).toMatchObject([OK, PAUSED]);
+  });
+
+  it('a call refused by a limit neither takes the test slot nor hears about the pause', async () => {
+    await fail(5);
+    expect(await call({ neurons: 6001 })).toMatchObject({ reason: 'service_daily' });
+    await pass(5);
+    const before = await row();
+    expect(await call({ neurons: 6001 })).toMatchObject({ reason: 'service_daily' });
+    expect(await call({ limits: { searchesPerDay: 0 } })).toMatchObject({ reason: 'user_daily' });
+    expect(await charge(await db.addUser(), { now: null })).toMatchObject({ reason: 'not_agreed' });
+    expect((await row())!.version).toBe(before!.version);
+    expect(await call()).toEqual(OK);
+  });
+
+  it('a late success does not end the pause, before or after it runs out', async () => {
+    await fail(5);
     await note(true);
-    expect(await row()).toBeUndefined();
-    for (let i = 0; i < 4; i++) await note(false);
+    expect(await call()).toMatchObject(PAUSED);
+    await pass(5);
     await note(true);
-    for (let i = 0; i < 4; i++) await note(false);
-    expect(await allow()).toBe(true);
+    expect([await call(), await call()]).toMatchObject([OK, PAUSED]);
   });
 
   it('a late failure does not make the pause longer', async () => {
-    for (let i = 0; i < 5; i++) await note(false);
-    await db.pg.query(`update public.ai_breaker set open_until = open_until - interval '4 minutes'`);
-    await note(false);
+    await fail(5);
+    await pass(4);
+    await fail(1);
     expect((await row())!.wait).toBeLessThanOrEqual(60);
+    await pass(1);
+    await fail(1);
+    expect(await call()).toEqual(OK);
+  });
+
+  it('a success in between starts the count again, and writes only if there is something to reset', async () => {
+    await note(true);
+    expect(await row()).toBeUndefined();
+    await fail(4);
+    await note(true);
+    const { version } = (await row())!;
+    await note(true);
+    expect((await row())!.version).toBe(version);
+    await fail(4);
+    expect(await call()).toEqual(OK);
   });
 });
 
@@ -482,8 +556,7 @@ describe('the owner and everyone else', () => {
       ...['ai_usage', 'ai_budget', 'ai_breaker'].flatMap((t) => [`select * from public.${t}`, `delete from public.${t}`]),
       `insert into public.ai_usage (user_id) values ('${user}')`,
       `select public.ai_charge('${user}', 'model', 1, 1, 'live', false, null)`,
-      `select public.ai_settle('live', -1000)`,
-      'select public.ai_breaker_allow()',
+      `select public.ai_settle('live', -1000, '2026-03-10', false)`,
       'select public.ai_breaker_note(true)',
       'select public.ai_status()',
       'select public.bp_run_jobs()',

@@ -1,9 +1,9 @@
 -- Shared AI, step 3: how much AI each person and everyone together may use, a
 -- pause when Cloudflare is down, and the schedule. Days are UTC.
 --
--- Lock order: the person's ai_usage row, then the budget lock, then one ai_budget
--- row. ai_settle takes only the last and the breaker only its own row, so none of
--- these can deadlock with each other.
+-- Lock order: the person's ai_usage row, the budget lock, the ai_breaker row (only
+-- to hand out a test call), one ai_budget row. ai_settle takes only an ai_budget row
+-- and ai_breaker_note only the ai_breaker row, so none of these can deadlock.
 
 -- ---------------------------------------------------------------- tables
 create table public.ai_usage (
@@ -34,7 +34,10 @@ create table public.ai_budget (
 create table public.ai_breaker (
   id          boolean primary key default true check (id),
   failures    integer not null default 0,
-  open_until  timestamptz
+  -- Null: calls go through. Otherwise nobody may call before this time.
+  open_until  timestamptz,
+  -- A test call is under way. If it never reports back, another may start at open_until.
+  testing     boolean not null default false
 );
 
 alter table public.ai_usage enable row level security;
@@ -46,7 +49,10 @@ grant select, insert, update, delete on public.ai_usage, public.ai_budget, publi
 -- ---------------------------------------------------------------- limits
 -- Call before every request to Cloudflare. p_neurons is the estimate for all
 -- p_units. Only an embed may ask for more than one unit, and it may be granted
--- fewer: then reason and retry_at are about the rest, so go by granted.
+-- fewer: then reason and retry_at are about the rest, so go by granted. Reasons:
+-- user_rate, user_daily, service_daily, not_agreed, and paused while Cloudflare is
+-- down. Report every granted call with ai_breaker_note, and pass day and new_account
+-- on to ai_settle.
 -- p_limits is SHARED_AI.limits from _shared/config.ts. Keys, all optional:
 -- modelPerDay, modelBurst, modelRefillSeconds, searchesPerDay, embedsPerDay,
 -- newAccountModelPerDay, newAccountLiveShare, liveNeurons, batchNeurons,
@@ -86,6 +92,8 @@ declare
   v_live numeric;
   v_batch numeric;
   v_new_accounts numeric;
+  v_open_until timestamptz;
+  v_reply jsonb := '{"granted": 0, "reason": null, "retry_at": null, "day": null, "new_account": null}';
 begin
   -- "is not true" also catches nulls. NaN counts as larger than any number.
   if (p_kind in ('model', 'search', 'embed') and p_pool in ('live', 'batch')
@@ -107,7 +115,7 @@ begin
   from public.user_ai a
   where a.user_id = p_user and a.ai_enabled;
   if not found or v_usage.user_id is null then
-    return jsonb_build_object('granted', 0, 'reason', 'not_agreed', 'retry_at', null);
+    return v_reply || '{"reason": "not_agreed"}';
   end if;
 
   -- Read the clock only now: waiting for the lock may have crossed midnight. A
@@ -119,6 +127,7 @@ begin
     secs => 3600 * coalesce((p_limits->>'batchLeftoverHourUtc')::double precision, 20)));
   -- An unknown age counts as new.
   v_new := coalesce(v_created > v_now - interval '24 hours', true);
+  v_reply := v_reply || jsonb_build_object('day', v_day, 'new_account', v_new);
 
   if v_usage.day < v_day then
     v_usage.day := v_day;
@@ -142,14 +151,14 @@ begin
     end;
     v_granted := least(p_units, v_left);
     if v_granted <= 0 then
-      return jsonb_build_object('granted', 0, 'reason', 'user_daily', 'retry_at', v_midnight);
+      return v_reply || jsonb_build_object('reason', 'user_daily', 'retry_at', v_midnight);
     end if;
     v_neurons := p_neurons * v_granted / p_units;
 
     if p_kind = 'model' then
       -- The tiny allowance is for rounding, so a call at retry_at always passes.
       if v_usage.tokens < 1 - 1e-6 then
-        return jsonb_build_object('granted', 0, 'reason', 'user_rate',
+        return v_reply || jsonb_build_object('reason', 'user_rate',
           'retry_at', v_now + make_interval(secs => (1 - v_usage.tokens) * v_refill));
       end if;
       v_usage.tokens := greatest(0, v_usage.tokens - 1);
@@ -176,12 +185,29 @@ begin
          > v_live_max * coalesce((p_limits->>'newAccountLiveShare')::numeric, 0.25))
      or (p_pool = 'batch' and v_batch + v_neurons > v_batch_max
          and v_now < v_leftover) then
-    return jsonb_build_object('granted', 0, 'reason', 'service_daily', 'retry_at',
+    return v_reply || jsonb_build_object('reason', 'service_daily', 'retry_at',
       case when p_pool = 'batch' and v_now < v_leftover and v_live + v_batch < v_live_max + v_batch_max
         then v_leftover else v_midnight end);
   end if;
 
-  -- Nothing was written until here, so a refusal costs nothing.
+  -- Last, so a test call is only handed out together with a grant.
+  select b.open_until into v_open_until from public.ai_breaker b;
+  if v_open_until <= v_now then
+    update public.ai_breaker b
+    set testing = true, open_until = v_now + interval '5 minutes'
+    where b.open_until <= v_now;
+    if found then
+      v_open_until := null;
+    else
+      -- A report came in between.
+      select b.open_until into v_open_until from public.ai_breaker b;
+    end if;
+  end if;
+  if v_open_until is not null then
+    return v_reply || jsonb_build_object('reason', 'paused', 'retry_at', v_open_until);
+  end if;
+
+  -- Nothing was charged until here, so a refusal costs nothing.
   if v_counted then
     update public.ai_usage u
     set day = v_usage.day, model_calls = v_usage.model_calls, searches = v_usage.searches,
@@ -198,16 +224,16 @@ begin
     batch = b.batch + excluded.batch,
     new_accounts = b.new_accounts + excluded.new_accounts;
 
-  return jsonb_build_object(
+  return v_reply || jsonb_build_object(
     'granted', v_granted,
     'reason', case when v_granted < p_units then 'user_daily' end,
     'retry_at', case when v_granted < p_units then v_midnight end);
 end;
 $$;
 
--- p_delta is what the call really cost minus what was charged. Never refuses: the
--- neurons are already spent. new_accounts keeps the estimate.
-create function public.ai_settle(p_pool text, p_delta numeric)
+-- p_delta is what the call really cost minus what was charged; p_day and
+-- p_new_account come from ai_charge's reply. Never refuses: the neurons are spent.
+create function public.ai_settle(p_pool text, p_delta numeric, p_day date, p_new_account boolean)
 returns void
 language plpgsql
 security invoker
@@ -215,39 +241,24 @@ set search_path = ''
 as $$
 begin
   -- One NaN would make the day's sum NaN and stop all AI until midnight.
-  if (p_pool in ('live', 'batch') and p_delta > -1e9 and p_delta < 1e9) is not true then
-    raise exception using errcode = '22023', message = 'Unknown pool, or a number out of range.';
+  if (p_pool in ('live', 'batch') and p_delta > -1e9 and p_delta < 1e9 and isfinite(p_day)) is not true then
+    raise exception using errcode = '22023', message = 'Unknown pool, no day, or a number out of range.';
   end if;
-  insert into public.ai_budget as b (day, shard, live, batch)
-  values ((clock_timestamp() at time zone 'UTC')::date, floor(random() * 16)::smallint,
+  insert into public.ai_budget as b (day, shard, live, batch, new_accounts)
+  values (p_day, floor(random() * 16)::smallint,
           case when p_pool = 'live' then p_delta else 0 end,
-          case when p_pool = 'batch' then p_delta else 0 end)
+          case when p_pool = 'batch' then p_delta else 0 end,
+          case when p_pool = 'live' and p_new_account then p_delta else 0 end)
   on conflict (day, shard) do update set
     live = b.live + excluded.live,
-    batch = b.batch + excluded.batch;
+    batch = b.batch + excluded.batch,
+    new_accounts = b.new_accounts + excluded.new_accounts;
 end;
 $$;
 
 -- ---------------------------------------------------------------- breaker
-create function public.ai_breaker_allow()
-returns boolean
-language plpgsql
-security invoker
-set search_path = ''
-as $$
-begin
-  if not exists (select 1 from public.ai_breaker b where b.open_until is not null) then
-    return true;
-  end if;
-  -- The pause is over: whoever moves it on makes the test call. If that caller
-  -- never reports back, someone else may try in 5 minutes.
-  update public.ai_breaker b
-  set open_until = clock_timestamp() + interval '5 minutes'
-  where b.open_until <= clock_timestamp();
-  return found;
-end;
-$$;
-
+-- Whether Cloudflare answered a call. Five failures in a row pause all calls for 5
+-- minutes, then ai_charge lets one test call through.
 create function public.ai_breaker_note(p_ok boolean)
 returns void
 language plpgsql
@@ -256,19 +267,22 @@ set search_path = ''
 as $$
 begin
   if p_ok then
+    -- During a pause only the test call counts: a success now is from a call that
+    -- started before it.
     update public.ai_breaker b
-    set failures = 0, open_until = null
-    where b.failures > 0 or b.open_until is not null;
+    set failures = 0, open_until = null, testing = false
+    where b.testing or (b.open_until is null and b.failures > 0);
     return;
   end if;
   insert into public.ai_breaker as b (failures) values (1)
   on conflict (id) do update set
     failures = b.failures + 1,
     open_until = case
-      -- Calls that were already on their way don't make the pause longer.
-      when b.open_until > clock_timestamp() then b.open_until
-      when b.failures + 1 >= 5 then clock_timestamp() + interval '5 minutes'
-    end;
+      -- Calls that started before the pause don't make it longer.
+      when b.open_until is not null and not b.testing then b.open_until
+      when b.testing or b.failures + 1 >= 5 then clock_timestamp() + interval '5 minutes'
+    end,
+    testing = false;
 end;
 $$;
 
@@ -313,7 +327,14 @@ declare
 begin
   if extract(minute from v_now at time zone 'UTC') = 0 then
     delete from public.ai_budget b where b.day < (v_now at time zone 'UTC')::date - 30;
-    delete from public.ai_jobs j where j.failed_at < v_now - interval '30 days';
+    -- Locked in id order like everywhere else, and never waiting for a worker.
+    with old as materialized (
+      select j.id from public.ai_jobs j
+      where j.failed_at < v_now - interval '30 days'
+      order by j.id
+      for update skip locked
+    )
+    delete from public.ai_jobs j using old where j.id = old.id;
   end if;
 
   -- 30 seconds, because the app usually runs its own new jobs right away.
@@ -353,16 +374,14 @@ $$;
 
 revoke all on function
   public.ai_charge(uuid, text, integer, numeric, text, boolean, jsonb, timestamptz),
-  public.ai_settle(text, numeric),
-  public.ai_breaker_allow(),
+  public.ai_settle(text, numeric, date, boolean),
   public.ai_breaker_note(boolean),
   public.ai_status(),
   public.bp_run_jobs(timestamptz)
 from public, anon, authenticated;
 grant execute on function
   public.ai_charge(uuid, text, integer, numeric, text, boolean, jsonb, timestamptz),
-  public.ai_settle(text, numeric),
-  public.ai_breaker_allow(),
+  public.ai_settle(text, numeric, date, boolean),
   public.ai_breaker_note(boolean),
   public.ai_status(),
   public.bp_run_jobs(timestamptz)
