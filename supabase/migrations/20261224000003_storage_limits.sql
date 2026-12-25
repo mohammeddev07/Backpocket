@@ -1,20 +1,45 @@
 -- How much one account can store and change. A signed-in user can call the API
 -- with a script, so the limits live here and not in the app:
 --  * live rows: 10,000 links, 500 folders, 200 plans; twice that with deleted ones
---  * 50,000 inserted or updated rows per UTC day, all kinds together
+--  * 30 MB stored
+--  * per UTC day: 50,000 inserted or updated rows and 100 MB written, all kinds together
 --  * a size limit on every column that had none
 -- They apply only to signed-in users (auth.uid() is set), not to the service
 -- role or SQL run by the owner. Refusals: BP001 (full), BP002 (too many changes).
 
 alter table public.sync_state
   add column change_day date,
-  add column change_count integer not null default 0;
+  add column change_count integer not null default 0,
+  add column change_bytes bigint not null default 0,
+  add column stored_bytes bigint not null default 0;
 
--- ---------------------------------------------------------------- daily counter
--- p_counts: rows written per user in p_users. p_changed: the users whose other
--- devices need to hear about it, the only ones whose changed_at moves.
+-- ---------------------------------------------------------------- row size
+-- The SQL that measures one row: its free text plus 200 bytes for the rest.
+-- Text length and not pg_column_size, which shrinks once a value is compressed
+-- on disk, so adding a row and removing it again would not cancel out.
+-- Leaves out embeddings (system data) and anything an edit can't make bigger.
+create function public.bp_row_bytes(p_table text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select 'octet_length(concat(' || case p_table
+    when 'folders' then 'name, color'
+    when 'links' then 'url, normalized_url, platform, title, note, shared_text, thumbnail_url, tags, ai_meta'
+    when 'plans' then 'title, summary, items, model'
+  end || ')) + 200';
+$$;
+revoke all on function public.bp_row_bytes(text) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------- counters
+-- One entry per user in p_users, p_rows (rows written), p_written (their size)
+-- and p_growth (change in stored size). p_changed: the users whose other devices
+-- need to hear about it, the only ones whose changed_at moves.
 -- Security definer so clients cannot write sync_state themselves.
-create function public.bp_record_changes(p_users uuid[], p_counts integer[], p_changed uuid[])
+create function public.bp_record_changes(
+  p_users uuid[], p_rows integer[], p_written bigint[], p_growth bigint[], p_changed uuid[]
+)
 returns void
 language plpgsql
 security definer
@@ -22,33 +47,51 @@ set search_path = ''
 as $$
 declare
   v_limited boolean := auth.uid() is not null;
+  v_too_many boolean;
+  v_full boolean;
 begin
   -- Always in user id order, so two writes covering the same accounts cannot deadlock.
-  insert into public.sync_state as s (user_id, changed_at, change_day, change_count)
+  insert into public.sync_state as s (user_id, changed_at, change_day, change_count, change_bytes, stored_bytes)
   select c.user_id, clock_timestamp(), (clock_timestamp() at time zone 'UTC')::date,
-         case when v_limited then c.n else 0 end
-  from unnest(p_users, p_counts) as c (user_id, n)
-  where v_limited or c.user_id = any (p_changed)
+         -- Every write can send a signal, so even a one-row write costs 10.
+         case when v_limited then greatest(c.n, 10) else 0 end,
+         case when v_limited then c.written else 0 end,
+         c.growth
+  from unnest(p_users, p_rows, p_written, p_growth) as c (user_id, n, written, growth)
+  where v_limited or c.growth <> 0 or c.user_id = any (p_changed)
   order by c.user_id
   on conflict (user_id) do update set
     changed_at = case when excluded.user_id = any (p_changed) then excluded.changed_at else s.changed_at end,
     -- A write that waited on the lock past midnight must not bring the old day back.
     change_day = greatest(s.change_day, excluded.change_day),
     change_count = excluded.change_count
-      + case when s.change_day >= excluded.change_day then s.change_count else 0 end;
+      + case when s.change_day >= excluded.change_day then s.change_count else 0 end,
+    change_bytes = excluded.change_bytes
+      + case when s.change_day >= excluded.change_day then s.change_bytes else 0 end,
+    stored_bytes = greatest(0, s.stored_bytes + excluded.stored_bytes);
 
-  if v_limited and exists (
-    select 1 from public.sync_state s where s.user_id = any (p_users) and s.change_count > 50000
-  ) then
+  if not v_limited then
+    return;
+  end if;
+  select bool_or(s.change_count > 50000 or s.change_bytes > 104857600),
+         -- Only growing is refused, so a full account can still delete and edit down.
+         bool_or(c.growth > 0 and s.stored_bytes > 31457280)
+    into v_too_many, v_full
+  from unnest(p_users, p_growth) as c (user_id, growth)
+  join public.sync_state s on s.user_id = c.user_id;
+  if v_too_many then
     raise exception using errcode = 'BP002', message = 'Too many changes today. Syncing will continue tomorrow.';
+  end if;
+  if v_full then
+    raise exception using errcode = 'BP001', message = 'Your account is full. Delete some saves to make room.';
   end if;
 end;
 $$;
-revoke all on function public.bp_record_changes(uuid[], integer[], uuid[]) from public, anon, authenticated;
+revoke all on function public.bp_record_changes(uuid[], integer[], bigint[], bigint[], uuid[]) from public, anon, authenticated;
 
 -- ---------------------------------------------------------------- signal
 -- Only broadcasts now: bp_record_changes moves changed_at in the same upsert as
--- the counter.
+-- the counters.
 create or replace function public.bp_signal_users(p_users uuid[])
 returns void
 language plpgsql
@@ -63,7 +106,7 @@ begin
     begin
       perform realtime.send('{}'::jsonb, 'changed', 'sync:' || v_user::text, true);
     exception when others then
-      null;
+      raise warning 'sync signal failed: %', sqlerrm;
     end;
   end loop;
 end;
@@ -78,21 +121,32 @@ set search_path = ''
 as $$
 declare
   v_users uuid[];
-  v_counts integer[];
+  v_rows integer[];
+  v_bytes bigint[];
   v_limit integer;
   v_total integer;
   v_live integer := 0;
 begin
-  select array_agg(t.user_id), array_agg(t.n) into v_users, v_counts
-  from (select n.user_id, count(*)::integer as n from new_rows n group by n.user_id) t;
+  execute format(
+    'select array_agg(t.user_id), array_agg(t.n), array_agg(t.bytes)
+     from (select user_id, count(*)::integer as n, sum(%s)::bigint as bytes from new_rows group by user_id) t',
+    public.bp_row_bytes(tg_table_name)
+  ) into v_users, v_rows, v_bytes;
   -- An upsert whose rows all exist still fires this, with no rows.
   if v_users is null then
     return null;
   end if;
 
+  -- An Inbox's id is its owner's user id, so taking it would block their Inbox.
+  if tg_table_name = 'folders' and auth.uid() is not null and exists (
+    select 1 from new_rows n join auth.users u on u.id = n.id where n.id <> auth.uid()
+  ) then
+    raise exception using errcode = '42501', message = 'You do not have access to this folder.';
+  end if;
+
   -- Before counting: this locks the user's sync_state row until commit, so two
   -- pushes at once cannot both see room for the last row.
-  perform public.bp_record_changes(v_users, v_counts, v_users);
+  perform public.bp_record_changes(v_users, v_rows, v_bytes, v_bytes, v_users);
 
   -- RLS only lets a signed-in user insert their own rows.
   if auth.uid() is not null then
@@ -126,27 +180,85 @@ set search_path = ''
 as $$
 declare
   v_users uuid[];
-  v_counts integer[];
+  v_rows integer[];
+  v_written bigint[];
+  v_growth bigint[];
   v_changed uuid[];
 begin
-  select array_agg(t.user_id), array_agg(t.n), array_agg(t.user_id) filter (where t.changed)
-    into v_users, v_counts, v_changed
-  from (
-    select n.user_id, count(*)::integer as n, bool_or(n.synced_at is distinct from o.synced_at) as changed
-    from new_rows n
-    -- Left, so a row whose id was changed is still counted.
-    left join old_rows o on o.id = n.id
-    group by n.user_id
-  ) t;
+  -- Full join, so a row whose id was changed is still counted on both sides.
+  execute format(
+    'select array_agg(t.user_id), array_agg(t.n), array_agg(t.written), array_agg(t.growth),
+            array_agg(t.user_id) filter (where t.changed)
+     from (
+       select coalesce(n.user_id, o.user_id) as user_id,
+              count(n.id)::integer as n,
+              coalesce(sum(n.bytes), 0)::bigint as written,
+              (coalesce(sum(n.bytes), 0) - coalesce(sum(o.bytes), 0))::bigint as growth,
+              bool_or(n.synced_at is distinct from o.synced_at) as changed
+       from (select id, user_id, synced_at, %1$s as bytes from new_rows) n
+       full join (select id, user_id, synced_at, %1$s as bytes from old_rows) o on o.id = n.id
+       group by 1
+     ) t',
+    public.bp_row_bytes(tg_table_name)
+  ) into v_users, v_rows, v_written, v_growth, v_changed;
   if v_users is null then
     return null;
   end if;
 
-  perform public.bp_record_changes(v_users, v_counts, v_changed);
+  -- Same check as on insert: an update can change a folder's id too.
+  if tg_table_name = 'folders' and auth.uid() is not null and exists (
+    select 1 from new_rows n join auth.users u on u.id = n.id where n.id <> auth.uid()
+  ) then
+    raise exception using errcode = '42501', message = 'You do not have access to this folder.';
+  end if;
+
+  perform public.bp_record_changes(v_users, v_rows, v_written, v_growth, v_changed);
   perform public.bp_signal_users(v_changed);
   return null;
 end;
 $$;
+
+-- Deleting for good frees the space. Only ever updates sync_state: when a whole
+-- account is deleted its row may already be gone and must not come back.
+create function public.bp_touch_deleted()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_users uuid[];
+  v_bytes bigint[];
+begin
+  execute format(
+    'select array_agg(t.user_id), array_agg(t.bytes)
+     from (select user_id, sum(%s)::bigint as bytes from old_rows group by user_id) t',
+    public.bp_row_bytes(tg_table_name)
+  ) into v_users, v_bytes;
+  if v_users is null then
+    return null;
+  end if;
+
+  -- Locked in the same order as bp_record_changes.
+  perform 1 from public.sync_state s where s.user_id = any (v_users) order by s.user_id for update;
+  update public.sync_state s
+  set stored_bytes = greatest(0, s.stored_bytes - c.bytes)
+  from unnest(v_users, v_bytes) as c (user_id, bytes)
+  where s.user_id = c.user_id;
+  return null;
+end;
+$$;
+revoke all on function public.bp_touch_deleted() from public, anon, authenticated;
+
+create trigger folders_touch_delete after delete on public.folders
+  referencing old table as old_rows
+  for each statement execute function public.bp_touch_deleted();
+create trigger links_touch_delete after delete on public.links
+  referencing old table as old_rows
+  for each statement execute function public.bp_touch_deleted();
+create trigger plans_touch_delete after delete on public.plans
+  referencing old table as old_rows
+  for each statement execute function public.bp_touch_deleted();
 
 -- ---------------------------------------------------------------- column sizes
 -- Not valid: only new writes are checked, so an existing row can't block the deploy.
@@ -160,3 +272,24 @@ alter table public.links
 alter table public.plans
   add constraint plans_items_size check (pg_column_size(items) <= 262144) not valid,
   add constraint plans_model_size check (char_length(model) <= 100) not valid;
+
+-- ---------------------------------------------------------------- existing accounts
+-- Last, with the triggers in place and writes held off, so no save made during
+-- the deploy is missed.
+do $$
+begin
+  lock table public.folders, public.links, public.plans in share row exclusive mode;
+  execute format(
+    'insert into public.sync_state as s (user_id, stored_bytes)
+     select t.user_id, sum(t.bytes)::bigint
+     from (
+       select user_id, %s as bytes from public.folders
+       union all select user_id, %s from public.links
+       union all select user_id, %s from public.plans
+     ) t
+     group by t.user_id
+     order by t.user_id
+     on conflict (user_id) do update set stored_bytes = excluded.stored_bytes',
+    public.bp_row_bytes('folders'), public.bp_row_bytes('links'), public.bp_row_bytes('plans'));
+end;
+$$;

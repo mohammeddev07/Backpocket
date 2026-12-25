@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from './db';
 
@@ -71,6 +72,15 @@ const setCounter = (userId: string, count: number, daysAgo = 0) =>
      on conflict (user_id) do update set change_day = excluded.change_day, change_count = excluded.change_count`,
     [userId, count, daysAgo],
   );
+
+async function bytes(userId: string) {
+  const { rows } = await db.pg.query<{ stored: number; changed: number }>(
+    'select stored_bytes::int as stored, change_bytes::int as changed from public.sync_state where user_id = $1', [userId]);
+  return rows[0];
+}
+
+const setStored = (userId: string, size: number) =>
+  db.pg.query('update public.sync_state set stored_bytes = $2 where user_id = $1', [userId, size]);
 
 /** Runs as a signed-in user and undoes everything after, so tests can share a full account. */
 const trial = <T>(userId: string, fn: () => Promise<T>): Promise<T> =>
@@ -183,7 +193,7 @@ describe('row limits', () => {
     const other = await db.addUser();
     await trial(other, async () => {
       await add('links', 1);
-      expect(await changeCount(other)).toBe(1);
+      expect(await changeCount(other)).toBe(10);
     });
     await setCounter(other, 50_000);
     await trial(full, () => push([crypto.randomUUID()], { deletedAt: T0 }));
@@ -211,29 +221,45 @@ describe('daily change limit', () => {
   it('counts every inserted and updated row, even when synced_at stays put', async () => {
     const user = await db.addUser();
     await trial(user, async () => {
-      const ids = newIds(3);
+      const ids = newIds(20);
       await push(ids);
-      expect(await changeCount(user)).toBe(3);
-      await push([...ids, crypto.randomUUID()]);
-      expect(await changeCount(user)).toBe(7);
+      expect(await changeCount(user)).toBe(20);
+      await push([...ids, ...newIds(11)]);
+      expect(await changeCount(user)).toBe(51);
       const seen = () => db.pg.query('select changed_at::text from public.sync_state').then((r) => r.rows);
       const before = await seen();
-      await db.pg.query(`select public.set_link_embeddings(jsonb_build_array(jsonb_build_object('id', $1::text, 'hash', 'x')))`, [ids[0]]);
-      expect(await changeCount(user)).toBe(8);
+      await db.pg.query(
+        `select public.set_link_embeddings((select jsonb_agg(jsonb_build_object('id', id, 'hash', 'x')) from unnest($1::uuid[]) id))`, [ids]);
+      expect(await changeCount(user)).toBe(71);
       expect(await seen()).toEqual(before);
-      // Changing ids does not hide a row from the counter.
+      // Changing ids does not hide a row from the counters.
+      const size = await bytes(user);
       await db.pg.query('update public.links set id = gen_random_uuid()');
-      expect(await changeCount(user)).toBe(12);
-      await add('folders', 1);
-      await add('plans', 1);
-      expect(await changeCount(user)).toBe(14);
+      expect(await changeCount(user)).toBe(102);
+      expect((await bytes(user))!.stored).toBe(size!.stored);
+      await add('folders', 12);
+      await add('plans', 13);
+      expect(await changeCount(user)).toBe(127);
+    });
+  });
+
+  it('a small write costs 10, so single-row writes cannot flood the signals', async () => {
+    const user = await db.addUser();
+    await trial(user, async () => {
+      const ids = newIds(1);
+      await push(ids);
+      expect(await changeCount(user)).toBe(10);
+      await push(ids);
+      expect(await changeCount(user)).toBe(20);
+      await db.pg.query(`update public.links set title = 'same updated_at'`);
+      expect(await changeCount(user)).toBe(30);
     });
   });
 
   it('refuses more than 50,000 changed rows in a day with BP002, and allows them the next day', async () => {
     const user = await db.addUser();
     const link = await db.addLink(user, { updated_at: T0 });
-    await setCounter(user, 49_999);
+    await setCounter(user, 49_990);
     await db.asUser(user, () => push([link]));
     expect(await changeCount(user)).toBe(50_000);
     await trial(user, async () => {
@@ -242,8 +268,23 @@ describe('daily change limit', () => {
       await refused(() => db.pg.query(`update public.links set title = 'same updated_at'`), TOO_MANY);
     });
     await setCounter(user, 50_000, 1);
-    await db.asUser(user, () => add('links', 2));
-    expect(await changeCount(user)).toBe(2);
+    await db.asUser(user, () => add('links', 12));
+    expect(await changeCount(user)).toBe(12);
+  });
+
+  it('refuses more than 100 MB of written rows in a day with BP002, and allows them the next day', async () => {
+    const user = await db.addUser();
+    const link = await db.addLink(user, { updated_at: T0 });
+    await db.asUser(user, () => push([link]));
+    const row = (await bytes(user))!.changed;
+    expect(row).toBeGreaterThan(0);
+    await db.pg.query('update public.sync_state set change_bytes = 104857600 - $2::int where user_id = $1', [user, row]);
+    await db.asUser(user, () => push([link]));
+    await trial(user, () => refused(() => push([link]), TOO_MANY));
+    expect((await bytes(user))!.changed).toBe(104_857_600);
+    await db.pg.query('update public.sync_state set change_day = change_day - 1 where user_id = $1', [user]);
+    await db.asUser(user, () => push([link]));
+    expect((await bytes(user))!.changed).toBe(row);
   });
 
   it('a write that changes no rows is neither counted nor refused', async () => {
@@ -270,7 +311,120 @@ describe('daily change limit', () => {
   });
 });
 
+describe('stored bytes', () => {
+  const LIMIT = 31_457_280;
+  const note = (length: number) => db.pg.query('update public.links set note = $1, updated_at = clock_timestamp()', ['x'.repeat(length)]);
+
+  it('follows inserts, growing, shrinking and deletes back to 0', async () => {
+    const user = await db.addUser();
+    await trial(user, async () => {
+      const stored = async () => (await bytes(user))!.stored;
+      await add('links', 3);
+      const start = await stored();
+      expect(start).toBeGreaterThan(0);
+      // Long enough to be compressed on disk, which must not change the size counted.
+      await note(5_000);
+      expect(await stored()).toBe(start + 15_000);
+      await push(await someLinks(3), { deletedAt: T0_PLUS_5S });
+      expect(await stored()).toBe(start + 15_000);
+      await note(1_000);
+      expect(await stored()).toBe(start + 3_000);
+      await add('folders', 2);
+      await add('plans', 2);
+      await db.pg.query(`update public.plans set items = $1, updated_at = clock_timestamp()`, [JSON.stringify([{ text: 'x'.repeat(9_000) }])]);
+      await db.pg.query(`update public.links set tags = '{a,b}', ai_meta = '{"a": 1}'`);
+      expect(await stored()).toBeGreaterThan(start + 21_000);
+      for (const table of ['folders', 'plans', 'links']) await db.pg.query(`delete from public.${table}`);
+      expect(await stored()).toBe(0);
+    });
+  });
+
+  it('refuses writes that grow the account past 30 MB, and no others', async () => {
+    const user = await db.addUser();
+    await db.asUser(user, () => add('links', 2));
+    for (const size of [LIMIT, LIMIT + 5_000_000]) {
+      await setStored(user, size);
+      await trial(user, async () => {
+        await refused(() => add('links', 1), FULL);
+        await refused(() => note(10), FULL);
+        const ids = await someLinks(2);
+        await push(ids, { deletedAt: T0_PLUS_5S });
+        await push(ids);
+        await db.pg.query(`update public.links set status = 'done', updated_at = clock_timestamp()`);
+        await db.pg.query(`update public.links set status = 'unread', updated_at = clock_timestamp()`);
+        await db.pg.query(`update public.links set url = 'a', updated_at = clock_timestamp()`);
+        expect((await bytes(user))!.stored).toBeLessThan(size);
+        await db.pg.query('delete from public.links where id = $1', [ids[0]]);
+      });
+    }
+    await setStored(user, LIMIT - 20);
+    await trial(user, async () => {
+      await note(10);
+      expect((await bytes(user))!.stored).toBe(LIMIT);
+    });
+  });
+
+  it('service role writes keep the size right without being limited', async () => {
+    const user = await db.addUser();
+    await setCounter(user, 0);
+    await asService(async () => {
+      const id = await db.addLink(user);
+      const start = (await bytes(user))!;
+      expect(start.changed).toBe(0);
+      // updated_at stays put, so nothing is signalled, but the size still moves.
+      await db.pg.query('update public.links set note = $2 where id = $1', [id, 'x'.repeat(100)]);
+      expect(await bytes(user)).toEqual({ stored: start.stored + 100, changed: 0 });
+      await setStored(user, LIMIT);
+      await db.pg.query('update public.links set note = $2 where id = $1', [id, 'x'.repeat(200)]);
+      expect((await bytes(user))!.stored).toBe(LIMIT + 100);
+      await setStored(user, start.stored + 200);
+      await db.pg.query('delete from public.links where id = $1', [id]);
+      expect((await bytes(user))!.stored).toBe(0);
+    });
+  });
+
+  it('deleting an account removes everything and leaves no sync_state row', async () => {
+    const user = await db.addUser();
+    await db.asUser(user, async () => {
+      for (const table of ['folders', 'links', 'plans'] as const) await add(table, 2);
+    });
+    await db.pg.query('delete from auth.users where id = $1', [user]);
+    expect(await bytes(user)).toBeUndefined();
+    for (const table of ['folders', 'links', 'plans'] as const) expect((await counts(table, user)).total).toBe(0);
+  });
+
+  it('the migration fills in the size of existing accounts', async () => {
+    const [a, b] = [await db.addUser(), await db.addUser()];
+    for (const user of [a, b]) {
+      await db.asUser(user, async () => {
+        for (const table of ['folders', 'links', 'plans'] as const) await add(table, 2);
+        await note(3_000);
+      });
+    }
+    const before = [await bytes(a), await bytes(b)];
+    await setStored(a, 0);
+    await db.pg.query('delete from public.sync_state where user_id = $1', [b]);
+    const sql = await readFile(new URL('../migrations/20261224000003_storage_limits.sql', import.meta.url), 'utf8');
+    await db.pg.exec(sql.slice(sql.lastIndexOf('do $$')));
+    expect((await bytes(a))!.stored).toBe(before[0]!.stored);
+    expect((await bytes(b))!.stored).toBe(before[1]!.stored);
+  });
+});
+
 describe('ways around the limits', () => {
+  it('a user cannot take the id of another account\'s Inbox', async () => {
+    const a = await db.addUser();
+    const b = await db.addUser();
+    const taken = { code: '42501', message: 'You do not have access to this folder.' };
+    await trial(a, async () => {
+      const folder = (id: string) => db.pg.query(`insert into public.folders (id, name) values ($1, 'Inbox')`, [id]);
+      await refused(() => folder(b), taken);
+      await folder(a);
+      await folder(crypto.randomUUID());
+      await refused(() => db.pg.query('update public.folders set id = $2 where id = $1', [a, b]), taken);
+    });
+  });
+
   it('a user cannot change their own counter', async () => {
     const user = await db.addUser();
     await db.addLink(user);
@@ -282,9 +436,30 @@ describe('ways around the limits', () => {
       await expect(db.asUser(user, () => db.pg.query(sql)), sql).rejects.toThrow(/permission denied for table sync_state/);
     }
     const { rows } = await db.pg.query(
-      `select r from unnest(array['anon', 'authenticated']) r
-       where has_function_privilege(r, 'public.bp_record_changes(uuid[], integer[], uuid[])', 'execute')`);
+      `select r, f from unnest(array['anon', 'authenticated']) r,
+         (select oid::regprocedure::text as f from pg_proc
+          where pronamespace = 'public'::regnamespace and proname in ('bp_record_changes', 'bp_row_bytes', 'bp_touch_deleted')) fs
+       where has_function_privilege(r, f, 'execute')`);
     expect(rows).toEqual([]);
+  });
+
+  it('a failed signal leaves a warning and the save still succeeds', async () => {
+    const user = await db.addUser();
+    const { rows } = await db.pg.query<{ def: string }>(
+      `select pg_get_functiondef('realtime.send(jsonb, text, text, boolean)'::regprocedure) as def`);
+    await db.pg.exec(`
+      create or replace function realtime.send(payload jsonb, event text, topic text, private boolean default true)
+        returns void language plpgsql as $$ begin raise exception 'realtime is down'; end $$;
+    `);
+    const notices: Array<string | undefined> = [];
+    try {
+      await db.pg.query(`insert into public.folders (id, user_id, name) values (gen_random_uuid(), $1, 'Folder')`, [user],
+        { onNotice: (n) => notices.push(n.message) });
+    } finally {
+      await db.pg.exec(rows[0]!.def);
+    }
+    expect(notices).toEqual(['sync signal failed: realtime is down']);
+    expect((await counts('folders', user)).total).toBe(1);
   });
 
   it('a user cannot put rows in another account or move their own there', async () => {
