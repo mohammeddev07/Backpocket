@@ -201,6 +201,28 @@ describe('sorting a save', () => {
     expect((await link(id)).folder_id).toBe(voted);
   });
 
+  it('offers up to three folders: the closest, the model\'s, then the next closest', async () => {
+    const user = await person();
+    const [a, b, c, d] = [await db.addFolder(user, { name: 'A' }), await db.addFolder(user, { name: 'B' }),
+      await db.addFolder(user, { name: 'C' }), await db.addFolder(user, { name: 'D' })];
+    for (const [folder, count] of [[a, 3], [b, 2], [c, 1]] as const) await filed(user, folder, count);
+    const offers = async (chat: (p: string) => string) => {
+      const id = await save(user, { title: 'Pasta' });
+      await runFor(user, fake({ chat }));
+      const l = await link(id);
+      expect(l.folder_id).toBe(user);
+      await db.pg.query('delete from public.links where id = $1', [id]);
+      return l.ai_meta.suggestion;
+    };
+    const has = (folderId: string) => ({ folderId, newFolderPath: null });
+    expect(await offers((p) => answer({ folder_id: numberOf(p, 'D') })))
+      .toEqual({ ...has(a), reason: 'Similar to your other saves there', confidence: 0, more: [has(d), has(b)] });
+    expect(await offers((p) => answer({ folder_id: numberOf(p, 'A') }))).toEqual({ ...has(a), reason: 'Fits', confidence: 0.9, more: [has(b), has(c)] });
+    expect(await offers(() => answer({ new_folder_path: 'Food' }))).toMatchObject({ ...has(a), more: [{ folderId: null, newFolderPath: 'Food' }, has(b)] });
+    // Without a usable answer, the closest folders still help.
+    expect(await offers(() => answer())).toMatchObject({ ...has(a), more: [has(b), has(c)] });
+  });
+
   it('a forced job with a clear vote and nothing to fill in costs no model call', async () => {
     const user = await person();
     const voted = await db.addFolder(user);
@@ -215,7 +237,8 @@ describe('sorting a save', () => {
 
   it('taps after an Undo or a dismissed suggestion never let the vote move it back', async () => {
     const user = await person();
-    await filed(user, await db.addFolder(user, { name: 'Voted' }), 3);
+    const voted = await db.addFolder(user, { name: 'Voted' });
+    await filed(user, voted, 3);
     const other = await db.addFolder(user, { name: 'Other' });
     // 'moved': the person dragged it back to the Inbox.
     for (const outcome of ['undone', 'rejected', 'moved']) {
@@ -224,7 +247,11 @@ describe('sorting a save', () => {
         await db.pg.exec('truncate public.ai_usage'); // more taps than the burst of 5 allows
         await api.rpc('queue_sort', { p_user: user, p_links: [id] });
         await runFor(user, fake({ chat: (p) => answer({ folder_id: named ? numberOf(p, 'Other') : null }) }));
-        expect(await link(id)).toMatchObject({ folder_id: user, ai_meta: named ? suggests(other) : { outcome: 'kept' } });
+        const offered = { folderId: voted, more: named ? [{ folderId: other, newFolderPath: null }] : undefined };
+        const { folder_id, ai_meta } = await link(id);
+        expect(folder_id).toBe(user);
+        expect(ai_meta).toMatchObject({ outcome: 'suggested', decided: true, suggestion: { folderId: offered.folderId } });
+        expect(ai_meta.suggestion.more).toEqual(offered.more);
       }
     }
   });

@@ -15,7 +15,7 @@ import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify } from '.
 import { AI_CONFIG, SHARED_AI } from '../supabase/functions/_shared/config.ts';
 import { textHash } from '../supabase/functions/_shared/prompts.ts';
 import type { FolderContext } from '../supabase/functions/_shared/schemas.ts';
-import { neighbourVote } from '../supabase/functions/_shared/vote.ts';
+import { closestFolders, folderChoices, neighbourVote, type Near } from '../supabase/functions/_shared/vote.ts';
 
 const USAGE = 'Usage: node scripts/ai-eval.ts <backup.json> [--links 100]';
 /** Git ignores ai-eval-*.json. */
@@ -209,20 +209,11 @@ function cosine(a: number[], b: number[]): number {
 
 type Vectors = Map<string, number[]>;
 
-type Near = Array<{ folderId: string; similarity: number }>;
-
 /** The most similar filed links, closest first, as sort_neighbours gives them. */
 function nearest(filed: EvalLink[], link: EvalLink, vectors: Vectors, asSaved: Vectors): Near {
   const own = asSaved.get(link.id)!;
   return others(filed, link).map((l) => ({ folderId: l.folderId, similarity: cosine(own, vectors.get(l.id)!) }))
     .sort((a, b) => b.similarity - a.similarity).slice(0, SHARED_AI.vote.count);
-}
-
-/** The folder with most of the similarity, however little that is. */
-export function leadingFolder(near: Near): string | null {
-  const sums = new Map<string, number>();
-  for (const n of near) if (n.similarity > 0) sums.set(n.folderId, (sums.get(n.folderId) ?? 0) + n.similarity);
-  return [...sums].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 
 // ---------------------------------------------------------------- report
@@ -253,16 +244,15 @@ function table(rows: Row[]): string {
   return cells.map((row) => row.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
 }
 
-/** The rows hold only the links the vote leaves in the Inbox: that is where a suggestion shows. */
-function suggestionVerdict(models: Row[], closest: Row): string {
-  const usable = models.filter((r) => !r.calls?.dropped && enough(r.s));
+/** On the links the vote leaves in the Inbox: that is where the card offers folders. */
+function offerVerdict(offered: Row[]): string {
+  const usable = offered.filter((r) => !r.calls?.dropped && enough(r.s));
   if (!usable.length) return 'There are not enough suggestions to choose a model yet.';
-  // Of all links, not of those it placed: no suggestion doesn't help either.
   const share = (r: Row) => r.s.right / r.s.total;
   const best = Math.max(...usable.map(share));
   const pick = usable.filter((r) => share(r) >= best - CLOSE - 1e-9).reduce((a, b) => (b.s.neuronsPerLink < a.s.neuronsPerLink ? b : a));
-  return `Where the vote is unclear, the best model suggests the right folder for ${percent(best)} of the links. `
-    + `Cheapest within ${CLOSE * 100} points: ${pick.name}, ${percent(share(pick))}. Closest saves, without a model: ${percent(share(closest))}.`;
+  return `Where the vote is unclear, the card offers the right folder for up to ${percent(best)} of the links. `
+    + `Cheapest within ${CLOSE * 100} points: ${pick.name}, ${percent(share(pick))}.`;
 }
 
 function voteVerdict(vote: Score): string {
@@ -459,8 +449,8 @@ export async function run(deps: Deps): Promise<number> {
   const cut = (all: Vectors): Vectors => new Map([...all].map(([id, v]) => [id, v.slice(0, SMALL_DIMS)]));
   const nears = (v: Vectors, saved: Vectors) => new Map(voteTested.map((l) => [l.id, nearest(lib.filed, l, v, saved)]));
   const [near, nearSmall] = [nears(vectors, asSaved), nears(cut(vectors), cut(asSaved))];
-  const scored = (from: Map<string, Near>, pick: (near: Near, id: string) => string | null, links = voteTested, neurons = perLink) =>
-    score(links.map((l) => ({ expected: l.folderId, folderId: pick(from.get(l.id)!, l.id), invalid: false, neurons })), topOf);
+  const scored = (from: Map<string, Near>, pick: (near: Near, id: string, expected: string) => string | null, links = voteTested, neurons = perLink) =>
+    score(links.map((l) => ({ expected: l.folderId, folderId: pick(from.get(l.id)!, l.id, l.folderId), invalid: false, neurons })), topOf);
   const byVote = (n: Near) => neighbourVote(n)?.folderId ?? null;
   const vote = scored(near, byVote);
   const small = scored(nearSmall, byVote);
@@ -470,17 +460,23 @@ export async function run(deps: Deps): Promise<number> {
   // On the links the models got, so the shares can be compared.
   const sampled = voteTested.filter((l) => picks.has(l.id));
   const left = sampled.filter((l) => !byVote(near.get(l.id)!));
+  const leadingFolder = (n: Near) => closestFolders(n)[0] ?? null;
   const closest: Row = { name: 'Closest saves', s: scored(near, leadingFolder, sampled) };
   const closestUnclear: Row = { name: closest.name, s: scored(near, leadingFolder, left) };
   /** A model's row for the links it answered, unusable replies included; `rule` decides from its folder. */
-  const rowsFor = (links: EvalLink[], name: (model: string) => string, rule: (picked: string | null, near: Near) => string | null): Row[] =>
+  const rowsFor = (links: EvalLink[], name: (model: string) => string, rule: (picked: string | null, near: Near, expected: string) => string | null): Row[] =>
     models.map((m) => {
       const pickOf = (id: string) => picks.get(id)![m.name] as [string | null, number] | null | undefined;
       const answered = links.filter((l) => pickOf(l.id) !== undefined);
-      const s = scored(near, (n, id) => rule(pickOf(id)?.[0] ?? null, n), answered, m.s.neuronsPerLink);
+      const s = scored(near, (n, id, expected) => rule(pickOf(id)?.[0] ?? null, n, expected), answered, m.s.neuronsPerLink);
       return { name: name(m.name), s: { ...s, invalid: answered.filter((l) => !pickOf(l.id)).length }, calls: m.calls };
     });
   const unclear = rowsFor(left, (n) => n, (picked) => picked);
+  // Right when any folder on the card is.
+  const offered = rowsFor(left, (n) => `${SHARED_AI.maxChoices} with ${n}`, (picked, n, expected) => {
+    const ids = folderChoices(n, { folderId: picked, newFolderPath: null }).map((c) => c.folderId);
+    return ids.includes(expected) ? expected : ids[0] ?? null;
+  });
   const agreeing = rowsFor(sampled, (n) => 'Closest + ' + n, (picked, n) => (leadingFolder(n) === picked ? picked : null));
   const spent = embedNeurons + lost + [...results.values()].flat().reduce((sum, r) => sum + r.neurons, 0);
 
@@ -495,13 +491,16 @@ export async function run(deps: Deps): Promise<number> {
   print('Suggests a folder, only links the vote does not move:');
   print(table([...unclear, closestUnclear]));
   print('');
+  print(`Offers up to ${SHARED_AI.maxChoices} folders on the card, only links the vote does not move, right when one of them is:`);
+  print(table(offered));
+  print('');
   print('Not in use yet, places a link only when both name the same folder:');
   print(table(agreeing));
   print('');
   print(`About ${count(spent)} neurons used.`);
   print('The sample is spread evenly over folders, so everyday results can differ.');
   if (stopped) print('The run stopped early, so nothing is decided yet. Run it again later.');
-  else for (const line of [voteVerdict(vote), suggestionVerdict(unclear, closestUnclear), sizeVerdict(vote, small)]) print(line);
+  else for (const line of [voteVerdict(vote), offerVerdict(offered), sizeVerdict(vote, small)]) print(line);
   const list = (n: Near | undefined) => n?.map((x) => [x.folderId, Number(x.similarity.toFixed(4))]);
   // A run that stopped early must not replace a complete one.
   const file = stopped ? PARTIAL_FILE : ANSWERS_FILE;

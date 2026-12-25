@@ -9,7 +9,7 @@ import { showToast } from '../ui/toast';
 import { renderMain, view } from '../ui/view';
 import { aiReady } from './access';
 import { requestSort, sortFailedMessage, sortNewSave } from './serverSort';
-import { alwaysAction, changeFolder, inboxSortMessage, setOutcome, undoMove } from './sortResult';
+import { alwaysAction, changeFolder, inboxSortMessage, setOutcome, suggestedFolders, undoMove } from './sortResult';
 
 // Sort on save. Saving never waits for AI: the link is stored first (in the
 // chosen folder or the Inbox), then the person's own rules run on the device
@@ -47,11 +47,11 @@ async function sortSave(id: string): Promise<void> {
   await sortNewSave(id);
 }
 
-async function acceptSuggestion(link: Link): Promise<void> {
-  const s = link.aiMeta?.suggestion;
-  if (!s) return;
-  const folder = s.folderId && store.folder(s.folderId) ? store.folder(s.folderId)! : s.newFolderPath ? ensureFolderPath(s.newFolderPath) : null;
-  if (!folder) return;
+type Choice = ReturnType<typeof suggestedFolders>[number];
+
+async function acceptSuggestion(link: Link, choice: Choice): Promise<void> {
+  const folder = choice.folderId ? store.folder(choice.folderId) : ensureFolderPath(choice.newFolderPath!);
+  if (!folder || folder.deletedAt) return;
   moveLinks([link.id], folder.id);
   setOutcome(link.id, 'accepted');
   if (!await store.accepted()) return;
@@ -61,49 +61,57 @@ async function acceptSuggestion(link: Link): Promise<void> {
   ], 7000);
 }
 
-/** "Suggested: Evolve · <reason> · ✓ / ✗" chip on Inbox cards (reason visible on mobile too). */
-function suggestionChip(link: Link, main: HTMLElement): void {
-  const meta = link.aiMeta;
-  if (!meta || meta.outcome !== 'suggested' || !meta.suggestion || link.folderId !== inboxId()) return;
-  const s = meta.suggestion;
-  const label = s.folderId ? pathLabel(store.liveFolders(), s.folderId) : (s.newFolderPath || '');
-  if (!label) return;
+/** "Move to [Job] [Evolve] [Food] ✗" on Inbox cards: a tap on a folder files the link there. */
+export function suggestionChips(link: Link, main: HTMLElement): void {
+  const choices = link.folderId === inboxId() ? suggestedFolders(link) : [];
+  if (!choices.length) return;
   const wrap = document.createElement('div');
   wrap.className = 'ai-suggest';
-  const copy = document.createElement('div');
-  copy.className = 'ai-suggest-copy';
-  const text = document.createElement('span');
-  text.className = 'ai-suggest-text';
-  text.textContent = 'Suggested: ' + label + (s.folderId ? '' : ' (new)');
-  copy.appendChild(text);
-  if (s.reason) {
-    const reason = document.createElement('span');
-    reason.className = 'ai-suggest-reason';
-    reason.textContent = s.reason;
-    copy.appendChild(reason);
+  wrap.setAttribute('role', 'group');
+  wrap.setAttribute('aria-label', 'Suggested folders');
+  const list = document.createElement('div');
+  list.className = 'ai-suggest-list';
+  const title = document.createElement('span');
+  title.className = 'ai-suggest-title';
+  title.textContent = 'Move to';
+  list.appendChild(title);
+  for (const choice of choices) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ai-suggest-folder';
+    const text = document.createElement('span');
+    text.textContent = choice.label + (choice.folderId ? '' : ' (new)');
+    btn.appendChild(text);
+    btn.title = text.textContent;
+    btn.setAttribute('aria-label', 'Move to ' + text.textContent);
+    btn.onclick = (e) => { e.stopPropagation(); void acceptSuggestion(link, choice); };
+    list.appendChild(btn);
   }
-  const yes = document.createElement('button');
-  yes.type = 'button';
-  yes.className = 'ai-suggest-btn';
-  yes.textContent = '✓';
-  yes.setAttribute('aria-label', 'Move to ' + label);
-  yes.onclick = (e) => { e.stopPropagation(); void acceptSuggestion(link); };
   const no = document.createElement('button');
   no.type = 'button';
   no.className = 'ai-suggest-btn';
   no.textContent = '✗';
-  no.setAttribute('aria-label', 'Dismiss suggestion');
+  no.setAttribute('aria-label', choices.length > 1 ? 'Dismiss suggestions' : 'Dismiss suggestion');
   no.onclick = (e) => { e.stopPropagation(); setOutcome(link.id, 'rejected'); };
-  wrap.append(copy, yes, no);
+  // With several, one reason would seem to be about all of them.
+  const suggestion = link.aiMeta?.suggestion;
+  const reason = !suggestion?.more?.length && suggestion?.reason;
+  if (reason) {
+    const line = document.createElement('span');
+    line.className = 'ai-suggest-reason';
+    line.textContent = reason;
+    list.appendChild(line);
+  }
+  wrap.append(list, no);
   main.appendChild(wrap);
 }
 
 // ---- Batch Inbox Sort (up to 5 unsorted items at a time) ----
-/** Without a result, or with a suggestion whose folder is gone. */
+/** Without a result, or with suggestions whose folders are all gone. */
 export function needsSort(l: Link): boolean {
-  const { outcome, suggestion } = l.aiMeta ?? {};
+  const outcome = l.aiMeta?.outcome;
   return l.folderId === inboxId() && (!l.aiMeta || outcome === 'kept'
-    || (outcome === 'suggested' && !!suggestion?.folderId && !pathLabel(store.liveFolders(), suggestion.folderId)));
+    || (outcome === 'suggested' && !suggestedFolders(l).length));
 }
 
 let batchSorting = false;
@@ -148,6 +156,6 @@ function inboxSortHeaderButton(container: HTMLElement): void {
 export function initSortOnSave(): void {
   void loadAutoRules();
   onLinkSaved(({ link }) => { void sortSave(link.id); });
-  addCardDecorator(suggestionChip);
+  addCardDecorator(suggestionChips);
   addHeaderExtra(inboxSortHeaderButton);
 }

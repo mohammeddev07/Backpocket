@@ -6,7 +6,7 @@ import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify } from '.
 import { SHARED_AI } from '../_shared/config.ts';
 import { textHash } from '../_shared/prompts.ts';
 import type { ClassifyOutput, FolderContext } from '../_shared/schemas.ts';
-import { neighbourVote, personDecided } from '../_shared/vote.ts';
+import { folderChoices, neighbourVote, personDecided, type Near } from '../_shared/vote.ts';
 import { estimateChars, estimateNeurons, UpstreamError, type Upstream, type UpstreamCode } from './cloudflare.ts';
 import { rpc, type Db, type LinkRow } from './db.ts';
 import { charge, metered, tryRpc, type Charge, type Grant } from './meter.ts';
@@ -253,8 +253,9 @@ async function sortLink(run: Run, job: Job, link: LinkRow): Promise<void> {
   // Not judged by time: the device's clock may be wrong.
   if (!job.forced && (link.ai_meta || (!inInbox && !untitled))) return finishSort(run, job, link);
 
+  const near = inInbox && isEmbedded(link) ? await askNeighbours(run, link) : [];
   // Tapped again after an Undo: the same vote could move it straight back.
-  const vote = inInbox && !personDecided(link.ai_meta) && isEmbedded(link) ? await askNeighbours(run, link) : null;
+  const vote = personDecided(link.ai_meta) ? null : neighbourVote(near);
   let reply: ClassifyOutput | null = null;
   // A tapped link still gets the tags it lacks.
   if (!vote || untitled || (job.forced && !link.tags.length)) {
@@ -262,12 +263,12 @@ async function sortLink(run: Run, job: Job, link: LinkRow): Promise<void> {
     if (!answer) return;
     reply = answer.reply;
   }
-  await apply(run, job, link, decide(link, vote, reply, run.now()));
+  await apply(run, job, link, decide(link, near, vote, reply, run.now()));
 }
 
-async function askNeighbours(run: Run, link: LinkRow): Promise<ReturnType<typeof neighbourVote>> {
+async function askNeighbours(run: Run, link: LinkRow): Promise<Near> {
   const near = await rpc<Array<{ folder_id: string; similarity: number }>>(run.db, 'sort_neighbours', { p_user: link.user_id, p_link: link.id });
-  return neighbourVote(near.map((n) => ({ folderId: n.folder_id, similarity: n.similarity })));
+  return near.map((n) => ({ folderId: n.folder_id, similarity: n.similarity }));
 }
 
 /** The model's answer, null in it when two came to nothing. Nothing at all when the job was put off. */
@@ -325,20 +326,25 @@ async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: Cla
   return { reply };
 }
 
+const SIMILAR = 'Similar to your other saves there';
+
 interface Decision { folder: string | null; title: string | null; tags: string[] | null; meta: Record<string, unknown> }
 
 /**
  * Only a vote moves a link. The model's own folder is a suggestion however sure it says it is: on
- * real links it was sure of nearly all and right on fewer than half. Same shape as applyResult in
- * src/ai/sortResult.ts.
+ * real links it was sure of nearly all and right on fewer than half. The closest saves' folders are
+ * offered beside it. Same shape as applyResult in src/ai/sortResult.ts.
  */
-function decide(link: LinkRow, vote: { folderId: string; share: number } | null, reply: ClassifyOutput | null, at: number): Decision {
+function decide(link: LinkRow, near: Near, vote: { folderId: string; share: number } | null, reply: ClassifyOutput | null, at: number): Decision {
   const output = vote
-    ? { ...reply, folder_id: vote.folderId, new_folder_path: null, confidence: vote.share, reason: 'Similar to your other saves there' }
+    ? { ...reply, folder_id: vote.folderId, new_folder_path: null, confidence: vote.share, reason: SIMILAR }
     : reply;
   const inInbox = link.folder_id === link.user_id;
   const folder = inInbox && vote ? vote.folderId : null;
-  const suggested = inInbox && !folder && !!(output?.folder_id || output?.new_folder_path);
+  const model = reply && { folderId: reply.folder_id, newFolderPath: reply.new_folder_path };
+  const [first, ...more] = inInbox && !folder ? folderChoices(near, model) : [];
+  // The model's reason is about its own folder.
+  const isModels = first && (first.folderId ?? first.newFolderPath) === (model?.folderId ?? model?.newFolderPath);
   return {
     folder,
     title: reply?.title || null,
@@ -348,10 +354,10 @@ function decide(link: LinkRow, vote: { folderId: string; share: number } | null,
       model: vote && !reply ? SHARED_AI.embedModel : SHARED_AI.chatModel,
       at,
       output,
-      outcome: folder ? 'moved' : suggested ? 'suggested' : 'kept',
+      outcome: folder ? 'moved' : first ? 'suggested' : 'kept',
       ...(personDecided(link.ai_meta) && { decided: true }),
-      suggestion: suggested
-        ? { folderId: output!.folder_id, newFolderPath: output!.new_folder_path, reason: output!.reason, confidence: output!.confidence }
+      suggestion: first
+        ? { ...first, reason: isModels ? reply!.reason : SIMILAR, confidence: isModels ? reply!.confidence : 0, ...(more.length && { more }) }
         : null,
     },
   };

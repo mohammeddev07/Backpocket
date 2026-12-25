@@ -59,6 +59,16 @@ export function applyResult(id: string, result: ClassifyOutput, model: string): 
   store.patch('links', id, { ...patch, aiMeta: meta });
 }
 
+/** The folders to offer for a link, without those deleted since. */
+export function suggestedFolders(link: Link): Array<{ folderId: string | null; newFolderPath: string | null; label: string }> {
+  const s = link.aiMeta?.outcome === 'suggested' ? link.aiMeta.suggestion : null;
+  if (!s) return [];
+  const folders = store.liveFolders();
+  return [s, ...(s.more ?? [])]
+    .map(({ folderId, newFolderPath }) => ({ folderId, newFolderPath, label: folderId ? pathLabel(folders, folderId) : newFolderPath || '' }))
+    .filter((c) => c.label);
+}
+
 /** "Moved to X" with Undo and Change; one message with Undo for several links. Not for links the person has moved on since. */
 export async function announceMoved(ids: string[]): Promise<void> {
   if (!ids.length || !await store.accepted()) return;
@@ -124,7 +134,7 @@ export function inboxSortMessage(total: number, done: Link[], waiting: number): 
   if (!done.length) return SORTING_SLOW;
   const having = (outcome: string) => done.filter((l) => l.aiMeta?.outcome === outcome).length;
   const moved = having('moved'), suggested = having('suggested');
-  const found = [moved && moved + ' moved', suggested && suggested + ' with a suggested folder'].filter(Boolean).join(', ');
+  const found = [moved && moved + ' moved', suggested && suggested + ' with suggestions'].filter(Boolean).join(', ');
   return `Checked ${done.length} of ${total} Inbox saves: ` + (found || 'no folder fits yet')
     + (done.length < total && waiting >= total - done.length ? '. The rest will follow.' : '');
 }
@@ -134,9 +144,9 @@ export function resortMessage(before: Link, after: Link): string | null {
   if (!after.aiMeta || after.aiMeta.at === before.aiMeta?.at) return SORTING_SLOW;
   if (after.aiMeta.outcome === 'moved') return null;
   if (after.aiMeta.outcome === 'suggested') {
-    const s = after.aiMeta.suggestion;
-    const label = s?.folderId ? pathLabel(store.liveFolders(), s.folderId) : s?.newFolderPath;
-    return 'AI suggests ' + (label || 'a folder') + '. You can accept it in your Inbox.';
+    const choices = suggestedFolders(after);
+    return choices.length > 1 ? choices.length + ' folders may fit. Pick one in your Inbox.'
+      : 'AI suggests ' + (choices[0]?.label ?? 'a folder') + '. You can accept it in your Inbox.';
   }
   const filled = [!before.title && after.title && 'title', !before.tags.length && after.tags.length && 'tags'].filter(Boolean).join(' and ');
   if (filled) return 'AI filled in the ' + filled;

@@ -71,7 +71,7 @@ The write also requires that the link is still in the Inbox, its `updated_at` is
 
 **Provider.** A server-only Workers AI client sits in `supabase/functions/_server/`, called over Cloudflare's REST API with an account ID and token stored as function secrets. Prompts, schemas and validators stay in `_shared/`. The browser keeps its Gemini client for own keys. The project's Gemini key and the allowlist are retired.
 
-**Choosing the model.** A script tests Granite 4.0 micro, Llama 3.1 8B and GLM-4.7-Flash (thinking off) and both embedding sizes on links the owner has already filed, from a backup file that is never committed. The first run, on 87 links, found no model right on 90% of its confident moves (38 to 44%), so the owner decided on 2026-12-25 that a model only suggests and the neighbour vote alone moves links. Now the vote has to be right on 90% of its moves, and the model is the cheapest one with good suggestions. Only some models officially support JSON mode, so validators must handle bad output from any of them.
+**Choosing the model.** A script tests Granite 4.0 micro, Llama 3.1 8B and GLM-4.7-Flash (thinking off) and both embedding sizes on links the owner has already filed, from a backup file that is never committed. The first run, on 87 links, found no model right on 90% of its confident moves (38 to 44%), so the owner decided on 2026-12-25 that a model only suggests and the neighbour vote alone moves links. The second run kept Granite and 768 dimensions: with three folders offered, a model costing three times as much added 4 points. Now the vote has to be right on 90% of its moves, and the model is the cheapest one with good suggestions. Only some models officially support JSON mode, so validators must handle bad output from any of them.
 
 **Who uses what**
 
@@ -163,7 +163,7 @@ Every minute, `pg_cron` calls a `jobs` Edge Function if work is due. It works fo
 3. Missing embeddings are made first. Embedding text leaves out the folder path, so the current folder doesn't bias the result.
 4. **Neighbour vote:** compare with the 8 nearest filed links. Move if at least 3 are in the same folder and it holds at least 70% of the similarity weight. These numbers are tuned with the model test above.
 5. **Model:** unclear links go in batches. Folders and links are numbered in the prompt instead of using long IDs, which cuts output cost.
-6. Never move on the model's word: show today's suggestion chip with its folder. (Changed on 2026-12-25. In the first test on the owner's 87 filed links the models were at least 0.8 sure of 95% or more and right on 38 to 44%, while the vote was right on 12 of 14.) Folders are never created automatically. Typed titles and tags are never replaced.
+6. Never move on the model's word: show up to three folders to tap: the closest saves', the model's and the next closest. One of the three was right for 76% of the owner's links, the model's alone for 34%. (Changed on 2026-12-25. In the first test on the owner's 87 filed links the models were at least 0.8 sure of 95% or more and right on 38 to 44%, while the vote was right on 12 of 14.) Folders are never created automatically. Typed titles and tags are never replaced.
 
 **What people see**, at the top of the Inbox after a sort:
 

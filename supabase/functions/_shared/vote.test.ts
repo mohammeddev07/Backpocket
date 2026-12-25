@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { neighbourVote } from './vote.ts';
+import { folderChoices, neighbourVote } from './vote.ts';
 
 const near = (folderId: string, ...similarities: number[]) => similarities.map((similarity) => ({ folderId, similarity }));
 
@@ -31,5 +31,22 @@ describe('neighbourVote', () => {
 
   it('is null with no neighbours', () => {
     expect(neighbourVote([])).toBeNull();
+  });
+});
+
+describe('folderChoices', () => {
+  const has = (folderId: string) => ({ folderId, newFolderPath: null });
+  const saves = [...near('b', 0.5, 0.5), ...near('a', 0.9), ...near('c', 0.3), ...near('d', 0.2)];
+
+  it("puts the folder with most of the similarity first, then the model's", () => {
+    expect(folderChoices(saves, has('d'))).toEqual([has('b'), has('d'), has('a')]);
+    expect(folderChoices(saves, has('b'))).toEqual([has('b'), has('a'), has('c')]);
+    expect(folderChoices(saves, { folderId: null, newFolderPath: 'New' })[1]).toEqual({ folderId: null, newFolderPath: 'New' });
+  });
+
+  it('works with only one side, and with neither', () => {
+    expect(folderChoices(near('a', 0.9), null)).toEqual([has('a')]);
+    expect(folderChoices([], has('m'))).toEqual([has('m')]);
+    expect(folderChoices(near('a', -0.1), { folderId: null, newFolderPath: null })).toEqual([]);
   });
 });

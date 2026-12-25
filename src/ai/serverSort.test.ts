@@ -37,7 +37,7 @@ const { hideToast } = await import('../ui/toast');
 const { AiError } = await import('./client');
 const { setOutcome } = await import('./sortResult');
 const { initServerSort, limitMessage, requestSort, showLimit } = await import('./serverSort');
-const { initSortOnSave, needsSort } = await import('./sortOnSave');
+const { initSortOnSave, needsSort, suggestionChips } = await import('./sortOnSave');
 
 const INBOX = 'inbox-id';
 const RESET = '2026-12-26T00:00:00Z';
@@ -241,6 +241,33 @@ it('Sort Inbox includes a save whose suggested folder is gone', () => {
   expect(needsSort(link())).toBe(true);
 });
 
+it('the Inbox card offers each folder with one tap, and leaves out deleted ones', async () => {
+  const [job, gone, fun] = ['Job', 'Gone', 'Fun'].map((n) => createFolder(n, '#fff', null).id);
+  const has = (folderId: string) => ({ folderId, newFolderPath: null });
+  const l = link();
+  const offer = (more: object[]) => {
+    store.applyRemote('links', [sorted(l, INBOX, { outcome: 'suggested', suggestion: { ...has(job), reason: 'Fits', confidence: 1, more } })]);
+    const card = document.createElement('div');
+    suggestionChips(store.link(l.id)!, card);
+    return card;
+  };
+  store.patch('folders', gone, { deletedAt: Date.now() });
+  expect(offer([]).textContent).toContain('Fits');
+  const card = offer([has(gone), has(fun), { folderId: null, newFolderPath: 'Food › Cakes' }]);
+  const buttons = [...card.querySelectorAll('button')];
+  expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Move to Job', 'Move to Fun', 'Move to Food › Cakes (new)', 'Dismiss suggestions']);
+  expect(card.textContent).not.toContain('Fits');
+  buttons[1].click();
+  await flush();
+  expect(store.link(l.id)).toMatchObject({ folderId: fun, aiMeta: { outcome: 'accepted' } });
+  expect(messages()).toEqual(['Moved to Fun']);
+  tap('Undo');
+  expect(store.link(l.id)).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'suggested' } });
+  buttons[2].click();
+  await flush();
+  expect(store.folder(store.link(l.id)!.folderId)!.name).toBe('Cakes');
+});
+
 describe('the limit message', () => {
   const at = new Date(2026, 11, 25, 18, 0).toISOString();
   it('has the three texts, in local time', () => {
@@ -373,7 +400,7 @@ describe('a tap on a link the server is sorting already', () => {
     let syncs = 0;
     syncNow.mockImplementation(async () => {
       await first();
-      if (++syncs === 1) { await wait(20); tap('Undo'); }
+      if (++syncs === 1) { await vi.waitFor(() => expect(messages()).toEqual(['Moved to Job'])); tap('Undo'); }
     });
     finish();
     await expect(result).resolves.toMatchObject({ done: [l.id] });

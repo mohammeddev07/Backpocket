@@ -31,7 +31,10 @@ export interface AiMeta {
   outcome?: string;
   /** The person turned an earlier result down (personDecided in _shared/vote.ts). */
   decided?: boolean;
-  suggestion?: { folderId: string | null; newFolderPath: string | null; reason: string; confidence: number } | null;
+  suggestion?: { folderId: string | null; newFolderPath: string | null; reason: string; confidence: number;
+    /** Other folders to offer beside the first. */
+    more?: Array<{ folderId: string | null; newFolderPath: string | null }>;
+  } | null;
 }
 
 export interface Link {

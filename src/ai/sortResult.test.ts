@@ -93,6 +93,8 @@ it('says after a re-sort only what happened', () => {
   expect(resortMessage(before, after({ folderId: filed.id }, 'moved'))).toBeNull(); // has its own message
   const suggesting = (suggestion: object) => ({ ...before, aiMeta: { ...after({}, 'suggested').aiMeta, suggestion } }) as typeof before;
   expect(resortMessage(before, suggesting({ folderId: filed.id, newFolderPath: null }))).toBe('AI suggests Job. You can accept it in your Inbox.');
+  const more = [{ folderId: 'gone', newFolderPath: null }, { folderId: null, newFolderPath: 'Food' }];
+  expect(resortMessage(before, suggesting({ folderId: filed.id, newFolderPath: null, more }))).toBe('2 folders may fit. Pick one in your Inbox.');
   expect(resortMessage(before, suggesting({ folderId: null, newFolderPath: 'Food › Cakes' }))).toBe('AI suggests Food › Cakes. You can accept it in your Inbox.');
   expect(resortMessage(before, after({ title: 'T', tags: ['a'] }))).toBe('AI filled in the title and tags');
   expect(resortMessage(before, after({ tags: ['a'] }))).toBe('AI filled in the tags');
@@ -116,9 +118,9 @@ it('says "Moved to" only for links still in the folder AI chose', async () => {
 it('says after Sort Inbox what was found, and that the rest follows only when it still waits', () => {
   const l = createLink({ url: 'https://x.example/10', folderId: INBOX });
   const done = (...outcomes: string[]) => outcomes.map((outcome) => ({ ...l, aiMeta: { source: 'server' as const, model: 'm', at: 1, output: {}, outcome } }));
-  expect(inboxSortMessage(3, done('moved', 'suggested', 'suggested'), 0)).toBe('Checked 3 of 3 Inbox saves: 1 moved, 2 with a suggested folder');
+  expect(inboxSortMessage(3, done('moved', 'suggested', 'suggested'), 0)).toBe('Checked 3 of 3 Inbox saves: 1 moved, 2 with suggestions');
   expect(inboxSortMessage(5, done('moved', 'moved', 'kept'), 2)).toBe('Checked 3 of 5 Inbox saves: 2 moved. The rest will follow.');
-  expect(inboxSortMessage(5, done('suggested', 'kept', 'kept'), 1)).toBe('Checked 3 of 5 Inbox saves: 1 with a suggested folder');
+  expect(inboxSortMessage(5, done('suggested', 'kept', 'kept'), 1)).toBe('Checked 3 of 5 Inbox saves: 1 with suggestions');
   expect(inboxSortMessage(1, done('kept'), 0)).toBe('Checked 1 of 1 Inbox saves: no folder fits yet');
   expect(inboxSortMessage(5, [], 5)).toBe(SORTING_SLOW);
   expect(inboxSortMessage(5, [], 0)).toBe(SORTING_SLOW); // sorted, but the result hasn't arrived here

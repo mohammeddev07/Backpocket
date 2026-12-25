@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { SHARED_AI } from '../supabase/functions/_shared/config.ts';
-import { leadingFolder, run, sampleLinks, score, type Deps } from './ai-eval.ts';
+import { run, sampleLinks, score, type Deps } from './ai-eval.ts';
 
 const folder = (id: string, name: string, extra: object = {}) =>
   ({ id, parentId: null, name, isSystem: false, createdAt: 1, deletedAt: null, ...extra });
@@ -78,11 +78,6 @@ describe('score', () => {
   it('counts placed links, right and near ones, unusable replies and neurons', () => {
     const s = score([r('a'), r('b'), r('a1'), r(null), r('a', { invalid: true, neurons: 4 })], topOf);
     expect(s).toEqual({ total: 5, placed: 3, right: 1, near: 2, precision: 1 / 3, placedShare: 0.6, invalid: 1, neuronsPerLink: 2.4 });
-  });
-
-  it('takes the folder with most of the similarity as the closest', () => {
-    expect(leadingFolder([{ folderId: 'a', similarity: 0.9 }, { folderId: 'b', similarity: 0.5 }, { folderId: 'b', similarity: 0.5 }])).toBe('b');
-    expect(leadingFolder([])).toBeNull();
   });
 
   it('has no precision without moves', () => {
@@ -194,10 +189,10 @@ describe('run', () => {
     };
     const one = wrongOn((n) => n === 0);
     await run(one.deps);
-    expect(one.text()).toMatch(/for 100% of the links\. Cheapest within 5 points: Granite 4\.0 micro, 95%\. Closest saves, without a model: 0%/);
+    expect(one.text()).toMatch(/for up to 100% of the links\. Cheapest within 5 points: 3 with Granite 4\.0 micro, 95%/);
     const half = wrongOn((n) => n % 2 === 0);
     await run(half.deps);
-    expect(half.text()).toMatch(/Cheapest within 5 points: Llama 3\.1 8B, 100%/);
+    expect(half.text()).toMatch(/Cheapest within 5 points: 3 with Llama 3\.1 8B, 100%/);
   });
 
   it('counts an unusable reply as not placed when it is combined with the closest saves', async () => {
@@ -205,6 +200,17 @@ describe('run', () => {
     const f = fake({ chat: (m) => (m.includes('granite') && n++ % 2 ? Response.json({ success: true, result: { response: 'secret prose' } }) : null) });
     await run(f.deps);
     expect(f.text()).toMatch(/Closest \+ Granite 4\.0 micro\s+24\s+50%\s+100% \(12 of 12\)\s+100%\s+12/);
+  });
+
+  it('counts the card as right when any of its folders is', async () => {
+    // Granite is always wrong. Links come in pairs that look alike, too few for a vote.
+    const f = fake({
+      vector: (t) => { const [, kind, i] = t.match(/example\.com\/(cook|gym)(\d+)/)!; return Math.floor(Number(i) / 2) + (kind === 'cook' ? 0 : 20); },
+      chat: (m, no) => (m.includes('granite') ? reply({ folder_id: no === 1 ? 2 : 1, confidence: 1 }) : null),
+    });
+    await run(f.deps);
+    expect(f.text()).toMatch(/\n3 with Granite 4\.0 micro\s+24\s+100%\s+100% \(24 of 24\)/);
+    expect(f.text()).toMatch(/\nGranite 4\.0 micro\s+24\s+100%\s+0% \(0 of 24\)/);
   });
 
   it('counts a suggestion whatever confidence the model claims', async () => {
@@ -269,7 +275,7 @@ describe('run', () => {
       const f = fake({ chat: (_m, _no, n) => (n > after ? failure(429, 3036) : null) });
       await run(f.deps);
       expect(f.text()).toMatch(/nothing is decided/);
-      expect(f.text()).not.toMatch(/the best model|90% bar|good enough|keep halfvec/);
+      expect(f.text()).not.toMatch(/the card offers|90% bar|good enough|keep halfvec/);
       expect(f.text()).toContain('Vote, 256');
     }
   });
@@ -281,7 +287,7 @@ describe('run', () => {
     await run(f.deps);
     expect(f.text()).toMatch(/Granite 4\.0 micro stopped answering/);
     expect(f.text()).toMatch(/Granite 4\.0 micro \(left out\)\s+25\s+100%\s+100% \(25 of 25\)\s+100%\s+0\s+3 /);
-    expect(f.text()).toMatch(/Cheapest within 5 points: Llama 3\.1 8B, 100%/);
+    expect(f.text()).toMatch(/Cheapest within 5 points: 3 with Llama 3\.1 8B, 100%/);
   });
 
   it('counts a single failed call without dropping the model', async () => {
