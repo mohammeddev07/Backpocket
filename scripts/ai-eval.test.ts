@@ -113,7 +113,7 @@ function fake(o: {
     const prompt = body.messages[1].content as string;
     // The right answer: the number of the folder named after the link's address.
     const name = /url: https:\/\/example\.com\/cook/.test(prompt) ? 'Secretcooking' : 'Secretcooking › Secretgym';
-    const no = Number(prompt.match(new RegExp(`- (\\d+) \\| ${name}(?: \\||\\n)`))![1]);
+    const no = Number(prompt.match(new RegExp(`- (\\d+) \\| ${name}(?: \\||\\n)`))?.[1]);
     const model = url.split('/ai/run/')[1];
     return o.chat?.(model, no, ++chats) ?? reply({ folder_id: no, confidence: 0.95 });
   }) as typeof fetch;
@@ -228,7 +228,7 @@ describe('run', () => {
     expect(folders).toContainEqual({ id: 'fg', parentId: 'fc' });
     expect(links).toHaveLength(24);
     expect(links[0].near).toHaveLength(8);
-    expect(links[0].models['Llama 3.1 8B']).toEqual([links[0].folderId, 0.95]);
+    expect(links[0].models['Llama 3.1 8B']).toEqual([links[0].folderId, 0.95, false]);
   });
 
   it('keeps the results when the answers cannot be saved', async () => {
@@ -237,6 +237,25 @@ describe('run', () => {
     expect(await run(f.deps)).toBe(0);
     expect(f.text()).toMatch(/Could not save the answers/);
     expect(f.text()).not.toMatch(LEAKS);
+  });
+
+  it('counts new folders, with the right one hidden and with it there', async () => {
+    const b = backup(12);
+    b.folders.push(folder('fw', 'Secretwork'));
+    let there = 0;
+    const f = fake({
+      file: JSON.stringify(b),
+      vector: alone(),
+      // One needless new folder. With the right one hidden, `no` is not a number.
+      chat: (m, no) => (!no || (m.includes('granite') && there++ === 0)
+        ? reply({ folder_id: 1, fits: false, new_folder_path: 'Secretnew', confidence: 0.9 }) : null),
+    });
+    await run(f.deps);
+    expect(f.text()).toMatch(/hidden, the card offers a new one for 100% \(24 of 24\)/);
+    expect(f.text()).toMatch(/there, the card adds a new one for 4% \(1 of 24\)/);
+    expect(f.text()).not.toMatch(LEAKS);
+    expect(f.requests.filter((r) => r.body.messages)).toHaveLength(96);
+    expect(f.requests.at(-1)!.body.messages[1].content).not.toMatch(/Secretcooking|Secretgym/);
   });
 
   it('counts prose as unusable', async () => {

@@ -12,7 +12,7 @@ const DAY = 86_400_000;
 
 async function seedLibrary(page: Page): Promise<void> {
   await page.goto('./');
-  await page.locator('.queue').waitFor();
+  await page.locator('#linksList[role=none]').waitFor({ state: 'attached' });
   await page.evaluate(async (DAY) => {
     const now = Date.now();
     const folder = (id: string, name: string, color: string, isSystem = false) =>
@@ -60,7 +60,7 @@ async function seedLibrary(page: Page): Promise<void> {
     db.close();
   }, DAY);
   await page.reload();
-  await page.locator('.queue').waitFor();
+  await page.locator('#linksList[role=none]').waitFor({ state: 'attached' });
 }
 
 /** Leaves Settings and comes back to the app, which is when a due reminder appears. */
@@ -257,7 +257,7 @@ test('Settings shows only what applies: no account actions as a guest, bookmarkl
   await expect(page.locator('#settingsAccount')).toBeHidden();
   await expect(page.locator('#aiEnabledToggle')).toBeHidden();
   await expect(page.locator('#bookmarkletLink')).toBeVisible({ visible: !mobile });
-  await expect(page.locator('#faviconPrivacyToggle')).toBeVisible();
+  await expect(page.locator('#previewsToggle')).toBeVisible();
 });
 
 test('Turning on reminders shows an interactive nudge banner with Done + Undo and Escape dismiss', async ({ page }, info) => {

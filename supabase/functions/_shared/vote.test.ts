@@ -41,7 +41,18 @@ describe('folderChoices', () => {
   it("puts the folder with most of the similarity first, then the model's", () => {
     expect(folderChoices(saves, has('d'))).toEqual([has('b'), has('d'), has('a')]);
     expect(folderChoices(saves, has('b'))).toEqual([has('b'), has('a'), has('c')]);
-    expect(folderChoices(saves, { folderId: null, newFolderPath: 'New' })[1]).toEqual({ folderId: null, newFolderPath: 'New' });
+  });
+
+  const fresh = { folderId: null, newFolderPath: 'New' };
+
+  it('adds the new folder last when the closest saves and the model disagree, and not when they agree', () => {
+    expect(folderChoices(saves, { folderId: 'd', newFolderPath: 'New' })).toEqual([has('b'), has('d'), has('a'), fresh]);
+    expect(folderChoices(saves, { folderId: 'b', newFolderPath: 'New' })).toEqual([has('b'), has('a'), has('c')]);
+    expect(folderChoices([], { folderId: 'm', newFolderPath: 'New' })).toEqual([has('m'), fresh]);
+  });
+
+  it('puts a new folder first when the model says none of theirs fits', () => {
+    expect(folderChoices(saves, fresh)).toEqual([fresh, has('b'), has('a'), has('c')]);
   });
 
   it('works with only one side, and with neither', () => {

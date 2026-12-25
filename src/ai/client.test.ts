@@ -147,6 +147,12 @@ describe('AI calls', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it('never after our server failed by itself, since the AI call may already be counted', async () => {
+      reply(500, { code: 'internal', message: 'Something went wrong.' });
+      expect(await run(search())).toMatchObject({ code: 'failed', message: 'Something went wrong.' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
     it('never after a limit or a refusal', async () => {
       for (const [status, body] of [[429, { code: 'limit', scope: 'you', resets_at: '2026-12-26T00:00:00Z' }], [429, {}], [403, {}], [400, {}]] as const) {
         fetchMock.mockReset();

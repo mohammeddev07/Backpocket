@@ -1,5 +1,5 @@
 import { AI_CONFIG } from '@shared/config.ts';
-import { personDecided } from '@shared/vote.ts';
+import { folderChoices, personDecided } from '@shared/vote.ts';
 import type { ClassifyOutput, FolderContext } from '@shared/schemas.ts';
 import { inboxId, moveLinks } from '../actions';
 import { addAutoRule, getAutoRules, shouldOfferDomainRule } from '../data/rules';
@@ -48,13 +48,11 @@ export function applyResult(id: string, result: ClassifyOutput, model: string): 
   const target = result.folder_id ? store.folder(result.folder_id) : undefined;
   // The user chose a folder (at save time or since): keep it.
   const stillInInbox = cur.folderId === inboxId();
-  if (stillInInbox && ((target && !target.isSystem) || result.new_folder_path)) {
+  const [first, ...more] = stillInInbox
+    ? folderChoices([], { folderId: target && !target.isSystem ? target.id : null, newFolderPath: result.new_folder_path }) : [];
+  if (first) {
     meta.outcome = 'suggested';
-    meta.suggestion = {
-      folderId: target && !target.isSystem ? target.id : null,
-      newFolderPath: target ? null : result.new_folder_path,
-      reason: result.reason, confidence: result.confidence,
-    };
+    meta.suggestion = { ...first, reason: result.reason, confidence: result.confidence, ...(more.length && { more }) };
   }
   store.patch('links', id, { ...patch, aiMeta: meta });
 }

@@ -307,8 +307,8 @@
     <div class="topbar">
       <div class="topbar-text">
         <nav class="crumb" id="crumb" aria-label="Breadcrumb"></nav>
-        <h1 class="folder-title" id="folderTitle">Backpocket</h1>
-        <p class="folder-count" id="folderCount">Save what you find. A free, local-first bookmark manager.</p>
+        <h1 class="folder-title" id="folderTitle">Save what you find, and actually come back to it</h1>
+        <p class="folder-count" id="folderCount">Keep links from Instagram, TikTok, YouTube and the rest of the web in one place. Free, works offline, and no account needed.</p>
       </div>
       <div class="header-actions" id="headerActions"></div>
     </div>
@@ -371,42 +371,27 @@
     <h2 class="section-title links-section-title" id="linksSectionTitle" hidden>Saved links</h2>
     <ul class="links" id="linksList"></ul>
 
-    <section class="app-overview" id="appOverview" aria-labelledby="overviewTitle">
-      <div class="overview-head">
-        <p class="overview-eyebrow">Local-first · Private · Offline-ready</p>
-        <h2 class="overview-title" id="overviewTitle">Save what you find, and actually come back to it</h2>
-        <p class="overview-lead">Backpocket is a free bookmark manager and link saver for Instagram, TikTok, YouTube, X and the rest of the web. Keep everything tidy in nested folders, work through five picks in your Daily Queue, and use it offline without needing an account.</p>
-      </div>
+    <section class="app-overview" id="appOverview" aria-label="Getting started">
+      <button type="button" class="btn-island" id="overviewSaveBtn">
+        <span>Save your first link</span>
+        <span class="btn-island-disc" aria-hidden="true"><svg class="icon"><use href="#i-plus"/></svg></span>
+      </button>
+      <p class="overview-note">Without an account, your saves stay in this browser on your device. <a href="./privacy">Privacy policy</a></p>
       <ul class="overview-grid">
-        <li class="overview-card is-featured">
-          <span class="overview-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-link"/></svg></span>
-          <div class="overview-card-body">
-            <h3>Save in one tap from anywhere</h3>
-            <p>Install Backpocket from Chrome on Android to join the share sheet, add the free Apple Shortcut on iPhone, use the desktop bookmarklet, or simply paste any link right onto the page.</p>
-          </div>
-          <div class="overview-actions">
-            <button type="button" class="btn-island" id="overviewSaveBtn">
-              <span>Save your first link</span>
-              <span class="btn-island-disc" aria-hidden="true"><svg class="icon"><use href="#i-plus"/></svg></span>
-            </button>
-            <a class="btn-ghost" href="./iphone">iPhone share sheet</a>
-            <a class="btn-ghost" href="./privacy">Privacy policy</a>
-          </div>
+        <li class="overview-card">
+          <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-link"/></svg></span>
+          <h2>Save from anywhere</h2>
+          <p>Paste a link here, share one from your phone, or use the bookmarklet on a computer. Settings shows how to set them up.</p>
         </li>
         <li class="overview-card">
-          <span class="overview-icon is-accent" aria-hidden="true"><svg class="icon"><use href="#i-flame"/></svg></span>
-          <h3>Daily Queue and gentle nudges</h3>
-          <p>Turn saved links into five focused picks a day with a catch streak, revisit forgotten saves, get a weekly recap, and opt in to friendly nudges.</p>
+          <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-flame"/></svg></span>
+          <h2>Get five picks a day</h2>
+          <p>Your Daily Queue brings back a few saves at a time, so they get opened instead of forgotten.</p>
         </li>
         <li class="overview-card">
           <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-folder"/></svg></span>
-          <h3>Folders, search and optional AI</h3>
-          <p>Organize with colour-coded nested folders, tags, instant natural-language search and checklists. Sign in to use AI for sorting and search by meaning, with a daily limit.</p>
-        </li>
-        <li class="overview-card">
-          <span class="overview-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span>
-          <h3>Private by default</h3>
-          <p>Without an account, your saves live only in this browser on your device. Export a JSON backup or browser bookmarks HTML file anytime.</p>
+          <h2>Find it again</h2>
+          <p>Use folders, tags and search to keep things tidy. Sign in if you want AI to help with sorting, with a daily limit.</p>
         </li>
       </ul>
     </section>
@@ -414,7 +399,6 @@
     <footer class="app-footer">
       <span class="app-footer-brand">Backpocket</span>
       <nav class="app-footer-links" aria-label="About Backpocket">
-        <a href="./iphone">iPhone share sheet</a>
         <a href="./privacy">Privacy policy</a>
       </nav>
     </footer>
@@ -679,13 +663,14 @@
           <summary>What gets sent to AI</summary>
           <p>Nothing, until you sign in and turn on AI or add your own Gemini key. AI needs an account.</p>
           <ul class="ai-data-list">
-            <li><strong>Sorting and search by meaning:</strong> each link with its title, caption, note, tags and site, your folder names with a few titles as examples, and what you search for. When you turn AI on, this includes the saves you already have. This goes to Cloudflare's AI, which doesn't train on it.</li>
-            <li><strong>Weekly recap:</strong> titles (or site names), platforms and folders of the week's saves, and which ones you opened. This goes to Cloudflare's AI too.</li>
+            <li><strong>Sorting and search by meaning:</strong> each link with its title, caption, note, tags and site, your folder names with a few titles as examples, and what you search for. When you turn AI on, this includes the saves you already have. Backpocket's AI doesn't train on it.</li>
+            <li><strong>Weekly recap:</strong> titles (or site names), platforms and folders of the week's saves, and which ones you opened.</li>
             <li><strong>Plans, with your Gemini key:</strong> the folder name and each save's platform, title, note and caption, or its URL when it has no title, note or caption. This goes to Google.</li>
             <li><strong>Playful reminders, with your Gemini key:</strong> the title, platform, folder, site and age of the save. This goes to Google.</li>
             <li><strong>Past the daily limit, with AI on and your Gemini key:</strong> sorting and the recap go to Google instead, while the app is open.</li>
             <li><strong>Your key:</strong> saved only in this browser and sent straight to Google, never through Backpocket's server.</li>
           </ul>
+          <p>The <a href="./privacy">privacy policy</a> says who runs the AI.</p>
         </details>
       </div>
     </section>
@@ -724,22 +709,18 @@
     <section aria-labelledby="settingsDataTitle">
       <h3 class="settings-group-title" id="settingsDataTitle">Privacy &amp; data</h3>
       <div class="settings-group">
-        <div class="settings-item data-notice">
-          <span class="settings-icon" id="dataNoticeIcon" aria-hidden="true"><svg class="icon"><use href="#i-device"/></svg></span>
-          <span class="settings-text"><span class="settings-label" id="dataNoticeTitle">Stored on this device</span><span class="settings-desc" id="dataNoticeText"></span></span>
-        </div>
         <button type="button" class="row-btn has-sub" id="backupBtn" data-leaves-settings>
           <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg></span>
           <span class="settings-text">
             <span class="settings-label">Backup &amp; import</span>
-            <span class="settings-desc">Download a .json or .html copy, or restore a backup.</span>
+            <span class="settings-desc" id="backupDesc">Download a .json or .html copy, or restore a backup.</span>
           </span>
           <svg class="icon row-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
         </button>
         <label class="settings-item">
           <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield"/></svg></span>
-          <span class="settings-text"><span class="settings-label">Use local icons only</span><span class="settings-desc">Never look up icons, thumbnails or titles from Google, YouTube or TikTok.</span></span>
-          <input type="checkbox" class="switch" role="switch" id="faviconPrivacyToggle" />
+          <span class="settings-text"><span class="settings-label">Site icons and thumbnails</span><span class="settings-desc">From Google, YouTube and TikTok, which can see the links looked up. Turn off to use built-in icons.</span></span>
+          <input type="checkbox" class="switch" role="switch" id="previewsToggle" />
         </label>
         <a class="row-btn has-sub" href="./privacy">
           <span class="settings-icon" aria-hidden="true"><svg class="icon"><use href="#i-clipboard"/></svg></span>
@@ -775,7 +756,7 @@
       </div>
     </section>
 
-    <p class="settings-foot">Backpocket · Local-first bookmark manager</p>
+    <p class="settings-foot">Backpocket <span id="appVersion"></span></p>
   </div>
 </div>
 
@@ -886,7 +867,7 @@
   <div class="modal sheet" role="dialog" aria-modal="true" aria-labelledby="aiConsentTitle" aria-describedby="aiConsentText">
     <div class="sheet-handle" aria-hidden="true"></div>
     <h2 id="aiConsentTitle">Let Backpocket sort your saves?</h2>
-    <p class="save-hint ai-consent-text" id="aiConsentText">New saves get a folder or a choice of folders, a title and tags, you can search by meaning, and you get a weekly recap. To do this, Backpocket sends your links, including ones already saved, with their title, caption, note, tags and site, plus your folder names and a few titles from each, to Cloudflare's AI. It also sends what you search for, and for the recap the week's titles, platforms, folders and which links you opened. Cloudflare doesn't train on it. You can turn this off anytime in Settings.</p>
+    <p class="save-hint ai-consent-text" id="aiConsentText">New saves get a folder or a choice of folders, a title and tags, you can search by meaning, and you get a weekly recap. To do this, Backpocket sends your links, including ones already saved, with their title, caption, note, tags and site, plus your folder names and a few titles from each, to AI. It also sends what you search for, and for the recap the week's titles, platforms, folders and which links you opened. Backpocket's AI doesn't train on it. You can turn this off anytime in Settings. The <a href="./privacy" target="_blank" rel="noopener">privacy policy</a> says who runs it.</p>
     <p class="save-hint ai-consent-text" id="aiConsentKeyNote" hidden>When you reach the daily limit, Backpocket uses your own Gemini key instead, and those links go to Google.</p>
     <p class="field-error" id="aiConsentError" role="alert" hidden></p>
     <div class="modal-actions">

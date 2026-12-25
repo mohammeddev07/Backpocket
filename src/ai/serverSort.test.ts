@@ -37,7 +37,8 @@ const { hideToast } = await import('../ui/toast');
 const { AiError } = await import('./client');
 const { setOutcome } = await import('./sortResult');
 const { initServerSort, limitMessage, requestSort, showLimit } = await import('./serverSort');
-const { initSortOnSave, needsSort, suggestionChips } = await import('./sortOnSave');
+const { inboxSortHeaderButton, initSortOnSave, needsSort, suggestionChips } = await import('./sortOnSave');
+const { view } = await import('../ui/view');
 
 const INBOX = 'inbox-id';
 const RESET = '2026-12-26T00:00:00Z';
@@ -239,6 +240,49 @@ it('Sort Inbox includes a save whose suggested folder is gone', () => {
   expect(needsSort(suggested)).toBe(true);
   expect(needsSort(sorted(link(), INBOX, { outcome: 'undone' }))).toBe(false);
   expect(needsSort(link())).toBe(true);
+});
+
+describe('the Sort Inbox button', () => {
+  /** What the list header does on every change: build it again. */
+  const header = () => {
+    const el = document.createElement('div');
+    inboxSortHeaderButton(el);
+    return el.querySelector('button');
+  };
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    Object.assign(view, { mode: 'folder', folderId: INBOX });
+  });
+
+  it('becomes the progress bar, survives a redraw and turns blue once sorted', async () => {
+    const l = link();
+    const btn = header()!;
+    expect(btn.textContent).toBe('Sort Inbox (1)');
+    let finish = () => {};
+    fetchMock.mockImplementation(() => new Promise((r) => {
+      finish = () => r(new Response(JSON.stringify({ done: [l.id], waiting: 0, limit: null })));
+    }));
+    btn.click();
+    await flush();
+    expect(btn.classList.contains('is-progress')).toBe(true);
+    expect(btn.classList.contains('is-progress-done')).toBe(false);
+    expect(header()).toBe(btn);
+    finish();
+    await vi.waitFor(() => expect(btn.classList.contains('is-progress-done')).toBe(true));
+    await vi.waitFor(() => expect(btn.classList.contains('is-progress')).toBe(false), 2000);
+    expect(header()).not.toBe(btn);
+  });
+
+  it('never turns blue when nothing was sorted', async () => {
+    link();
+    const btn = header()!;
+    const add = vi.spyOn(btn.classList, 'add');
+    answer({}, 503);
+    btn.click();
+    await vi.waitFor(() => expect(messages()).toEqual(['Couldn\'t sort right now. Try again in a moment.']), 6000);
+    expect(add).not.toHaveBeenCalledWith('is-progress-done');
+    expect(header()!.textContent).toBe('Sort Inbox (1)');
+  }, 8000);
 });
 
 it('the Inbox card offers each folder with one tap, and leaves out deleted ones', async () => {

@@ -103,7 +103,7 @@ To use the share sheet on Android, install Backpocket from **Chrome**, even if B
 
 ### iPhone
 
-iOS doesn't let web apps join the share sheet, so Backpocket uses a free Apple Shortcut instead (no App Store). Follow the [step-by-step guide](https://backpocketapp.pages.dev/iphone), also linked from **Settings → Add to iPhone share sheet**. Backpocket suggests it once the first time you open it on an iPhone. The Shortcut opens `https://backpocketapp.pages.dev/?url=<link>`, which goes through the same path as an Android share.
+iOS doesn't let web apps join the share sheet, so Backpocket uses a free Apple Shortcut instead (no App Store). Follow the [step-by-step guide](https://backpocketapp.pages.dev/iphone), also linked from **Settings → iPhone share sheet**. Backpocket suggests it once the first time you open it on an iPhone. The Shortcut opens `https://backpocketapp.pages.dev/?url=<link>`, which goes through the same path as an Android share.
 
 The Shortcut opens **Safari**, not the home-screen app, and iOS keeps their storage separate. Sign in to the same account in both so saves made through the Shortcut sync to the home-screen app.
 
@@ -155,11 +155,11 @@ A titled save that the vote of similar links settles costs no model call. A fail
 
 ## Privacy
 
-- **Guests:** your saves are stored only in your browser. Nothing is sent to a Backpocket server, because guests never talk to one, and guests have no AI. Settings shows a plain "Stored on this device" notice.
-- **Signed in:** your folders, links and plans sync to a Supabase database (settings stay on the device), and the Settings notice says so. Row-level security means each account can only read its own rows.
+- **Guests:** your saves are stored only in your browser. Nothing is sent to a Backpocket server, because guests never talk to one, and guests have no AI. Next to Backup & import, Settings warns that clearing site data deletes the saves on the device.
+- **Signed in:** your folders, links and plans sync to a Supabase database (settings stay on the device). [privacy.html](privacy.html) says where everything is kept. Row-level security means each account can only read its own rows.
 - **AI:** only for signed-in people. With Backpocket's AI turned on, link text and folder names go to Cloudflare. With your own Gemini key, which needs no Turn on AI, some go to Google. [privacy.html](privacy.html) lists what is sent and when.
 - **Your own Gemini key** is stored only on that device (`localStorage`) and is only ever sent to Google.
-- **Third parties the page talks to:** Google Fonts, Google's favicon service, and YouTube/TikTok oEmbed for thumbnails and titles. **Settings → Use local icons only** turns off the favicon, thumbnail and title lookups, so the links you save are never sent to them.
+- **Third parties the page talks to:** Google Fonts, Google's favicon service, and YouTube/TikTok oEmbed for thumbnails and titles. Turning off **Settings → Site icons and thumbnails** stops the favicon, thumbnail and title lookups, so the links you save are never sent to them.
 - **Deleting your account** (Settings → Delete my account and cloud data) removes the account and all its cloud rows. You can choose to keep a local copy on the device.
 - The website bundle holds no server secret. The GitHub Pages deploy fails if a Google API key, a Cloudflare token or the name `CLOUDFLARE_API_TOKEN` or `JOBS_TOKEN` shows up in `dist/`.
 
@@ -224,7 +224,7 @@ npx supabase functions deploy delete-account --use-api
 Do these once, in this order.
 
 1. Create a free Cloudflare account and an API token with only the Workers AI permissions. Check that Cloudflare and Supabase are both on their free plans, or have a spending limit.
-2. Done twice on 2026-12-25 with 87 links: keep Granite (`SHARED_AI.chatModel`) and 768 numbers. The vote was right on 11 of 13 moves, too few to judge, and one of the three folders on the card was right for 76% of the rest. To repeat it: test the models on your own filed links, from a backup file, with Node 22.18 or newer: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in your shell, then `npm run ai:eval -- <backup file>`. Links move by the vote alone, so that has to be right on 90% of its moves; if it isn't, stop here. Under 20 moves is too few to tell: use a newer backup with more filed links, or accept that and rely on Undo. The last lines name the cheapest model with good suggestions, for `SHARED_AI.chatModel`. If 256 numbers cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` before step 3, because it can't be changed cheaply afterwards.
+2. Last done on 2026-12-25 with 87 links: keep Granite (`SHARED_AI.chatModel`) and 768 numbers. The vote was right on 11 of 13 moves, too few to judge, and one of the three folders on the card was right for 79% of the rest. Run it again after changing the prompt: it also counts how often the card offers a new folder when the right one is hidden (77%), and when it is there (62%). To repeat it: test the models on your own filed links, from a backup file, with Node 22.18 or newer: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in your shell, then `npm run ai:eval -- <backup file>`. Links move by the vote alone, so that has to be right on 90% of its moves; if it isn't, stop here. Under 20 moves is too few to tell: use a newer backup with more filed links, or accept that and rely on Undo. The last lines name the cheapest model with good suggestions, for `SHARED_AI.chatModel`. If 256 numbers cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` before step 3, because it can't be changed cheaply afterwards.
 3. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then `npx supabase db push --remote`. Do it at a quiet hour: it locks `links` for a moment, and saves wait for that. AI in installed older app versions stops here and returns with the new app.
 4. In the Supabase dashboard, under Authentication, check that Google is the only way to sign in: email and anonymous sign-ups off. The limits count per account, so accounts must not be free to make in bulk. Then set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string), with `npx supabase secrets set` or in the dashboard. `AI_SHARED_ENABLED` must be unset, or anything but `false`.
 5. `npx supabase functions deploy ai jobs delete-account --use-api`. A POST to `/functions/v1/jobs` without a token should answer `{"code":"unauthorized"}`.

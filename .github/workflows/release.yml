@@ -66,6 +66,8 @@ jobs:
       - name: Build
         run: npm run build
         env:
+          # Shown in Settings. Cloudflare works out the same one (scripts/app-version.ts).
+          APP_VERSION: ${{ inputs.tag || steps.tag.outputs.tag }}
           # Public by design (the anon key only works through RLS policies).
           # Set them as repository variables; secrets work too.
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL }}

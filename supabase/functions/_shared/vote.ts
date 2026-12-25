@@ -28,15 +28,18 @@ export function closestFolders(near: Near): string[] {
 
 /**
  * What to offer when no vote is clear: the closest saves' folder, the model's, then the next closest.
- * One of three was right for 76% of the owner's links, the model's folder alone for 34%.
+ * One of three was right for 79% of the owner's links, the model's folder alone for 44%.
+ * A new folder comes on top of those, but not when the closest saves and the model name the same
+ * one: then it was right for 80%. Small models hardly ever say that nothing fits, so when one does,
+ * the new folder goes first.
  */
 export function folderChoices(near: Near, model: Choice | null): Choice[] {
-  const [first, ...rest] = closestFolders(near).map((folderId): Choice => ({ folderId, newFolderPath: null }));
-  const seen = new Set<string>();
-  return [first, model, ...rest].filter((c): c is Choice => {
-    const key = c && (c.folderId ?? c.newFolderPath);
-    return !!key && !seen.has(key) && !!seen.add(key);
-  }).slice(0, SHARED_AI.maxChoices);
+  const [first, ...rest] = closestFolders(near);
+  const known = [...new Set([first, model?.folderId, ...rest])].filter((id): id is string => !!id)
+    .slice(0, SHARED_AI.maxChoices).map((folderId): Choice => ({ folderId, newFolderPath: null }));
+  if (!model?.newFolderPath || (model.folderId && model.folderId === first)) return known;
+  const fresh: Choice = { folderId: null, newFolderPath: model.newFolderPath };
+  return model.folderId ? [...known, fresh] : [fresh, ...known];
 }
 
 /**

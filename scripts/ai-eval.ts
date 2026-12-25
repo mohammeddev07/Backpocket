@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { normalizeUrl } from '../src/data/normalizeUrl.ts';
 import { cloudflare, estimateChars, estimateNeurons, UpstreamError, type Upstream } from '../supabase/functions/_server/cloudflare.ts';
-import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify } from '../supabase/functions/_shared/classify.ts';
+import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify, settleFolders } from '../supabase/functions/_shared/classify.ts';
 import { AI_CONFIG, SHARED_AI } from '../supabase/functions/_shared/config.ts';
 import { textHash } from '../supabase/functions/_shared/prompts.ts';
 import type { FolderContext } from '../supabase/functions/_shared/schemas.ts';
@@ -343,13 +343,21 @@ export async function run(deps: Deps): Promise<number> {
     .filter((e) => e.text !== fullText.get(e.id));
   texts.push(...extras.map((e) => e.text));
   const embedCost = (batch: string[]) => estimateNeurons(SHARED_AI.embedModel, estimateChars(batch.join('')), 0);
+  const topOf = (id: string): string => {
+    const seen = new Set<string>();
+    for (let f = lib.folders.get(id); f && !seen.has(f.id); f = f.parentId ? lib.folders.get(f.parentId) : undefined) { seen.add(f.id); id = f.id; }
+    return id;
+  };
+  /** The folders left without the right one and everything around it, as if the link fitted nowhere. */
+  const nowhere = (link: EvalLink, folders: FolderContext[]) => folders.filter((f) => topOf(f.id) !== topOf(link.folderId));
   let estimate = embedCost(texts);
   const tested: Sample[] = [];
   const wanted = evenly(lib.filed, opts.links);
   for (const link of wanted) {
     const folders = folderContext(lib, link);
     const chars = estimateChars(NUMBERED_SYSTEM + prompt(link, folders).prompt);
-    const cost = MODELS.reduce((sum, m) => sum + estimateNeurons(m, chars, MAX_REPLY_TOKENS), 0);
+    // Twice for the model in use: it is also asked with the right folder hidden.
+    const cost = [...MODELS, SHARED_AI.chatModel].reduce((sum, m) => sum + estimateNeurons(m, chars, MAX_REPLY_TOKENS), 0);
     if (estimate + cost > FREE_NEURONS) break;
     estimate += cost;
     tested.push({ link: firstSaved(link), folderId: link.folderId, folders });
@@ -396,7 +404,7 @@ export async function run(deps: Deps): Promise<number> {
   const results = new Map<string, Result[]>(MODELS.map((m) => [m, []]));
   const failed = new Map<string, number>(MODELS.map((m) => [m, 0]));
   const inARow = new Map<string, number>(MODELS.map((m) => [m, 0]));
-  /** Per link, each model's folder and how sure it was. */
+  /** Per link, each model's folder, how sure it was, and whether there was a new folder to offer. */
   const picks = new Map<string, Record<string, unknown>>(tested.map((t) => [t.link.id, {}]));
   const dropped = (model: string) => inARow.get(model)! >= 3;
   let stopped = '';
@@ -412,11 +420,12 @@ export async function run(deps: Deps): Promise<number> {
         const reply = await patiently(sleep, () => { lost += cost; }, () => client(model).chat({
           system: NUMBERED_SYSTEM, prompt: input.prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: TIMEOUT_MS,
         }));
-        const parsed = parseClassify(reply.text, input.folderIds);
+        const answer = parseClassify(reply.text, input.folderIds);
+        const parsed = answer && settleFolders(answer, folders);
         results.get(model)!.push(parsed
           ? { ...base, folderId: parsed.folder_id, invalid: false, neurons: reply.neurons }
           : { ...base, neurons: reply.neurons });
-        picks.get(link.id)![NAMES[model]] = parsed && [parsed.folder_id, parsed.confidence];
+        picks.get(link.id)![NAMES[model]] = parsed && [parsed.folder_id, parsed.confidence, !!parsed.new_folder_path];
         inARow.set(model, 0);
       } catch (e) {
         const code = e instanceof UpstreamError ? e.code : null;
@@ -440,11 +449,35 @@ export async function run(deps: Deps): Promise<number> {
     if ((index + 1) % 10 === 0) print(`Sorted ${index + 1} of ${tested.length} links.`);
   }
 
-  const topOf = (id: string): string => {
-    const seen = new Set<string>();
-    for (let f = lib.folders.get(id); f && !seen.has(f.id); f = f.parentId ? lib.folders.get(f.parentId) : undefined) { seen.add(f.id); id = f.id; }
-    return id;
-  };
+  /** Whether the card for this link offers a new folder. Without a card the link was moved. */
+  const offersNew = (n: Near, model: { folder_id: string | null; new_folder_path: string | null } | null) => !neighbourVote(n)
+    && folderChoices(n, model && { folderId: model.folder_id, newFolderPath: model.new_folder_path }).some((c) => c.newFolderPath);
+  const hidden = { asked: 0, offered: 0, neurons: 0 };
+  if (!stopped) {
+    for (const { link, folders } of tested) {
+      const rest = nowhere(link, folders);
+      if (!rest.length) continue;
+      const input = prompt(link, rest);
+      const cost = estimateNeurons(SHARED_AI.chatModel, estimateChars(NUMBERED_SYSTEM + input.prompt), MAX_REPLY_TOKENS);
+      try {
+        await sleep(GAP_MS);
+        const reply = await patiently(sleep, () => { lost += cost; }, () => client().chat({
+          system: NUMBERED_SYSTEM, prompt: input.prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: TIMEOUT_MS,
+        }));
+        hidden.neurons += reply.neurons;
+        hidden.asked++;
+        const parsed = parseClassify(reply.text, input.folderIds);
+        const others = lib.filed.filter((l) => topOf(l.folderId) !== topOf(link.folderId));
+        if (offersNew(nearest(others, link, vectors, asSaved), parsed && settleFolders(parsed, rest))) hidden.offered++;
+      } catch (e) {
+        // An extra: the results above stand without it.
+        if (!(e instanceof UpstreamError)) throw e;
+        print(`The new folder check stopped early. ${failure(e)}`);
+        break;
+      }
+    }
+  }
+
   const perLink = embedNeurons / texts.length;
   const cut = (all: Vectors): Vectors => new Map([...all].map(([id, v]) => [id, v.slice(0, SMALL_DIMS)]));
   const nears = (v: Vectors, saved: Vectors) => new Map(voteTested.map((l) => [l.id, nearest(lib.filed, l, v, saved)]));
@@ -478,7 +511,7 @@ export async function run(deps: Deps): Promise<number> {
     return ids.includes(expected) ? expected : ids[0] ?? null;
   });
   const agreeing = rowsFor(sampled, (n) => 'Closest + ' + n, (picked, n) => (leadingFolder(n) === picked ? picked : null));
-  const spent = embedNeurons + lost + [...results.values()].flat().reduce((sum, r) => sum + r.neurons, 0);
+  const spent = embedNeurons + lost + hidden.neurons + [...results.values()].flat().reduce((sum, r) => sum + r.neurons, 0);
 
   print('');
   if (stopped) print(`Stopped early. ${stopped} These are partial results.`);
@@ -497,6 +530,17 @@ export async function run(deps: Deps): Promise<number> {
   print('Not in use yet, places a link only when both name the same folder:');
   print(table(agreeing));
   print('');
+  if (hidden.asked) {
+    const answered = tested.filter((t) => picks.get(t.link.id)![NAMES[SHARED_AI.chatModel]] !== undefined);
+    const beside = answered.filter((t) => {
+      const pick = picks.get(t.link.id)![NAMES[SHARED_AI.chatModel]] as [string | null, number, boolean] | null;
+      return offersNew(near.get(t.link.id)!, pick && { folder_id: pick[0], new_folder_path: pick[2] ? 'new' : null });
+    }).length;
+    print(`New folders, ${NAMES[SHARED_AI.chatModel]}:`);
+    print(`With the right folder hidden, the card offers a new one for ${percent(hidden.offered / hidden.asked)} (${hidden.offered} of ${hidden.asked}). Higher is better.`);
+    if (answered.length) print(`With the right folder there, the card adds a new one for ${percent(beside / answered.length)} (${beside} of ${answered.length}). Lower is better.`);
+    print('');
+  }
   print(`About ${count(spent)} neurons used.`);
   print('The sample is spread evenly over folders, so everyday results can differ.');
   if (stopped) print('The run stopped early, so nothing is decided yet. Run it again later.');

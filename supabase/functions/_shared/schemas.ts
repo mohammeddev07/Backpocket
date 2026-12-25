@@ -17,6 +17,7 @@ export interface ClassifyInput {
 }
 export interface ClassifyOutput {
   folder_id: string | null;
+  /** Alone when no folder fits, or beside `folder_id` as another choice. */
   new_folder_path: string | null;
   title: string;
   tags: string[];
@@ -27,16 +28,18 @@ export interface ClassifyOutput {
 export const CLASSIFY_SCHEMA = {
   type: 'object',
   properties: {
-    folder_id: { type: ['string', 'null'], description: 'id of the best existing folder, or null' },
+    topic: { type: 'string', description: 'what the link is about, in 2 to 6 words' },
+    folder_id: { type: ['string', 'null'], description: 'id of the closest existing folder, or null' },
+    fits: { type: 'boolean', description: 'whether the topic really belongs in that folder' },
     new_folder_path: { type: ['string', 'null'], description: 'path for a new folder like "Recipes › Breakfast", or null' },
     title: { type: 'string', description: 'short descriptive title, max 80 characters' },
     tags: { type: 'array', items: { type: 'string' }, maxItems: 4 },
     confidence: { type: 'number', minimum: 0, maximum: 1 },
     reason: { type: 'string', description: 'why, in under 12 words' },
   },
-  required: ['folder_id', 'new_folder_path', 'title', 'tags', 'confidence', 'reason'],
+  required: ['topic', 'folder_id', 'fits', 'new_folder_path', 'title', 'tags', 'confidence', 'reason'],
   additionalProperties: false,
-  propertyOrdering: ['folder_id', 'new_folder_path', 'confidence', 'title', 'tags', 'reason'],
+  propertyOrdering: ['topic', 'folder_id', 'fits', 'new_folder_path', 'confidence', 'title', 'tags', 'reason'],
 };
 
 /** At most `max` long, without half an emoji: that can't be encoded, so the AI and the database refuse it. */
@@ -45,16 +48,21 @@ const str = (v: unknown, max: number) => (typeof v === 'string' ? cut(v.trim(), 
 const clamp01 = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 export const cleanTag = (t: string) => cut(t.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}-]/gu, ''), 30);
 
-/** Keeps only an existing folder id; trims everything else to sane sizes. */
+/** Names that say where a link is from, or nothing at all. */
+export const EMPTY_NAME = /^(instagram|tiktok|youtube|facebook|twitter|x|reddit|pinterest|linkedin|threads|inbox|other|others|misc|miscellaneous|general|unknown|uncategori[sz]ed|null|none|new( folder)?|(saved )?(links?|videos?|reels?|shorts|posts?|saves))$/i;
+
+/** Keeps only an existing folder id, unless the model says it doesn't fit and names a new one; trims everything else to sane sizes. */
 export function validateClassify(raw: unknown, folderIds: ReadonlySet<string>): ClassifyOutput {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const folderId = typeof o.folder_id === 'string' && folderIds.has(o.folder_id) ? o.folder_id : null;
-  const path = !folderId && typeof o.new_folder_path === 'string' && o.new_folder_path.trim()
-    ? o.new_folder_path.split(/\s*[›>/]\s*/).map((p) => cut(p.trim(), 60)).filter(Boolean).slice(0, 3).join(' › ')
-    : null;
+  const closest = typeof o.folder_id === 'string' && folderIds.has(o.folder_id) ? o.folder_id : null;
+  const parts = typeof o.new_folder_path === 'string'
+    ? o.new_folder_path.split(/\s*[›>/]\s*/).map((p) => cut(p.trim(), 60)).filter(Boolean).slice(0, 3)
+    : [];
+  const path = parts.length && !EMPTY_NAME.test(parts.at(-1)!) ? parts.join(' › ') : null;
+  const misfit = path && /^(false|no)$/i.test(String(o.fits));
   return {
-    folder_id: folderId,
-    new_folder_path: path || null,
+    folder_id: misfit ? null : closest,
+    new_folder_path: path,
     title: str(o.title, 120),
     tags: Array.isArray(o.tags) ? [...new Set(o.tags.filter((t): t is string => typeof t === 'string').map(cleanTag).filter(Boolean))].slice(0, 4) : [],
     confidence: clamp01(o.confidence),

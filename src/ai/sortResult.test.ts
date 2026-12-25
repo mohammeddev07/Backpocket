@@ -32,6 +32,8 @@ describe('a result from the own key', () => {
     expect(store.link(a.id)!.aiMeta).toMatchObject({ outcome: 'suggested', source: 'byok', suggestion: { folderId: job.id } });
 
     const b = createLink({ url: 'https://x.example/3', folderId: INBOX });
+    applyResult(a.id, out({ folder_id: job.id, new_folder_path: 'Interviews' }) as never, 'm');
+    expect(store.link(a.id)!.aiMeta!.suggestion).toMatchObject({ folderId: job.id, more: [{ folderId: null, newFolderPath: 'Interviews' }] });
     applyResult(b.id, out({ new_folder_path: 'Recipes › Breakfast', confidence: 0.95 }) as never, 'm');
     expect(store.link(b.id)!.folderId).toBe(INBOX);
     expect(store.link(b.id)!.aiMeta?.suggestion?.newFolderPath).toBe('Recipes › Breakfast');

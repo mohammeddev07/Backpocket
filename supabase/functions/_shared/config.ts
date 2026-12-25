@@ -79,6 +79,6 @@ export const SHARED_AI = {
   maxReplyTokens: 300,
   timeoutsMs: { chat: 30_000, embed: 15_000 },
   vote: { count: 8, minSame: 3, minShare: 0.7 },
-  /** Folders offered on an Inbox card. */
+  /** The person's own folders offered on an Inbox card. A new one can come on top. */
   maxChoices: 3,
 } as const;
