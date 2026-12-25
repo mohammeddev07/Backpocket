@@ -28,6 +28,7 @@ create table public.ai_jobs (
   unique (link_id, kind)
 );
 create index ai_jobs_due on public.ai_jobs (priority, run_after, id) where failed_at is null;
+create index ai_jobs_leased on public.ai_jobs (leased_until) where leased_until is not null;
 create index ai_jobs_user on public.ai_jobs (user_id, priority, run_after, id);
 
 alter table public.ai_jobs enable row level security;
@@ -154,7 +155,7 @@ begin
   ) t;
 
   -- Usually none. Switching AI on skips links that a save holds at that moment, and
-  -- a lock wait above 500 ms loses a job; both are made good here.
+  -- a lock wait above 500 ms loses a job. Links without an embedding get one here.
   select array_agg(n.id) into v_missed
   from new_rows n
   join public.user_ai a on a.user_id = n.user_id and a.ai_enabled
@@ -289,9 +290,8 @@ create trigger user_ai_switched after insert or update of ai_enabled on public.u
   for each row execute function public.bp_ai_switched();
 
 -- ---------------------------------------------------------------- working through jobs
--- At most 100 at once. A lease that ran out means the worker died, which counts as a
--- failed try, so a job that kills its worker can't go round for ever. Always planned for the actual p_user: with and without one
--- need different indexes.
+-- At most 100 at once; none means nothing is due. Always planned for the actual
+-- p_user: with and without one need different indexes.
 create function public.claim_ai_jobs(
   p_worker uuid,
   p_limit integer,
@@ -308,18 +308,43 @@ declare
   v_left integer := least(p_limit, 100);
   v_count integer;
 begin
+  -- A lease that ran out means the worker died. That counts as a failed try, so a job
+  -- that kills its worker can't go round for ever, and the job waits as after any
+  -- failure, so an outage doesn't use up every try at once.
+  with dead as materialized (
+    select j.id, j.attempts + 1 as attempts
+    from public.ai_jobs j
+    where j.leased_until <= now() and (p_user is null or j.user_id = p_user)
+    order by j.id
+    for update skip locked
+  )
+  update public.ai_jobs j
+  set attempts = dead.attempts,
+      run_after = now() + (1 + random() * 0.2) * case dead.attempts
+        when 1 then interval '30 seconds'
+        when 2 then interval '2 minutes'
+        when 3 then interval '10 minutes'
+        when 4 then interval '1 hour'
+        else interval '6 hours'
+      end,
+      failed_at = case when dead.attempts >= 6 then now() end,
+      last_error = 'The worker stopped before finishing.',
+      leased_until = null,
+      worker = null
+  from dead
+  where j.id = dead.id;
+
   -- One priority at a time, so jobs waiting for a later run_after are never read.
   for v_priority in 0..2 loop
     exit when v_left <= 0;
     return query
     with due as materialized (
-      select j.id, j.leased_until is not null as expired,
-             j.attempts + case when j.leased_until is null then 0 else 1 end as attempts
+      select j.id
       from public.ai_jobs j
       where j.priority = v_priority
         and j.failed_at is null
         and j.run_after <= now()
-        and (j.leased_until is null or j.leased_until <= now())
+        and j.leased_until is null
         and (p_user is null or j.user_id = p_user)
         and j.created_at <= now() - p_min_age
         and (select a.ai_enabled from public.user_ai a where a.user_id = j.user_id)
@@ -329,16 +354,12 @@ begin
     ),
     claimed as (
       update public.ai_jobs j
-      set attempts = due.attempts,
-          worker = case when due.attempts < 6 then p_worker end,
-          leased_until = case when due.attempts < 6 then now() + interval '3 minutes' end,
-          failed_at = case when due.attempts >= 6 then now() end,
-          last_error = case when due.expired then 'The worker stopped before finishing.' else j.last_error end
+      set worker = p_worker, leased_until = now() + interval '3 minutes'
       from due
       where j.id = due.id
       returning j.*
     )
-    select * from claimed c where c.failed_at is null order by c.run_after, c.id;
+    select * from claimed c order by c.run_after, c.id;
     get diagnostics v_count = row_count;
     v_left := v_left - v_count;
   end loop;
@@ -518,9 +539,9 @@ $$;
 
 -- ---------------------------------------------------------------- applying a result
 -- 'applied', 'changed' (the link is not as the caller read it, or the folder can't
--- be used) or 'gone' (no such link, or the person has AI off). Writes nothing unless it answers 'applied'. p_seen is the
--- updated_at the caller read, in full precision. Without p_folder the link stays
--- where it is.
+-- be used) or 'gone' (no such link, or the person has AI off). Writes nothing unless
+-- it answers 'applied'. p_seen is the updated_at the caller read, in full precision.
+-- Without p_folder the link stays where it is.
 create function public.apply_sort(
   p_user uuid,
   p_link uuid,

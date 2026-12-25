@@ -76,6 +76,10 @@ const clear = () => db.pg.exec('delete from public.ai_jobs');
 const claim = async (worker: string, limit = 50, userId: string | null = null, minAge = '0') =>
   (await db.asService(() =>
     db.pg.query<Job>('select * from public.claim_ai_jobs($1, $2, $3, $4)', [worker, limit, userId, minAge]))).rows;
+/** Lets time go by for every job. */
+const pass = (time: string) =>
+  db.pg.query(
+    `update public.ai_jobs set run_after = run_after - $1::interval, leased_until = leased_until - $1::interval`, [time]);
 const finish = (worker: string, ids: number[]) =>
   db.asService(() => db.pg.query('select public.finish_ai_jobs($1, $2)', [worker, ids]));
 const delay = (worker: string, ids: number[], until: string, countTry: boolean, error: string | null = null) =>
@@ -388,6 +392,10 @@ describe('working through the queue', () => {
     expect((await claim(W2)).map((j) => j.link_id)).toEqual([b]);
     expect(await claim(W2)).toEqual([]);
     await db.pg.query(`update public.ai_jobs set leased_until = now() - interval '1 second' where link_id = $1`, [a]);
+    // The worker died, which counts as a failed try, so the job waits like one.
+    expect(await claim(W2)).toEqual([]);
+    expect((await jobs(user))[0]).toMatchObject({ link_id: a, attempts: 1, worker: null, leased_until: null });
+    await pass('37 seconds');
     expect(await claim(W2)).toMatchObject([{ link_id: a, worker: W2, attempts: 1 }]);
     // The first worker comes back late: it no longer holds the job.
     await finish(W1, [first[0]!.id]);
@@ -433,21 +441,43 @@ describe('working through the queue', () => {
     expect(await claim(W1)).toMatchObject([{ link_id: id, attempts: 0, failed_at: null }]);
   });
 
-  it('a job whose worker never comes back fails at the sixth try too', async () => {
+  it('a job whose worker never comes back waits longer each time and fails at the sixth try', async () => {
     const user = await person();
     const id = await save(user);
-    const next = await save(user);
-    const crash = () =>
-      db.pg.query(`update public.ai_jobs set leased_until = now() - interval '1 second' where link_id = $1`, [id]);
+    const waits = [30, 120, 600, 3600, 21_600];
     for (let i = 0; i < 6; i++) {
-      expect(await claim(W1, 1)).toMatchObject([{ link_id: id, attempts: i }]);
-      await crash();
+      expect(await claim(W1)).toMatchObject([{ link_id: id, attempts: i }]);
+      await pass('181 seconds');
+      const next = await save(user);
+      // The dead job doesn't use up the only place.
+      expect((await claim(W2, 1)).map((j) => j.link_id)).toEqual([next]);
+      await db.pg.query('delete from public.ai_jobs where link_id = $1', [next]);
+      const [job] = await jobs(user);
+      expect(job).toMatchObject({ attempts: i + 1, worker: null, leased_until: null, last_error: expect.any(String) });
+      if (i === 5) {
+        expect(job!.failed_at).not.toBeNull();
+        break;
+      }
+      expect(job!.failed_at).toBeNull();
+      const wait = (job!.run_after.getTime() - Date.now()) / 1000;
+      expect(wait).toBeGreaterThan(waits[i]! - 5);
+      expect(wait).toBeLessThanOrEqual(waits[i]! * 1.2);
+      await pass(`${waits[i]! * 1.2} seconds`);
     }
-    expect((await claim(W1)).map((j) => j.link_id)).toEqual([next]);
-    expect((await jobs(user))[0]).toMatchObject({
-      attempts: 6, failed_at: expect.any(Date), worker: null, leased_until: null, last_error: expect.any(String),
-    });
+    await pass('1 day');
     expect(await claim(W1)).toEqual([]);
+  });
+
+  it('healthy jobs survive an outage of 18 minutes', async () => {
+    const user = await person();
+    for (let i = 0; i < 10; i++) await save(user);
+    for (let minute = 0; minute < 18; minute++) {
+      await claim(W1);
+      await pass('1 minute');
+    }
+    expect((await jobs(user)).map((j) => [j.attempts, j.failed_at])).toEqual(new Array(10).fill([3, null]));
+    await pass('10 minutes');
+    expect(await claim(W1)).toHaveLength(10);
   });
 
   it("delaying for a limit doesn't count as a try", async () => {
