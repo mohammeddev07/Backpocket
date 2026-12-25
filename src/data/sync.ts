@@ -240,6 +240,8 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
     return !r || r.at !== entry.at || now >= r.until;
   };
   const lackedRoom = ({ entry }: Waiting) => refused.get(entry.key)?.why === 'rows';
+  /** In a new folder the server refused: sending it would point at a folder no other device has. */
+  const folderMissing = ({ row }: Waiting) => 'folderId' in row && refused.get('folders:' + row.folderId)?.why === 'rows';
   const makesRoom = waiting.some((w) => w.row.deletedAt != null && isDue(w));
   const ready = waiting.filter((w) => isDue(w) || (makesRoom && lackedRoom(w)));
 
@@ -288,7 +290,8 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
     // references a folder the server hasn't seen.
     for (const deleted of [true, false]) {
       for (const kind of KINDS) {
-        const mine = ready.filter((w) => w.entry.kind === kind && (w.row.deletedAt != null) === deleted);
+        const mine = ready.filter((w) => w.entry.kind === kind && (w.row.deletedAt != null) === deleted
+          && (deleted || !folderMissing(w)));
         const groups = [['unsure', mine.filter((w) => !lackedRoom(w))], ['new', mine.filter(lackedRoom)]] as const;
         for (const [origin, rows] of groups) {
           for (let i = 0; i < rows.length; i += CHUNK) await send(kind, rows.slice(i, i + CHUNK), origin);

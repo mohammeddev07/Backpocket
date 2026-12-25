@@ -436,6 +436,25 @@ describe('storage limits', () => {
     expect(await waiting()).toEqual(['busy-1']);
   });
 
+  it('links wait for a new folder that was refused, so none points at an unknown folder', async () => {
+    const folder = { id: 'extra', parentId: null, name: 'Extra', color: '', isSystem: false, position: 1, createdAt: 1, updatedAt: 1, deletedAt: null };
+    server.refuse = (table, rows) => (table === 'folders' && rows.some((r) => r.id === 'extra') ? 'BP001' : null);
+    store.write('folders', [folder]);
+    store.write('links', [link({ id: 'inside', folderId: 'extra' }), link({ id: 'outside' })]);
+    await syncNow();
+    expect(await waiting()).toEqual(['extra', 'inside']);
+    expect(known('outside')).toBe(true);
+    server.upserts = [];
+    await syncNow();
+    expect(server.upserts).toEqual([]);
+    expect(syncState()).toMatchObject({ status: 'error', message: FULL });
+    server.refuse = null;
+    store.patch('folders', 'extra', { name: 'Extra again' });
+    await syncNow();
+    expect(await waiting()).toEqual([]);
+    expect(server.tables.links.get('inside')!.folder_id).toBe('extra');
+  });
+
   it('a day limit retries later instead of every few seconds', async () => {
     server.refuse = () => 'BP002';
     store.write('links', newLinks('day', 10));
