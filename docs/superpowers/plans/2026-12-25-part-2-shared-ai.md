@@ -19,7 +19,7 @@
 - Batch jobs that write for many people commit per person.
 - No guest data and no data of a person who hasn't agreed ever goes to Cloudflare.
 - Automatic changes set `updated_at` to the old value plus 1 ms, never to now, and apply only if the link is unchanged since it was read.
-- Limits, exactly: 20 model calls a day per person, burst 5 then 1 every 6 s; 200 searches a day; 500 embedded links a day; accounts under 24 hours old get 10 model calls a day and 25% of the live budget together; 6,000 neurons a day live and 4,000 batch, and from 20:00 UTC batch may use what is left. Days are UTC.
+- Limits, exactly: 30 model calls a day per person, burst 5 then 1 every 6 s; 200 searches a day; 500 embedded links a day; accounts under 24 hours old get 10 model calls a day and 25% of the live budget together; 6,000 neurons a day live and 4,000 batch, and from 20:00 UTC batch may use what is left. Days are UTC.
 - Retries, exactly: 30 s, 2 min, 10 min, 1 h, 6 h, with up to 20% randomness. Lease 3 minutes. 5 upstream failures in a row pause all calls for 5 minutes, then one test call.
 - Confidence to move: 0.8. Neighbour vote: 8 nearest, at least 3 in one folder holding at least 70% of the similarity weight.
 - No new packages. Node 22. `npm test`, `npm run typecheck` and `npm run check:functions` pass after every task.
@@ -39,7 +39,7 @@
 ## Decisions that differ from the spec
 
 - **One job row per link** instead of a list of links per job. Batches of up to 50 are formed when claiming. De-duplication is then a plain unique key.
-- **Links saved straight into a folder** call the model only when they have no title. Tags are filled in the same reply. Calling it for missing tags alone would spend most of a person's 20 calls.
+- **Links saved straight into a folder** call the model only when they have no title. Tags are filled in the same reply. Calling it for missing tags alone would spend most of a person's 30 calls.
 - **Only links created in the last 7 days** get a sort job by themselves. Older imported links are embedded, and the weekly sort handles them.
 - **Own Gemini key as a fallback (owner's decision, 2026-12-25).** Cloudflare is always used first. When the server answers with a limit, personal or service-wide, the app sorts the waiting saves and writes the recap with the person's own Gemini key, if they added one. Without a key they wait for the reset. This runs only while the app is open, because the key exists only on the device. Search by meaning can't fall back, because Gemini and Cloudflare vectors aren't comparable; it falls back to keyword search.
 - **Old limiter tables stay** until Part 3, unused, so the function can be rolled back.
@@ -152,7 +152,7 @@
 
 - [ ] **Step 1:** Write failing tests:
   - `the sixth quick model call is refused with user_rate and a retry time about 6 seconds ahead`
-  - `the 21st model call of a day is refused until 00:00 UTC; the next day it passes`
+  - `the 31st model call of a day is refused until 00:00 UTC; the next day it passes`
   - `accounts under 24 hours old stop at 10, and together at 25% of the live budget`
   - `the 201st search is refused`
   - `embedding 480 then 50 grants 20`
@@ -164,7 +164,7 @@
   - `clients can't read or call any of it` (42501)
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Write the migration. The person's row is locked before it is read.
-- [ ] **Step 4:** On local Postgres 16, race 50 `ai_charge` model calls for one person (fixed `p_now`, bucket capacity raised to 100 in `p_limits`). Expected: exactly 20 granted. Record the commands in the report.
+- [ ] **Step 4:** On local Postgres 16, race 50 `ai_charge` model calls for one person (fixed `p_now`, bucket capacity raised to 100 in `p_limits`). Expected: exactly 30 granted. Record the commands in the report.
 - [ ] **Step 5:** Run SQL tests and full suite. Commit: `feat: limit AI per person and in total`
 
 ### Task 4: Cloudflare client, prompt and vote
@@ -240,7 +240,7 @@ Per claimed batch: load links and drop missing ones; check again, right before a
   - `five failures stop all calls until the breaker allows one`
   - `the person's limit delays only their jobs and is reported with the reset time`
   - `two workers never process the same job` and `nothing is sent for someone who turned AI off after the claim`
-  - `50 waiting links make at most 20 model calls`
+  - `50 waiting links make at most 30 model calls`
   - `a link the app already sorted with the person's own key isn't sorted again`
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement the worker, then the functions. `jobs` compares `x-jobs-token` with the secret `JOBS_TOKEN` in constant time, answers 202 at once and works for up to 100 s in `EdgeRuntime.waitUntil`. Neither function logs link text.

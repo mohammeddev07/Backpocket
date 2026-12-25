@@ -111,7 +111,7 @@ It shows the reset time in local time. For search, recap and the other actions t
 
 | Limit | Value | Stops |
 |---|---|---|
-| Model calls per person | 20 a day, burst of 5, then 1 every 6 s | One heavy user |
+| Model calls per person | 30 a day, burst of 5, then 1 every 6 s | One heavy user |
 | Weekly sort per person | 40 model-sorted links a week | Huge Inbox imports |
 | Searches per person | 200 a day | Scripted searching |
 | Embeddings per person | 500 links a day; the rest wait | Bulk re-embedding |
@@ -198,7 +198,7 @@ Rough scale check: 1 million users with 10 new Inbox links a week, all sent to L
 ## Done when
 
 - Tests cover the +1 ms rule, eligibility, neighbour vote, batch validation, budget split and limits.
-- Against a local Supabase: an offline edit survives an automatic move, an undone link never moves again, one user can't read another's embeddings or sync channel, two workers never process the same job, and nothing is sent for a guest or a user who hasn't agreed. 50 parallel requests from one person never get more than 20 model calls. A save made while Cloudflare is failing is sorted after it recovers. A link over the limit is sorted after the reset.
+- Against a local Supabase: an offline edit survives an automatic move, an undone link never moves again, one user can't read another's embeddings or sync channel, two workers never process the same job, and nothing is sent for a guest or a user who hasn't agreed. 50 parallel requests from one person never get more than 30 model calls. A save made while Cloudflare is failing is sorted after it recovers. A link over the limit is sorted after the reset.
 - With 5,000 synthetic users and 250,000 links, claiming jobs and searching a 5,000-link library each take under 100 ms at the 95th percentile.
 - `npm test`, `npm run typecheck` and `npm run check:functions` pass.
 
