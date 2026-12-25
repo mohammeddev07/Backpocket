@@ -350,6 +350,8 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
     if (!stuck.length) return;
 
     // A full account still takes edits that don't grow it, so those go apart from new rows.
+    // For deletes the answer must be fresh: one the server lacks is dropped below.
+    for (const { entry, row } of stuck) if (row.deletedAt != null) onServer.delete(entry.key);
     await learnOnServer(kind, stuck);
     const edits = stuck.filter((w) => onServer.get(w.entry.key));
     const added = stuck.filter((w) => !onServer.get(w.entry.key));
@@ -381,7 +383,7 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
       await sendAll('folders', level.filter((w) => isReady(w) && !inMissing(w)));
       const left = level.filter((w) => !accepted.has(w.entry.key));
       await learnOnServer('folders', left);
-      for (const w of left) if (inMissing(w) || !onServer.get(w.entry.key)) missing.add(w.row.id);
+      for (const w of left) if (!onServer.get(w.entry.key)) missing.add(w.row.id);
     }
 
     for (const kind of ['links', 'plans'] as const) await sendAll(kind, ofKind(live, kind).filter((w) => isReady(w) && !inMissing(w)));

@@ -572,6 +572,34 @@ describe('storage limits', () => {
     expect(sent()).toContain('deeper');
   });
 
+  it('a folder the server has keeps syncing its links while its move into a refused folder waits', async () => {
+    store.write('folders', [newFolder('settled')]);
+    store.write('links', [link({ id: 'in-settled', folderId: 'settled' })]);
+    await syncNow();
+    server.refuse = (table, rows) => (table === 'folders' && rows.some((r) => r.id === 'no-space') ? 'BP001' : null);
+    store.write('folders', [newFolder('no-space')]);
+    store.patch('folders', 'settled', { parentId: 'no-space' });
+    store.patch('links', 'in-settled', { title: 'edited' });
+    store.write('links', [link({ id: 'added', folderId: 'settled' })]);
+    await syncNow();
+    expect(server.tables.links.get('in-settled')!.title).toBe('edited');
+    expect(known('added')).toBe(true);
+    expect(server.tables.folders.get('settled')!.parent_id).toBeNull();
+    expect(await waiting()).toEqual(['no-space', 'settled']);
+  });
+
+  it('asks the server again before forgetting a delete', async () => {
+    fullAfter(0);
+    store.write('links', [link({ id: 'other-tab' })]);
+    await syncNow();
+    expect(await waiting()).toEqual(['other-tab']);
+    // Another tab gets it through after this one was told the server lacks it.
+    server.write('links', toServer('links', store.link('other-tab')!, USER) as Row);
+    store.softDelete('links', ['other-tab']);
+    await syncNow();
+    expect(server.tables.links.get('other-tab')!.deleted_at).not.toBeNull();
+  });
+
   it('a refused edit replaced by a newer version from another device stops being reported', async () => {
     store.write('links', [link({ id: 'replaced' })]);
     await syncNow();
