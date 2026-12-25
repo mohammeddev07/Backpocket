@@ -1,10 +1,11 @@
 import type { LocalDb, OutboxEntry } from './localStore';
 import {
-  DEFAULT_SETTINGS, type Folder, type Kind, type Link, type Plan, type RowByKind, type Settings, type Snapshot,
+  DEFAULT_SETTINGS, type AnyRow, type Folder, type Kind, type Link, type Plan, type RowByKind, type Settings, type Snapshot,
 } from './types';
 
 export interface Change { kind: Kind | 'settings' | 'all'; ids: string[]; remote: boolean }
 type Listener = (c: Change) => void;
+interface HeldWrite { kind: Kind; rows: AnyRow[] }
 
 // In-memory copy of the local database. The UI reads from here synchronously
 // and every write goes to IndexedDB in the background (the same shape v1 had
@@ -19,6 +20,8 @@ export class Store {
   onPersistError: (e: unknown) => void = () => {};
   private listeners = new Set<Listener>();
   private _db: LocalDb | null = null;
+  /** Local writes made during `reload`, not in the database yet. */
+  private held: HeldWrite[] | null = null;
 
   get db(): LocalDb {
     if (!this._db) throw new Error('store not initialised');
@@ -30,6 +33,44 @@ export class Store {
     this.setSnapshot(await db.loadSnapshot());
     const saved = await db.getMeta<Partial<Settings>>('settings');
     this.settings = { ...DEFAULT_SETTINGS, ...(saved || {}) };
+  }
+
+  /**
+   * Shows what another tab put in the database. Writes made here while it
+   * loads are saved on top of it, except changes to rows that are gone from
+   * it: those are the last person's, and must not reach the next account.
+   */
+  async reload(): Promise<void> {
+    const old = new Set([...this.folders.keys(), ...this.links.keys(), ...this.plans.keys()]);
+    const settings = this.settings;
+    const held: HeldWrite[] = [];
+    this.held = held;
+    let replaced = false;
+    let fresh: Snapshot;
+    let saved: Partial<Settings> | undefined;
+    try {
+      [fresh, saved] = await Promise.all([this.db.loadSnapshot(), this.db.getMeta<Partial<Settings>>('settings')]);
+    } catch (e) {
+      if (held.length) this.onPersistError(e);
+      throw e;
+    } finally {
+      replaced = this.held !== held;
+      if (!replaced) this.held = null;
+    }
+    if (this.settings === settings) this.settings = { ...DEFAULT_SETTINGS, ...(saved || {}) };
+    if (replaced) return; // by an import, which is newer than what was read
+    this.setSnapshot(fresh);
+    const inbox = this.liveFolders().find((f) => f.isSystem)?.id;
+    // A new save may have been put in a folder that is gone now.
+    const rehome = (r: AnyRow): AnyRow => {
+      if ('parentId' in r) return this.folder(r.parentId) ? r : { ...r, parentId: null };
+      return this.folder(r.folderId) || !inbox ? r : { ...r, folderId: inbox };
+    };
+    for (const { kind, rows } of held) {
+      const map = this.map(kind);
+      this.write(kind, rows.filter((r) => map.has(r.id) || !old.has(r.id)).map(rehome) as never);
+    }
+    this.emit({ kind: 'all', ids: [], remote: true });
   }
 
   private setSnapshot(s: Snapshot): void {
@@ -80,6 +121,11 @@ export class Store {
       return { ...r, updatedAt: Math.max(now, (prev?.updatedAt ?? 0) + 1) } as RowByKind[K];
     });
     for (const r of stamped) map.set(r.id, r);
+    if (this.held) {
+      this.held.push({ kind, rows: stamped });
+      this.emit({ kind, ids: stamped.map((r) => r.id), remote: false });
+      return stamped;
+    }
     const outbox: OutboxEntry[] | undefined = this.trackOutbox
       ? stamped.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: r.updatedAt }))
       : undefined;
@@ -118,6 +164,7 @@ export class Store {
 
   /** Replace everything (import "Replace", sign-out wipe, account switch). */
   async replaceAll(s: Snapshot): Promise<void> {
+    this.held = null;
     this.setSnapshot(s);
     await this.db.replaceSnapshot(s);
     this.emit({ kind: 'all', ids: [], remote: false });

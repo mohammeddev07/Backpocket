@@ -17,7 +17,7 @@ import { relativeTime } from './format';
 import { runButtonProgress } from './interactions';
 import { closeModal, onModalClose, openModal } from './modal';
 import { showToast } from './toast';
-import { go } from './view';
+import { go, view } from './view';
 
 // Account: Google sign-in, first-sign-in upload of guest data, sign out,
 // account deletion, and the sync status line at the top of Settings.
@@ -34,6 +34,7 @@ export function onAccountConnected(fn: (u: AuthUser) => void): void { connectedL
 let savesOf: string | null = null;
 function connectedTo(u: AuthUser): void {
   savesOf = u.id;
+  if (currentUser()?.id !== u.id) return; // connectAccount goes on with who is signed in now
   setAccountLink(u.id);
   setTimeout(() => connectedListeners.forEach((fn) => fn(u)), 250);
 }
@@ -181,23 +182,51 @@ function askUpload(localCount: number, added: number, skipped: number): Promise<
   });
 }
 
+/** Another tab changed whose saves this device holds, so what's in memory here is older. */
+async function reloadSaves(linked: string | null): Promise<void> {
+  stopSync('signed-out'); // it would take the new outbox for the old saves
+  setSyncState({ status: 'syncing', message: 'Connecting your account…' });
+  store.trackOutbox = !!linked;
+  // Runs before the re-render, which stays in the current view.
+  const leave = store.subscribe(() => { if (view.mode === 'folder' && !store.folder(view.folderId)) go('all'); });
+  try { await store.reload(); } finally { leave(); }
+  savesOf = linked;
+}
+
 let connecting = false;
 /** Links this device's data with the signed-in account (runs on every sign-in). */
 async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
   if (connecting) return;
   connecting = true;
+  let overtaken = false;
+  try { overtaken = await linkAccount(u, forcePrompt); } finally { connecting = false; }
+  // While a question was open here, another tab may have signed out or
+  // switched. That sign-in found this one still busy, so it starts now.
+  const now = currentUser();
+  if (now?.id !== u.id) {
+    const linked = await linkedUserId();
+    if (connecting || currentUser()?.id !== now?.id) return;
+    stopSync(linked ? 'signed-out' : 'local');
+  } else if (!overtaken) return;
+  if (now) await connectAccount(now);
+}
+
+/** Returns true if the account or the saves here changed meanwhile, and it stopped without acting. */
+async function linkAccount(u: AuthUser, forcePrompt: boolean): Promise<boolean> {
   try {
     const linked = await linkedUserId();
+    const overtaken = async () => (await linkedUserId()) !== linked || currentUser()?.id !== u.id;
+    if (savesOf !== linked) await reloadSaves(linked);
+    if (currentUser()?.id !== u.id) return true;
     if (linked === u.id && !forcePrompt) {
-      // Another tab connected this account, so what's in memory here is older.
-      if (savesOf !== u.id) { await store.init(store.db); go('all'); }
       startSync(u.id);
       connectedTo(u);
-      return;
+      return false;
     }
 
     setSyncState({ status: 'syncing', message: 'Connecting your account…' });
     const account = await fetchAccount();
+    if (await overtaken()) return true;
     const local = store.snapshot();
 
     if (linked && linked !== u.id) {
@@ -212,22 +241,24 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
           confirmLabel: 'Switch account',
           danger: true,
         });
+        if (await overtaken()) return true;
         if (!ok) {
           await signOut();
-          return;
+          return false;
         }
       }
       await adoptAccount(u.id, account);
       go('all');
       showToast('Signed in as ' + (u.email || 'your account'), true);
       connectedTo(u);
-      return;
+      return false;
     }
 
     if (hasGuestData(local)) {
       const merge = mergeGuestIntoAccount(local, account.snapshot, u.id);
       const ok = await askUpload(countLive(local), merge.addedLinks, merge.skippedDuplicates);
-      if (!ok) { stopSync('pending-link'); setAccountLink(u.id, 'declined'); return; }
+      if (await overtaken()) { closeModal(byId('uploadModal')); return true; }
+      if (!ok) { stopSync('pending-link'); setAccountLink(u.id, 'declined'); return false; }
       const btn = byId<HTMLButtonElement>('uploadConfirmBtn');
       try {
         await runButtonProgress(btn, () => adoptAccount(u.id, account, merge), {
@@ -240,24 +271,25 @@ async function connectAccount(u: AuthUser, forcePrompt = false): Promise<void> {
           (merge.skippedDuplicates ? ' (' + merge.skippedDuplicates + ' already there)' : ''), true);
         connectedTo(u);
       } catch (e) {
+        if (await overtaken()) { closeModal(byId('uploadModal')); return true; }
         const err = byId('uploadError');
         err.textContent = 'Upload failed - nothing was changed on this device. ' + ((e as Error)?.message || '');
         err.hidden = false;
         stopSync('pending-link', 'Upload failed - your saves are still on this device');
         setAccountLink(u.id, 'declined');
       }
-      return;
+      return false;
     }
 
     await adoptAccount(u.id, account);
     go('all');
     connectedTo(u);
   } catch (e) {
+    if (currentUser()?.id !== u.id) return true;
     setSyncState({ status: 'error', message: (e as Error)?.message });
     setAccountLink(u.id, 'failed');
-  } finally {
-    connecting = false;
   }
+  return false;
 }
 
 /** Asks again to upload the saves on this device, after an earlier "Not now". */

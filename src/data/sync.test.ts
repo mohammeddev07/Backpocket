@@ -919,6 +919,25 @@ describe('a pull still running at sign-out', () => {
   });
 });
 
+describe('a push still running at sign-out', () => {
+  it('leaves the outbox alone, which may hold the next account\'s edits', async () => {
+    startSync(USER);
+    await syncNow();
+    await store.db.putRows('links', [], [{ key: 'links:next-edit', kind: 'links', id: 'next-edit', at: 1 }]);
+    const read = store.db.outboxAll;
+    const spy = vi.spyOn(store.db, 'outboxAll').mockImplementationOnce(async () => {
+      const entries = await read();
+      stopSync('signed-out');
+      return entries;
+    });
+    await syncNow();
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+    expect((await store.db.outboxAll()).map((e) => e.id)).toEqual(['next-edit']);
+    await store.db.outboxClear();
+  });
+});
+
 describe('poll pacing', () => {
   it('retry delays double to a 5 minute cap and are jittered within [cap/2, cap]', () => {
     expect(backoffDelay(1, () => 0)).toBe(7_500);

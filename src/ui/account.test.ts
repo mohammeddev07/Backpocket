@@ -24,7 +24,8 @@ vi.mock('../cloud/supabase', () => ({
     maybeSingle: async () => (net.down ? { data: null, error: {} } : { data: { ai_enabled: true, weekly_sort: true }, error: null }),
   }) }) }) }),
 }));
-vi.mock('./view', () => ({ go: () => {}, renderMain: () => {}, renderNav: () => {}, view: {} }));
+const go = vi.hoisted(() => vi.fn());
+vi.mock('./view', () => ({ go, renderMain: () => {}, renderNav: () => {}, view: {} }));
 vi.mock('./toast', () => ({ showToast: () => {} }));
 vi.mock('../data/sync', async (original) => {
   const real = await original<typeof import('../data/sync')>();
@@ -146,8 +147,10 @@ it('a tab still showing old saves reloads them when another tab switched the acc
   const db = store.db;
   const theirs = vi.spyOn(db, 'loadSnapshot').mockResolvedValue(freshInboxSnapshot(1, 'bob-inbox'));
   await db.setMeta('linkedUserId', 'bob');
+  go.mockClear();
   signIn(bob);
   await vi.waitFor(() => expect(ready()).toBe(true));
   expect(store.liveLinks()).toHaveLength(0);
+  expect(go).not.toHaveBeenCalled();
   theirs.mockRestore();
 });

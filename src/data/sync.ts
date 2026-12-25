@@ -260,6 +260,8 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   retryHeld = false;
   if (retry) pushPausedUntil = 0;
   const entries = await store.db.outboxAll();
+  // Entries of an account just switched to would look like orphans below.
+  if (activeUser !== uid) throw new Error('The account changed during a sync');
   const keys = new Set(entries.map((e) => e.key));
   for (const key of refused.keys()) if (!keys.has(key)) refused.delete(key);
   if (!entries.length) return { sent: false, refusal: null };
