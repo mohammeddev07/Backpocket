@@ -98,8 +98,10 @@ export interface Settings {
   iosHelpShown: boolean;
   /** Opt-in "forgotten save" nudges (in-app, plus system notifications where supported). */
   remindersEnabled: boolean;
-  /** Link list as rows or a 2-column card grid. */
+  /** Link list as rows or a 2-column card grid, on phones. */
   libraryLayout: 'list' | 'grid';
+  /** The same choice for tablets and desktop, where cards are the default. */
+  libraryLayoutWide: 'list' | 'grid';
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -112,4 +114,5 @@ export const DEFAULT_SETTINGS: Settings = {
   iosHelpShown: false,
   remindersEnabled: false,
   libraryLayout: 'list',
+  libraryLayoutWide: 'grid',
 };

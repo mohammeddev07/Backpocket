@@ -13,6 +13,7 @@ import { byId } from './ui/dom';
 import { initFiltersSheet } from './ui/filtersSheet';
 import { initFolderDialogs } from './ui/folderDialogs';
 import { initFolderPicker } from './ui/folderPicker';
+import { initKeyboardInset } from './ui/keyboardInset';
 import { initLinkEditor } from './ui/linkEditor';
 import { initLibrary } from './ui/library';
 import { initList } from './ui/list';
@@ -69,6 +70,7 @@ async function boot(): Promise<void> {
   initLibrary();
   initQueue();
   initSaveBox();
+  initKeyboardInset();
   initSettings();
   initBackupModal();
   initConfirmDialog();

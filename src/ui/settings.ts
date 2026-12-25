@@ -2,6 +2,7 @@ import { backfillThumbnails } from '../actions';
 import { THEME_KEY } from '../data/migrate';
 import { store } from '../data/store';
 import { byId, svgIcon } from './dom';
+import { libraryLayout, setLibraryLayout, wideScreen } from './libraryLayout';
 import { closeModal, onModalClose, openModal } from './modal';
 import { setOdometerValue } from './odometer';
 import { transitionThemeInk } from './themeTransition';
@@ -126,10 +127,10 @@ function renderLayoutPicker(): void {
       { value: 'list', label: 'List', icon: 'list' },
       { value: 'grid', label: 'Grid', icon: 'grid' },
     ],
-    store.settings.libraryLayout,
-    (libraryLayout) => {
-      if (store.settings.libraryLayout === libraryLayout) return;
-      store.setSettings({ libraryLayout });
+    libraryLayout(),
+    (layout) => {
+      if (libraryLayout() === layout) return;
+      setLibraryLayout(layout);
       renderLayoutPicker();
     },
   );
@@ -177,6 +178,7 @@ export function initSettings(): void {
   const settingsModal = byId('settingsModal');
   byId('meBtn').onclick = openSettings;
   byId('tabSettings').onclick = openSettings;
+  wideScreen().addEventListener('change', renderLayoutPicker);
   byId('closeSettingsBtn').onclick = () => closeModal(settingsModal);
   // A reload while Settings was open keeps that entry's state; it's not ours any more.
   if (history.state?.bpSettings) history.replaceState(null, '');
