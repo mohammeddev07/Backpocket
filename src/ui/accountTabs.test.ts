@@ -296,6 +296,21 @@ it('saves another tab removed are not offered to the next account', async () => 
   expect(uploaded('ann-link')).toEqual([]);
 });
 
+it('a first upload that does not fit on the device loses nothing, and the next save is stored', async () => {
+  await otherTabHolds(null, savesFor('guest'));
+  auth.user = ann;
+  const app = await load();
+  await vi.waitFor(() => expect(shown('uploadModal')).toBe(true));
+  vi.spyOn(app.store.db, 'replaceSnapshot').mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'));
+  click('uploadConfirmBtn');
+  await vi.waitFor(() => expect(app.sync.syncState().status).toBe('pending-link'));
+  app.store.write('links', [link('after', 'guest')]);
+  await wait(20);
+  expect(toasts).toEqual([]);
+  expect((await other.loadSnapshot()).links.map((l) => l.id).sort()).toEqual(['after', 'guest-link']);
+  expect(app.store.liveLinks().map((l) => l.id).sort()).toEqual(['after', 'guest-link']);
+});
+
 it('an upload answered after another tab changed the account uploads nothing and connects the new one', async () => {
   await otherTabHolds(null, savesFor('guest'));
   auth.user = ann;

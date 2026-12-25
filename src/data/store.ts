@@ -24,6 +24,8 @@ export class Store {
   onAccountMoved: (lost: 'save' | 'change' | null) => void = () => {};
   private listeners = new Set<Listener>();
   private _db: LocalDb | null = null;
+  /** Local writes made while the database changes owner. They'd be refused, or stored under the wrong one. */
+  private held: Array<{ kind: Kind; rows: AnyRow[] }> | null = null;
   /** Counts local writes, so `reload` can tell that it missed one. */
   private writes = 0;
 
@@ -103,6 +105,11 @@ export class Store {
     const lost = stamped.some((r) => !map.has(r.id)) ? 'save' : 'change';
     for (const r of stamped) map.set(r.id, r);
     this.writes++;
+    if (this.held) {
+      this.held.push({ kind, rows: stamped });
+      this.emit({ kind, ids: stamped.map((r) => r.id), remote: false });
+      return stamped;
+    }
     // An account's edits are queued even while signed out, for the next sign-in.
     const outbox: OutboxEntry[] | undefined = this.owner != null
       ? stamped.map((r) => ({ key: kind + ':' + r.id, kind, id: r.id, at: r.updatedAt }))
@@ -157,16 +164,44 @@ export class Store {
   /** Replace everything (sign-out wipe, account switch), and in the same step whose saves these are. */
   async replaceAll(s: Snapshot, owner = this.owner): Promise<void> {
     this.writes++;
-    this.owner = owner;
+    const { folders, links, plans } = this;
     this.setSnapshot(s);
-    await this.db.replaceSnapshot(s, { [META_LINKED]: owner });
+    await this.changeOwner(owner, () => this.db.replaceSnapshot(s, { [META_LINKED]: owner }), () => {
+      Object.assign(this, { folders, links, plans });
+      this.emit({ kind: 'all', ids: [], remote: true });
+    });
     this.emit({ kind: 'all', ids: [], remote: false });
+  }
+
+  /** Shows the new owner at once, and the old one again if that can't be stored. */
+  private async changeOwner(owner: string | null, save: () => Promise<void>, undo: () => void = () => {}): Promise<void> {
+    const before = this.owner;
+    const shown = new Set([...this.folders.keys(), ...this.links.keys(), ...this.plans.keys()]);
+    const held: NonNullable<Store['held']> = [];
+    this.held = held;
+    this.owner = owner;
+    try { await save(); } catch (e) {
+      this.owner = before;
+      undo();
+      throw e;
+    } finally {
+      if (this.held === held) this.held = null;
+      const inbox = this.liveFolders().find((f) => f.isSystem)?.id;
+      // After an undo, a save made meanwhile may be in a folder that is gone again.
+      const rehome = (r: AnyRow): AnyRow => {
+        if ('parentId' in r) return !r.parentId || this.folders.has(r.parentId) ? r : { ...r, parentId: null };
+        return this.folders.has(r.folderId) || !inbox ? r : { ...r, folderId: inbox };
+      };
+      for (const { kind, rows } of held) {
+        const map = this.map(kind);
+        this.write(kind, rows.filter((r) => map.has(r.id) || !shown.has(r.id)).map(rehome) as never);
+      }
+    }
   }
 
   /** The same saves now belong to someone else, or to nobody. */
   async setOwner(owner: string | null): Promise<void> {
-    this.owner = owner;
-    await this.db.setMeta(META_LINKED, owner);
+    await this.changeOwner(owner, () => this.db.setMeta(META_LINKED, owner));
   }
 
   setSettings(patch: Partial<Settings>): void {

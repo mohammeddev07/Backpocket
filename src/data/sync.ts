@@ -29,8 +29,9 @@ const MAX_SPLITS = 40;
 const LEFTOVER_RETRY_MS = 60_000;
 const cursorKey = (uid: string, kind: Kind) => `syncCursor:${uid}:${kind}`;
 const changedKey = (uid: string) => `syncChangedAt:${uid}`;
-/** How far the repair below got, or 'done'. */
+/** How far the repair below got and when it may start, or 'done'. */
 const repairKey = (uid: string) => `strandedRepair:${uid}`;
+type RepairState = { kind: number; after: string; due: number } | 'done';
 
 /** Retry delay after `failures` in a row: 15 s doubling to 5 min, spread so devices don't retry in step. */
 export function backoffDelay(failures: number, rand = Math.random): number {
@@ -184,8 +185,7 @@ export function startSync(userId: string): void {
   pushPausedUntil = 0;
   retryHeld = false;
   requestSync(0);
-  clearTimeout(repairTimer);
-  repairTimer = setTimeout(() => void repairStranded(), repairDelay());
+  void scheduleRepair(userId).catch(() => {});
   liveChannel.start(userId); // also leaves the previous account's channel
 }
 
@@ -255,6 +255,20 @@ async function runOnce(): Promise<void> {
 /** Long after the start, and spread so an update doesn't make every device ask at once. */
 export function repairDelay(rand = Math.random): number { return Math.round(60_000 + rand() * 240_000); }
 
+/** The due time is kept, so sessions shorter than the delay get there too. */
+async function scheduleRepair(uid: string): Promise<void> {
+  let at = await store.db.getMeta<RepairState | null>(repairKey(uid));
+  if (at === 'done') return;
+  if (!at) {
+    at = { kind: 0, after: '', due: Date.now() + repairDelay() };
+    await store.db.setMeta(repairKey(uid), at);
+  }
+  if (activeUser !== uid) return;
+  clearTimeout(repairTimer);
+  // At least 10 s, to let the first sync go first; at most the longest delay, in case the clock was set back.
+  repairTimer = setTimeout(() => void repairStranded(), Math.min(300_000, Math.max(10_000, at.due - Date.now())));
+}
+
 /**
  * Once per device and account: older versions could drop another tab's outbox
  * entry before its row went up. A live row that isn't queued and that the
@@ -267,7 +281,7 @@ export async function repairStranded(): Promise<void> {
   const uid = activeUser;
   if (!uid) return;
   try {
-    let at = (await store.db.getMeta<{ kind: number; after: string } | 'done' | null>(repairKey(uid))) ?? { kind: 0, after: '' };
+    let at = (await store.db.getMeta<RepairState | null>(repairKey(uid))) ?? { kind: 0, after: '', due: 0 };
     while (at !== 'done') {
       const kind = KINDS[at.kind]!;
       const rows = await store.db.page(kind, at.after, PAGE);
@@ -275,8 +289,8 @@ export async function repairStranded(): Promise<void> {
       const known = await knownIds(await getSupabase(), kind, live);
       if (activeUser !== uid) return;
       if (await store.db.requeue(uid, kind, live.filter((id) => !known.has(id)))) requestSync(1000);
-      if (rows.length === PAGE) at = { kind: at.kind, after: rows[PAGE - 1]!.id };
-      else at = at.kind + 1 < KINDS.length ? { kind: at.kind + 1, after: '' } : 'done';
+      if (rows.length === PAGE) at = { ...at, after: rows[PAGE - 1]!.id };
+      else at = at.kind + 1 < KINDS.length ? { ...at, kind: at.kind + 1, after: '' } : 'done';
       await store.db.setMeta(repairKey(uid), at);
     }
   } catch { /* the next start goes on from the last page */ }

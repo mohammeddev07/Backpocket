@@ -1116,6 +1116,25 @@ describe('repairing what an older version left behind', () => {
     expect(server.asked).toEqual([]);
   });
 
+  it('keeps its due time across starts, so short sessions still reach it', async () => {
+    const due = async () => (await store.db.getMeta<{ due: number }>(REPAIR))?.due;
+    const before = Date.now();
+    startSync(USER);
+    await vi.waitFor(async () => expect(await due()).toBeGreaterThanOrEqual(before + 60_000));
+    const first = await due();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    startSync(USER);
+    await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms! > 50_000 && ms! <= first! - before)).toBe(true));
+    expect(await due()).toBe(first);
+    await store.db.setMeta(REPAIR, { kind: 1, after: 'x', due: 1 });
+    timers.mockClear();
+    startSync(USER);
+    await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms === 10_000)).toBe(true));
+    expect(await store.db.getMeta(REPAIR)).toEqual({ kind: 1, after: 'x', due: 1 });
+    timers.mockRestore();
+    stopSync('signed-out');
+  });
+
   it('queues live saves the server never got, read from the database, but no deleted ones or system folders', async () => {
     onServerToo('gone-elsewhere', { deletedAt: 3000 });
     await strand(link({ id: 'stranded', updatedAt: 2000 }), link({ id: 'gone-elsewhere', updatedAt: 2000 }), link({ id: 'deleted-here', updatedAt: 2000, deletedAt: 2000 }));
