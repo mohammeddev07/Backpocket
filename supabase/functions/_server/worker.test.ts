@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestDb, type TestDb } from '../../tests/db';
 import { serverDb } from '../../tests/serverDb';
 import { linkEmbedText } from '../_shared/classify.ts';
@@ -366,6 +366,27 @@ describe('changes during a run', () => {
     expect(l.opened_at).not.toBeNull();
   });
 
+  it('opening a link while it is being embedded wastes nothing', async () => {
+    const user = await person();
+    const id = await save(user, { title: 'T', folder_id: await db.addFolder(user) });
+    const ai = fake({ embed: () => edit(user, id, 'opened_at = now()') });
+    await runFor(user, ai);
+    expect(ai.embeds).toHaveLength(1);
+    expect(await embedding(id)).toBeDefined();
+    expect(await jobs(user)).toEqual([]);
+  });
+
+  for (const [what, set] of [['moved', `folder_id = '$F'`], ['sorted by the app', `ai_meta = '{"source":"byok","outcome":"kept"}'`]] as const) {
+    it(`a link ${what} during the call still gets its embedding when embeds are used up`, async () => {
+      const user = await person();
+      await used(user, 'embeds', 500);
+      const folder = await db.addFolder(user);
+      const id = await save(user, { title: 'T' });
+      await runFor(user, fake({ chat: async () => { await edit(user, id, set.replace('$F', folder)); return answer({ folder_id: 1 }); } }));
+      expect((await jobs(user)).map((j) => [j.kind, j.link_id])).toEqual([['embed', id]]);
+    });
+  }
+
   it('a link moved out of the Inbox during the call is left alone', async () => {
     const user = await person();
     await db.addFolder(user, { name: 'Robot' });
@@ -597,6 +618,123 @@ describe('failures', () => {
     expect(await sorts(user)).toMatchObject([{ link_id: bad, attempts: 1, last_error: 'sort_failed', leased_until: null }]);
   });
 
+  for (const code of ['bad_input', 'bad_output', 'unavailable'] as const) {
+    it(`one link that can't be embedded (${code}) doesn't hold back the others`, async () => {
+      const people = [await person(), await person(), await person()];
+      const ids: string[] = [];
+      for (const [i, user] of people.entries()) {
+        ids.push(await save(user, { title: i === 1 ? 'Poison' : 'Fine', folder_id: await db.addFolder(user) }));
+      }
+      const ai = fake({ embed: (texts) => { if (texts.some((t) => t.includes('Poison'))) throw new UpstreamError(code); } });
+      await runAll(ai);
+      expect(ai.embeds.map((t) => t.length)).toEqual([3]);
+      await due();
+      await runAll(ai);
+      expect(ai.embeds.map((t) => t.length)).toEqual([3, 1, 1, 1]);
+      expect(await embedding(ids[0]!)).toBeDefined();
+      expect(await embedding(ids[2]!)).toBeDefined();
+      expect(await jobs(people[1]!)).toMatchObject([{ attempts: 2, last_error: 'embed_' + code, leased_until: null }]);
+      expect(await rows('select 1 from public.ai_breaker where open_until is not null or failures > 0')).toEqual([]);
+      // Three people once each: the retry is free for them.
+      expect((await usage(people[0]!)).embeds).toBe(1);
+    });
+  }
+
+  it('a refused text is no outage and costs nothing', async () => {
+    const user = await person();
+    const id = await save(user);
+    const ai = fake({ chat: fails('bad_input') });
+    await runFor(user, ai);
+    expect(await failures()).toBe(0);
+    expect((await budget()).live).toBeCloseTo(0.01, 9);
+    await due();
+    await runFor(user, ai);
+    expect(ai.chats).toHaveLength(2);
+    expect((await link(id)).ai_meta).toMatchObject({ outcome: 'kept', output: null });
+  });
+
+  it('keeps a good reply when writing down its cost fails', async () => {
+    const user = await person();
+    const id = await save(user, { title: 'T' });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const shaky: ServerDb = {
+      ...api,
+      rpc: (name, args) => (name === 'ai_settle' || name === 'ai_breaker_note'
+        ? Promise.reject(Object.assign(new Error('secret row'), { code: '57014' })) : api.rpc(name, args)),
+    };
+    const result = await runFor(user, fake(), { db: shaky });
+    expect(result.done).toEqual([id]);
+    expect(JSON.stringify(logged.mock.calls)).toContain('57014');
+    expect(JSON.stringify(logged.mock.calls)).not.toContain('secret');
+    logged.mockRestore();
+  });
+
+  it('uses the same answer again when only writing it failed', async () => {
+    const user = await person();
+    const folder = await db.addFolder(user);
+    const id = await save(user);
+    let broken = true;
+    const shaky: ServerDb = {
+      ...api,
+      rpc: async <T>(name: string, args: Record<string, unknown>) => {
+        if (name === 'apply_sort' && broken) { broken = false; throw new Error('no'); }
+        const result = await api.rpc<T>(name, args);
+        // The wait is over by the next batch.
+        if (name === 'delay_ai_jobs') await due();
+        return result;
+      },
+    };
+    const ai = fake({ chat: () => answer({ folder_id: 1 }) });
+    expect((await runFor(user, ai, { db: shaky })).done).toEqual([id]);
+    expect(ai.chats).toHaveLength(1);
+    expect((await link(id)).folder_id).toBe(folder);
+  });
+
+  it('asks the model at most twice for one link, then keeps it in the Inbox', async () => {
+    const user = await person();
+    await db.addFolder(user);
+    const id = await save(user);
+    const refusing: ServerDb = {
+      ...api,
+      rpc: (name, args) => (name === 'apply_sort' && args.p_folder ? Promise.reject(new Error('no')) : api.rpc(name, args)),
+    };
+    const ai = fake({ chat: () => answer({ folder_id: 1 }) });
+    for (let i = 0; i < 3; i++) {
+      await runFor(user, ai, { db: refusing });
+      await due();
+    }
+    expect(ai.chats).toHaveLength(2);
+    expect((await usage(user)).model_calls).toBe(1);
+    expect(await link(id)).toMatchObject({ folder_id: user, ai_meta: { outcome: 'kept', output: null } });
+  });
+
+  it('an edit gives the link a fresh start with the model', async () => {
+    const user = await person();
+    const id = await save(user);
+    await runFor(user, fake({ chat: () => 'no' }));
+    expect(await jobs(user)).toMatchObject([{ model_calls: 1 }]);
+    await edit(user, id, `note = 'More to go on'`);
+    expect(await jobs(user)).toMatchObject([{ model_calls: 0, attempts: 0 }]);
+  });
+
+  it('a used up allowance waits for the end of the day the call was charged to', async () => {
+    const user = await person();
+    await save(user);
+    let past = false;
+    // Charged just before midnight, refused just after.
+    const late: ServerDb = {
+      ...api,
+      rpc: async <T>(name: string, args: Record<string, unknown>) => {
+        const r = await api.rpc<T>(name, args);
+        if (name === 'ai_charge' && args.p_kind === 'model') { past = true; return { ...r, day: '2026-03-10' }; }
+        return r;
+      },
+    };
+    await runFor(user, fake({ chat: fails('quota') }), { db: late });
+    expect(past).toBe(true);
+    expect(await jobs(user)).toMatchObject([{ attempts: 0, run_after: new Date('2026-03-11T00:00:00Z') }]);
+  });
+
   it('leaves no lease behind when the run itself fails', async () => {
     const user = await person();
     await save(user);
@@ -609,10 +747,9 @@ describe('failures', () => {
     for (let i = 0; i < 3; i++) await save(user);
     let now = Date.now();
     const ai = fake({ chat: () => { now += 9000; return answer(); } });
-    const result = await runFor(user, ai, { now: () => now, maxMs: 25_000 });
-    expect(ai.chats).toHaveLength(2);
-    // Never allowed to run past the end.
-    expect(ai.chats[1]!.timeoutMs).toBeLessThan(16_000);
+    const result = await runFor(user, ai, { now: () => now, maxMs: 45_000 });
+    // The third would have 27 s, and may need 30: a call cut short would look like an outage.
+    expect(ai.chats.map((c) => c.timeoutMs)).toEqual([SHARED_AI.timeoutsMs.chat, SHARED_AI.timeoutsMs.chat]);
     expect(result).toMatchObject({ waiting: 1 });
     expect(await sorts(user)).toMatchObject([{ attempts: 0, leased_until: null, worker: null }]);
   });

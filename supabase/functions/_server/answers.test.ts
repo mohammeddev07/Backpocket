@@ -98,6 +98,18 @@ describe('search', () => {
     expect(await spend()).toBeCloseTo(0, 9);
   });
 
+  it('a refused text is not an outage', async () => {
+    expect(await caught(search({ db: api, ai: fake('', new UpstreamError('bad_input')) }, user, { q: 'x' })))
+      .toMatchObject({ status: 400, body: { code: 'bad_input' } });
+    expect((await db.pg.query('select 1 from public.ai_breaker where failures > 0')).rows).toEqual([]);
+  });
+
+  it('never cuts an emoji in half', async () => {
+    const ai = fake();
+    await search({ db: api, ai }, user, { q: 'a'.repeat(299) + '😀' });
+    expect(ai.sent[0]).not.toMatch(/\p{Cs}/u);
+  });
+
   it('a pause is not called a limit', async () => {
     await db.pg.exec(`insert into public.ai_breaker (failures, open_until) values (5, now() + interval '5 minutes')`);
     const ai = fake();

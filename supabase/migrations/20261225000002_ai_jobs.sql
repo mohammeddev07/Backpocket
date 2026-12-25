@@ -20,6 +20,8 @@ create table public.ai_jobs (
   created_at    timestamptz not null default now(),
   run_after     timestamptz not null default now(),
   attempts      integer not null default 0,
+  -- Answers the model has given for the link's current text.
+  model_calls   integer not null default 0,
   leased_until  timestamptz,
   worker        uuid,
   failed_at     timestamptz,
@@ -57,6 +59,7 @@ as $$
     forced = j.forced or excluded.forced,
     run_after = excluded.run_after,
     attempts = 0,
+    model_calls = 0,
     leased_until = null,
     worker = null,
     failed_at = null,
@@ -412,8 +415,8 @@ as $$
   where j.id = held.id;
 $$;
 
--- Leases end too, or they would run out and count as failed tries. A worker busy with
--- one of these can't finish it any more, so it is looked at once more later.
+-- Not for jobs a worker is busy with: it may have paid for them already, and puts off
+-- by itself what it is refused.
 create function public.delay_user_embeds(p_user uuid, p_run_after timestamptz)
 returns void
 language sql
@@ -423,6 +426,7 @@ as $$
   with waiting as materialized (
     select j.id from public.ai_jobs j
     where j.user_id = p_user and j.kind = 'embed' and j.failed_at is null and j.run_after < p_run_after
+      and (j.leased_until is null or j.leased_until <= now())
     order by j.id
     for update
   )

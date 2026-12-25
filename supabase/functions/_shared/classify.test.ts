@@ -134,3 +134,30 @@ describe('linkEmbedText', () => {
     expect(linkEmbedText(link)).toBe('title: Soup | text: try · #food · https://x.test');
   });
 });
+
+describe('emoji at a length limit', () => {
+  // Half an emoji can't be encoded, and one such link would fail everyone in its batch.
+  const half = /\p{Cs}/u;
+
+  it('is never cut in half in a prompt or an embedding text', () => {
+    for (let pad = 0; pad < 4; pad++) {
+      const long = 'a'.repeat(pad) + '😀'.repeat(3000);
+      const text = linkEmbedText({ title: long, note: long, caption: long, tags: [long], url: long });
+      const { prompt } = numberedPrompt({
+        url: long, platform: long, title: long, caption: long, note: long, oembedTitle: long,
+        folders: [{ id: 'f', path: long, examples: [long] }],
+      });
+      expect(text).not.toMatch(half);
+      expect(prompt).not.toMatch(half);
+    }
+  });
+
+  it('is never cut in half in a reply, and a lone half in the input is dropped', () => {
+    for (let pad = 0; pad < 2; pad++) {
+      const long = 'a'.repeat(pad) + '😀'.repeat(200);
+      const reply = parseClassify(JSON.stringify({ folder_id: null, new_folder_path: long, confidence: 0.5, title: long, tags: ['𠀀'.repeat(40) + 'a'.repeat(pad), 'a'.repeat(pad) + '𠀀'.repeat(40)], reason: long }), []);
+      for (const s of [reply!.title, reply!.new_folder_path!, reply!.reason, ...reply!.tags]) expect(s).not.toMatch(half);
+    }
+    expect(linkEmbedText({ title: 'a\ud83db\ude00c 😀' })).toBe('title: abc 😀 | text: none');
+  });
+});

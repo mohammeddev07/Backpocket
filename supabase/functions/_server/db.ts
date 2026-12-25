@@ -14,7 +14,7 @@ export interface LinkRow {
   shared_text: string | null;
   tags: string[];
   ai_meta: Record<string, unknown> | null;
-  /** As the database wrote it: a Date would lose the microseconds. */
+  /** For apply_sort, as the database wrote it: a Date would lose the microseconds. */
   updated_at: string;
   embedded: { hash: string | null; model: string | null } | null;
 }

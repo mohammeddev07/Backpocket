@@ -3,7 +3,7 @@
 
 import { SHARED_AI } from '../_shared/config.ts';
 
-export type UpstreamCode = 'quota' | 'busy' | 'timeout' | 'unavailable' | 'bad_output' | 'not_configured';
+export type UpstreamCode = 'quota' | 'busy' | 'timeout' | 'unavailable' | 'bad_output' | 'bad_input' | 'not_configured';
 
 const MESSAGES: Record<UpstreamCode, string> = {
   quota: 'Workers AI daily allowance is used up.',
@@ -11,11 +11,14 @@ const MESSAGES: Record<UpstreamCode, string> = {
   timeout: 'Workers AI took too long.',
   unavailable: 'Workers AI is unavailable.',
   bad_output: 'Workers AI returned an unusable reply.',
+  bad_input: 'Workers AI could not take this text.',
   not_configured: 'Workers AI is not set up.',
 };
 
 export class UpstreamError extends Error {
   code: UpstreamCode;
+  /** For 'quota': when the allowance is back. Set by metered. */
+  resetAt?: string;
   // No parameter property: scripts/ai-eval.ts loads this with plain Node.
   constructor(code: UpstreamCode) {
     super(MESSAGES[code]);
@@ -59,6 +62,8 @@ function failureCode(status: number, body: unknown): UpstreamCode {
   if (codes.includes(3036)) return 'quota';
   if (codes.includes(3040) || status === 429) return 'busy';
   if (status === 408) return 'timeout';
+  // The text itself, not an outage.
+  if (status === 400 || status === 413 || status === 422) return 'bad_input';
   // 404 is a wrong account id or model name.
   if (status === 401 || status === 403 || status === 404) return 'not_configured';
   return 'unavailable';

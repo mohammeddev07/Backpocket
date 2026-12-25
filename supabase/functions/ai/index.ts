@@ -8,6 +8,7 @@ import { createSupabaseContext } from 'npm:@supabase/server@1';
 import { AI_CONFIG, SHARED_AI } from '../_shared/config.ts';
 import { validateEmbedItems } from '../_shared/schemas.ts';
 import { failure, NOT_AGREED, NOT_CONFIGURED, recap, search, type Failure } from '../_server/answers.ts';
+import { rpc } from '../_server/db.ts';
 import { sharedAi } from '../_server/env.ts';
 import { HttpError, json, preflight, readJson } from '../_server/http.ts';
 import { supabaseDb } from '../_server/supabase.ts';
@@ -15,7 +16,8 @@ import { runJobs } from '../_server/worker.ts';
 
 declare const EdgeRuntime: { waitUntil(work: Promise<unknown>): void };
 
-const SORT_MS = 25_000;
+/** New work starts for about 25 s; a call under way then may take its full 30. */
+const SORT_MS = 57_000;
 const MAX_SORT_IDS = 5;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -73,7 +75,7 @@ export default {
       if (body.action === 'recap') return json(req, { recap: await recap(deps, user), model: SHARED_AI.chatModel });
 
       const ids = sortIds(body.ids);
-      if (ids.length) await deps.db.rpc('queue_sort', { p_user: user, p_links: ids });
+      if (ids.length) await rpc(deps.db, 'queue_sort', { p_user: user, p_links: ids });
       const run = runJobs(deps, { user, maxMs: SORT_MS });
       // Closing the app must not stop the work halfway.
       EdgeRuntime.waitUntil(run.catch(() => {}));

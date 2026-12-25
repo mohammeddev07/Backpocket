@@ -502,12 +502,17 @@ describe('working through the queue', () => {
     const theirs = await save(other, { ai_meta: META });
     await db.pg.query('update public.ai_jobs set run_after = $2 where link_id = $1', [b, later]);
     const reset = '2098-01-01T00:00:00.000Z';
+    const busy = await save(user, { ai_meta: META });
     await claim(W1);
+    await db.pg.query(`update public.ai_jobs set leased_until = now() - interval '1 second' where link_id = $1`, [a]);
     await db.asService(() => db.pg.query('select public.delay_user_embeds($1, $2)', [user, reset]));
     const times = new Map([...await jobs(user), ...await jobs(other)].map((j) => [j.link_id, j.run_after.toISOString()]));
     expect(times.get(a)).toBe(reset);
     // Without a lease left behind, which would count as a failed try after the reset.
     expect((await jobs(user)).find((j) => j.link_id === a)).toMatchObject({ worker: null, leased_until: null });
+    // A worker is busy with this one, and has paid for it.
+    expect((await jobs(user)).find((j) => j.link_id === busy)).toMatchObject({ worker: W1 });
+    expect(times.get(busy)! < reset).toBe(true);
     expect(times.get(b)).toBe(later);
     expect(times.get(sort)! < reset).toBe(true);
     expect(times.get(theirs)! < reset).toBe(true);

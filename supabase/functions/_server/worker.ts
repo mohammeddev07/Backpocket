@@ -9,7 +9,7 @@ import type { ClassifyOutput, FolderContext } from '../_shared/schemas.ts';
 import { neighbourVote } from '../_shared/vote.ts';
 import { estimateChars, estimateNeurons, UpstreamError, type Upstream, type UpstreamCode } from './cloudflare.ts';
 import { rpc, type Db, type LinkRow } from './db.ts';
-import { charge, metered, nextUtcMidnight, type Charge, type Grant } from './meter.ts';
+import { charge, metered, tryRpc, type Charge, type Grant } from './meter.ts';
 
 export interface RunResult {
   /** Links that got a sorting result. */
@@ -28,6 +28,8 @@ interface Job {
   forced: boolean;
   created_at: string;
   attempts: number;
+  /** Answers the model has given for this link's current text. */
+  model_calls: number;
   last_error: string | null;
 }
 
@@ -45,7 +47,9 @@ interface Run {
   limit: RunResult['limit'];
   /** People who can't use the model for now. */
   modelLimits: Map<string, { until: string; scope?: 'you' }>;
-  /** No more calls are possible, for anyone. */
+  /** The model's answers, for when writing one down fails. Only good for the same text. */
+  answers: Map<string, { text: string; reply: ClassifyOutput }>;
+  /** Nothing more can be done in this run. */
   stopped: boolean;
 }
 
@@ -54,10 +58,10 @@ const BATCH = 50;
 const MAX_BATCHES = 20;
 /** The app sorts its own new saves right away; the schedule takes what is left. */
 const MIN_AGE = '30 seconds';
-/** With less time than this left, nothing new starts. */
-const MIN_LEFT_MS = 10_000;
 /** Kept free after a call, to write down its result. */
 const SPARE_MS = 2_000;
+/** Paid answers per link; after that it stays in the Inbox. */
+const MAX_MODEL_CALLS = 2;
 const LIVE_FOR_MS = 10 * 60_000;
 /** claim_ai_jobs in 20261225000002_ai_jobs.sql has the same waits; a test compares them. */
 export const RETRY_MS = [30_000, 120_000, 600_000, 3_600_000, 21_600_000];
@@ -72,7 +76,7 @@ export async function runJobs(
   const run: Run = {
     db: deps.db, ai: deps.ai, now, rand: deps.rand ?? Math.random,
     worker: crypto.randomUUID(), endsAt: now() + o.maxMs,
-    held: new Map(), done: new Set(), waiting: new Set(), limit: null, modelLimits: new Map(), stopped: false,
+    held: new Map(), done: new Set(), waiting: new Set(), limit: null, modelLimits: new Map(), answers: new Map(), stopped: false,
   };
   for (let i = 0; i < MAX_BATCHES && canStart(run); i++) {
     const jobs = await rpc<Job[]>(run.db, 'claim_ai_jobs', {
@@ -86,9 +90,9 @@ export async function runJobs(
   return { done: [...run.done], waiting: run.waiting.size, limit: run.limit };
 }
 
-const timeLeft = (run: Run) => run.endsAt - run.now();
-const canStart = (run: Run) => !run.stopped && timeLeft(run) >= MIN_LEFT_MS;
-const timeout = (run: Run, ms: number) => Math.min(ms, timeLeft(run) - SPARE_MS);
+/** Whether a call still fits with its full timeout. One cut short would look like an outage. */
+const canStart = (run: Run, timeoutMs: number = SHARED_AI.timeoutsMs.embed) =>
+  !run.stopped && run.endsAt - run.now() >= timeoutMs + SPARE_MS;
 
 async function runBatch(run: Run, jobs: Job[]): Promise<void> {
   for (const job of jobs) run.held.set(job.id, job);
@@ -118,6 +122,9 @@ async function runBatch(run: Run, jobs: Job[]): Promise<void> {
 // ---------------------------------------------------------------- embedding
 
 interface Item { link: LinkRow; jobs: Job[]; text: string; hash: string; neurons: number }
+/** One of these links may be what made a shared call fail, so each goes alone next time. */
+const SUSPECT = /^embed_(bad_input|bad_output|unavailable)$/;
+
 interface Group { user: string; pool: Charge['pool']; retry: boolean; items: Item[] }
 
 const embedText = (l: LinkRow) =>
@@ -125,9 +132,19 @@ const embedText = (l: LinkRow) =>
 const isEmbedded = (l: LinkRow) =>
   l.embedded?.model === SHARED_AI.embedModel && l.embedded.hash === textHash(embedText(l));
 
-/** One call for every link without a current embedding, whoever they belong to. */
+/** One call for all links without a current embedding, whoever they belong to. */
 async function embedLinks(run: Run, jobs: Job[], links: Map<string, LinkRow>): Promise<void> {
-  const groups = embedGroups(run, jobs, links);
+  const items = itemsToEmbed(jobs, links);
+  const isSuspect = (i: Item) => i.jobs.some((j) => SUSPECT.test(j.last_error ?? ''));
+  for (const together of [items.filter((i) => !isSuspect(i)), ...items.filter(isSuspect).map((i) => [i])]) {
+    if (!canStart(run)) break;
+    if (together.length) await embedTogether(run, together);
+  }
+  await finish(run, jobs.filter((j) => j.kind === 'embed' && run.held.has(j.id) && isEmbedded(links.get(j.link_id)!)));
+}
+
+async function embedTogether(run: Run, items: Item[]): Promise<void> {
+  const groups = byPayer(run, items);
   const grants = await Promise.allSettled(groups.map((g) => charge(run.db, {
     user: g.user, kind: 'embed', units: g.items.length, neurons: g.items.reduce((sum, i) => sum + i.neurons, 0), pool: g.pool, retry: g.retry,
   })));
@@ -150,26 +167,33 @@ async function embedLinks(run: Run, jobs: Job[], links: Map<string, LinkRow>): P
   // What was granted goes first: the breaker is waiting to hear about it.
   if (send.length) await sendEmbeds(run, send, charges);
   if (broken.length) await retryLater(run, broken.flatMap((i) => i.jobs), 'charge_failed');
-  await finish(run, jobs.filter((j) => j.kind === 'embed' && run.held.has(j.id) && isEmbedded(links.get(j.link_id)!)));
   for (const r of refused) await embedsRefused(run, r.group.user, r.grant, r.items);
   if (!send.length && refused.some((r) => r.grant.reason === 'paused')) run.stopped = true;
 }
 
-/** Links to embed, apart by who pays, from which budget, and whether they paid before. */
-function embedGroups(run: Run, jobs: Job[], links: Map<string, LinkRow>): Group[] {
+function itemsToEmbed(jobs: Job[], links: Map<string, LinkRow>): Item[] {
   const items = new Map<string, Item>();
-  const groups = new Map<string, Group>();
   for (const job of jobs) {
     const link = links.get(job.link_id)!;
     const known = items.get(link.id);
     if (known) known.jobs.push(job);
     if (known || isEmbedded(link)) continue;
     const text = embedText(link);
-    const item = { link, jobs: [job], text, hash: textHash(text), neurons: estimateNeurons(SHARED_AI.embedModel, estimateChars(text), 0) };
-    items.set(link.id, item);
-    const [pool, retry] = [poolOf(run, job), paidBefore(job, 'embed')];
-    const key = [link.user_id, pool, retry].join();
-    const group = groups.get(key) ?? { user: link.user_id, pool, retry, items: [] };
+    items.set(link.id, {
+      link, jobs: [job], text, hash: textHash(text), neurons: estimateNeurons(SHARED_AI.embedModel, estimateChars(text), 0),
+    });
+  }
+  return [...items.values()];
+}
+
+/** Apart by who pays, from which budget, and whether they paid before. */
+function byPayer(run: Run, items: Item[]): Group[] {
+  const groups = new Map<string, Group>();
+  for (const item of items) {
+    const user = item.link.user_id;
+    const [pool, retry] = [poolOf(run, item.jobs[0]), paidBefore(item.jobs[0], 'embed')];
+    const key = [user, pool, retry].join();
+    const group = groups.get(key) ?? { user, pool, retry, items: [] };
     group.items.push(item);
     groups.set(key, group);
   }
@@ -180,14 +204,14 @@ async function sendEmbeds(run: Run, items: Item[], charges: Charge[]): Promise<v
   let vectors: number[][];
   try {
     ({ vectors } = await metered(run.db, charges, () =>
-      run.ai.embed(items.map((i) => i.text), timeout(run, SHARED_AI.timeoutsMs.embed))));
+      run.ai.embed(items.map((i) => i.text), SHARED_AI.timeoutsMs.embed)));
   } catch (e) {
     if (!(e instanceof UpstreamError)) throw e;
-    return callFailed(run, items.flatMap((i) => i.jobs), 'embed', e.code);
+    return callFailed(run, items.flatMap((i) => i.jobs), 'embed', e);
   }
   const stored = await Promise.all(items.map((item, i) => rpc<boolean>(run.db, 'store_embedding', {
-    p_worker: run.worker, p_user: item.link.user_id, p_link: item.link.id, p_seen: item.link.updated_at,
-    p_embedding: JSON.stringify(vectors[i]), p_hash: item.hash, p_model: SHARED_AI.embedModel,
+    p_worker: run.worker, p_user: item.link.user_id, p_link: item.link.id, p_title: item.link.title, p_note: item.link.note,
+    p_shared_text: item.link.shared_text, p_tags: item.link.tags, p_url: item.link.url, p_embedding: JSON.stringify(vectors[i]), p_hash: item.hash, p_model: SHARED_AI.embedModel,
   })));
   for (const [i, item] of items.entries()) if (stored[i]) item.link.embedded = { hash: item.hash, model: SHARED_AI.embedModel };
   // Changed while it was being embedded: look at it afresh.
@@ -231,9 +255,17 @@ async function askNeighbours(run: Run, link: LinkRow): Promise<ReturnType<typeof
   return neighbourVote(near.map((n) => ({ folderId: n.folder_id, similarity: n.similarity })));
 }
 
-/** The model's answer, null in it after two unusable replies. Nothing at all when the job was put off. */
+/** The model's answer, null in it when two came to nothing. Nothing at all when the job was put off. */
 async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: ClassifyOutput | null } | undefined> {
-  const retry = paidBefore(job, 'chat');
+  const text = embedText(link);
+  const known = run.answers.get(link.id);
+  if (known?.text === text) return { reply: known.reply };
+  if (job.model_calls >= MAX_MODEL_CALLS) return { reply: null };
+  if (!canStart(run, SHARED_AI.timeoutsMs.chat)) {
+    run.stopped = true;
+    return putOff(run, [job], isoNow(run));
+  }
+  const retry = job.model_calls > 0 || paidBefore(job, 'chat');
   const limit = run.modelLimits.get(job.user_id);
   if (limit && !retry && Date.parse(limit.until) > run.now()) return putOff(run, [job], limit.until, limit.scope);
 
@@ -261,15 +293,20 @@ async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: Cla
   }
 
   let reply: ClassifyOutput | null = null;
+  let problem: UpstreamCode = 'bad_output';
   try {
-    const { text } = await metered(run.db, [grant.charge], () =>
-      run.ai.chat({ system: NUMBERED_SYSTEM, prompt, maxTokens, timeoutMs: timeout(run, SHARED_AI.timeoutsMs.chat) }));
-    reply = parseClassify(text, folderIds);
+    const answer = await metered(run.db, [grant.charge], () =>
+      run.ai.chat({ system: NUMBERED_SYSTEM, prompt, maxTokens, timeoutMs: SHARED_AI.timeoutsMs.chat }));
+    reply = parseClassify(answer.text, folderIds);
   } catch (e) {
     if (!(e instanceof UpstreamError)) throw e;
-    if (e.code !== 'bad_output') return callFailed(run, [job], 'chat', e.code);
+    if (e.code !== 'bad_output' && e.code !== 'bad_input') return callFailed(run, [job], 'chat', e);
+    problem = e.code;
   }
-  if (!reply && job.last_error !== 'chat_bad_output') return retryLater(run, [job], 'chat_bad_output');
+  job.model_calls++;
+  await tryRpc(run.db, 'count_model_call', { p_worker: run.worker, p_id: job.id });
+  if (reply) run.answers.set(link.id, { text, reply });
+  else if (job.model_calls < MAX_MODEL_CALLS) return retryLater(run, [job], 'chat_' + problem);
   return { reply };
 }
 
@@ -308,14 +345,16 @@ async function apply(run: Run, job: Job, link: LinkRow, d: Decision): Promise<vo
   let result = await write(link.updated_at);
   if (result === 'changed') {
     const [fresh] = await run.db.links([link.id]);
-    // Deleted, moved or sorted meanwhile: that wins.
-    if (!fresh || fresh.folder_id !== link.folder_id || JSON.stringify(fresh.ai_meta) !== JSON.stringify(link.ai_meta)) {
-      return finish(run, [job]);
+    if (!fresh) return finish(run, [job]);
+    // Moved or sorted meanwhile: that wins.
+    if (fresh.folder_id !== link.folder_id || JSON.stringify(fresh.ai_meta) !== JSON.stringify(link.ai_meta)) {
+      return finishSort(run, job, fresh);
     }
     if (embedText(fresh) !== embedText(link)) return putOff(run, [job], isoNow(run));
     // Only opened, say. The answer still holds, and another would cost a model call.
     if (fresh.updated_at !== link.updated_at) result = await write(fresh.updated_at);
-    // The folder is gone, or the link keeps changing.
+    // The folder is gone, and the answer with it.
+    else run.answers.delete(link.id);
     if (result === 'changed') return retryLater(run, [job], 'sort_changed');
   }
   if (result === 'applied') run.done.add(link.id);
@@ -385,10 +424,10 @@ async function refusedFor(run: Run, jobs: Job[], grant: Grant): Promise<undefine
   return putOff(run, jobs, grant.retryAt!, scope);
 }
 
-async function callFailed(run: Run, jobs: Job[], call: 'embed' | 'chat', code: UpstreamCode): Promise<undefined> {
-  if (code !== 'quota') return retryLater(run, jobs, call + '_' + code);
+async function callFailed(run: Run, jobs: Job[], call: 'embed' | 'chat', e: UpstreamError): Promise<undefined> {
+  if (e.code !== 'quota') return retryLater(run, jobs, call + '_' + e.code);
   run.stopped = true;
-  return putOff(run, jobs, nextUtcMidnight(run.now()), 'service');
+  return putOff(run, jobs, e.resetAt!, 'service');
 }
 
 function groupBy<T, K>(list: T[], key: (item: T) => K): Map<K, T[]> {

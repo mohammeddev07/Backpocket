@@ -1,13 +1,19 @@
--- Shared AI, step 4: how a worker stores an embedding. True when stored. False when
--- the worker no longer holds a job for the link, the link changed since it was read,
--- or its owner has AI off: a late write would bring back an embedding of old text
+-- Shared AI, step 4: how a worker writes down what it paid for.
+
+-- Stores an embedding. True when stored. False when
+-- the worker no longer holds a job for the link, the text is not what was embedded, or
+-- the owner has AI off: a late write would bring back an embedding of old text
 -- that nothing notices. One link per call, so two calls can't deadlock. Locks are
 -- taken in the order given in 20261225000002_ai_jobs.sql, and held until the write.
 create function public.store_embedding(
   p_worker uuid,
   p_user uuid,
   p_link uuid,
-  p_seen timestamptz,
+  p_title text,
+  p_note text,
+  p_shared_text text,
+  p_tags text[],
+  p_url text,
   p_embedding extensions.halfvec(768),
   p_hash text,
   p_model text
@@ -23,7 +29,9 @@ begin
     return false;
   end if;
   perform 1 from public.links l
-  where l.id = p_link and l.user_id = p_user and l.deleted_at is null and l.updated_at = p_seen
+  where l.id = p_link and l.user_id = p_user and l.deleted_at is null
+    and (l.title, l.note, l.shared_text, l.tags, l.url)
+      is not distinct from (p_title, p_note, p_shared_text, p_tags, p_url)
   for share;
   if not found then
     return false;
@@ -40,5 +48,17 @@ begin
   return true;
 end;
 $$;
-revoke all on function public.store_embedding(uuid, uuid, uuid, timestamptz, extensions.halfvec, text, text) from public, anon, authenticated;
-grant execute on function public.store_embedding(uuid, uuid, uuid, timestamptz, extensions.halfvec, text, text) to service_role;
+revoke all on function public.store_embedding(uuid, uuid, uuid, text, text, text, text[], text, extensions.halfvec, text, text) from public, anon, authenticated;
+grant execute on function public.store_embedding(uuid, uuid, uuid, text, text, text, text[], text, extensions.halfvec, text, text) to service_role;
+
+-- One more answer from the model for this job. An edit starts the count again.
+create function public.count_model_call(p_worker uuid, p_id bigint)
+returns void
+language sql
+security invoker
+set search_path = ''
+as $$
+  update public.ai_jobs j set model_calls = j.model_calls + 1 where j.id = p_id and j.worker = p_worker;
+$$;
+revoke all on function public.count_model_call(uuid, bigint) from public, anon, authenticated;
+grant execute on function public.count_model_call(uuid, bigint) to service_role;

@@ -228,7 +228,7 @@ describe('run', () => {
   });
 
   it('counts a single failed call without dropping the model', async () => {
-    const f = fake({ chat: (_m, _no, n) => (n >= 2 && n <= 5 ? failure(400, 5006) : null) });
+    const f = fake({ chat: (_m, _no, n) => (n >= 2 && n <= 5 ? failure(500, 5006) : null) });
     await run(f.deps);
     expect(f.text()).toMatch(/Llama 3\.1 8B\s+23\s+100%\s+100% \(23 of 23\)\s+0\s+1 /);
   });

@@ -33,10 +33,20 @@ export async function charge(db: Db, o: {
   };
 }
 
-/** Cloudflare answered, so it is up: a bad reply or a used up allowance is no outage. */
-const ANSWERED: UpstreamCode[] = ['bad_output', 'quota'];
+/** Cloudflare answered, so it is up: refused text, a bad reply or a used up allowance is no outage. */
+const ANSWERED: UpstreamCode[] = ['bad_input', 'bad_output', 'quota'];
 /** Billed, or possibly billed. */
 const BILLED: UpstreamCode[] = ['bad_output', 'timeout'];
+
+/** For bookkeeping about a call that has been made: its answer must not be lost, and paid for again, over this. */
+export async function tryRpc(db: Db, name: string, args: Record<string, unknown>): Promise<void> {
+  try {
+    await rpc(db, name, args);
+  } catch (e) {
+    // Only the code: messages can quote a row.
+    console.error(name + ' failed', (e as { code?: string } | null)?.code);
+  }
+}
 
 /** Makes one call that was charged for, perhaps to several people. Always reports it. Throws UpstreamError. */
 export async function metered<T extends { neurons: number }>(db: Db, charges: Charge[], call: () => Promise<T>): Promise<T> {
@@ -44,7 +54,7 @@ export async function metered<T extends { neurons: number }>(db: Db, charges: Ch
   const settle = async (cost: number) => {
     for (const c of charges) {
       const delta = (charged ? c.neurons / charged : 1 / charges.length) * (cost - charged);
-      if (delta) await rpc(db, 'ai_settle', { p_pool: c.pool, p_delta: delta, p_day: c.day, p_new_account: c.newAccount });
+      if (delta) await tryRpc(db, 'ai_settle', { p_pool: c.pool, p_delta: delta, p_day: c.day, p_new_account: c.newAccount });
     }
   };
   let reply: T;
@@ -52,16 +62,15 @@ export async function metered<T extends { neurons: number }>(db: Db, charges: Ch
     reply = await call();
   } catch (e) {
     const error = e instanceof UpstreamError ? e : new UpstreamError('unavailable');
-    await rpc(db, 'ai_breaker_note', { p_ok: ANSWERED.includes(error.code) });
+    await tryRpc(db, 'ai_breaker_note', { p_ok: ANSWERED.includes(error.code) });
     if (!BILLED.includes(error.code)) await settle(0);
+    // By the day that was charged: the call may have crossed midnight.
+    if (error.code === 'quota') error.resetAt = dayAfter(charges.map((c) => c.day).sort().at(-1)!);
     throw error;
   }
-  await rpc(db, 'ai_breaker_note', { p_ok: true });
+  await tryRpc(db, 'ai_breaker_note', { p_ok: true });
   await settle(reply.neurons);
   return reply;
 }
 
-export function nextUtcMidnight(now: number): string {
-  const d = new Date(now);
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
-}
+const dayAfter = (day: string) => new Date(Date.parse(day) + 86_400_000).toISOString();

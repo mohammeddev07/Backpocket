@@ -89,7 +89,7 @@ describe('chat', () => {
   it.each([
     [429, 3036, 'quota'], [429, 3040, 'busy'], [429, undefined, 'busy'], [500, undefined, 'unavailable'], [503, 3040, 'busy'],
     [408, 3007, 'timeout'], [401, 10000, 'not_configured'], [403, undefined, 'not_configured'], [404, 7003, 'not_configured'],
-    [400, 5006, 'unavailable'],
+    [400, 5006, 'bad_input'], [413, undefined, 'bad_input'], [422, undefined, 'bad_input'],
   ])('maps %s with code %s to %s', async (status, code, want) => {
     expect((await caught(client(() => fail(status, code)).ai.chat(ask))).code).toBe(want);
   });

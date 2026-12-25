@@ -2,11 +2,11 @@
 // bring-your-own-key browser client so both behave identically.
 
 import { AI_CONFIG } from './config.ts';
-import type { ClassifyInput, NudgeInput, PlanInput, RecapInput } from './schemas.ts';
+import { cut, type ClassifyInput, type NudgeInput, type PlanInput, type RecapInput } from './schemas.ts';
 
 export const clip = (s: string | null | undefined, max: number) => {
   const t = (s || '').replace(/\s+/g, ' ').trim();
-  return t.length > max ? t.slice(0, max - 1) + '…' : t;
+  return t.length > max ? cut(t, max - 1) + '…' : cut(t, max);
 };
 
 // Shared with the server's numbered prompt (classify.ts).

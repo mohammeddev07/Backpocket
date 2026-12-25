@@ -39,16 +39,18 @@ export const CLASSIFY_SCHEMA = {
   propertyOrdering: ['folder_id', 'new_folder_path', 'confidence', 'title', 'tags', 'reason'],
 };
 
-const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+/** At most `max` long, without half an emoji: that can't be encoded, so the AI and the database refuse it. */
+export const cut = (s: string, max: number) => s.slice(0, max).replace(/\p{Cs}/gu, '');
+const str = (v: unknown, max: number) => (typeof v === 'string' ? cut(v.trim(), max) : '');
 const clamp01 = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
-export const cleanTag = (t: string) => t.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}-]/gu, '').slice(0, 30);
+export const cleanTag = (t: string) => cut(t.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}-]/gu, ''), 30);
 
 /** Keeps only an existing folder id; trims everything else to sane sizes. */
 export function validateClassify(raw: unknown, folderIds: ReadonlySet<string>): ClassifyOutput {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const folderId = typeof o.folder_id === 'string' && folderIds.has(o.folder_id) ? o.folder_id : null;
   const path = !folderId && typeof o.new_folder_path === 'string' && o.new_folder_path.trim()
-    ? o.new_folder_path.split(/\s*[›>/]\s*/).map((p) => p.trim().slice(0, 60)).filter(Boolean).slice(0, 3).join(' › ')
+    ? o.new_folder_path.split(/\s*[›>/]\s*/).map((p) => cut(p.trim(), 60)).filter(Boolean).slice(0, 3).join(' › ')
     : null;
   return {
     folder_id: folderId,
@@ -113,7 +115,7 @@ export function validateEmbedItems(raw: unknown): EmbedItem[] {
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, AI_CONFIG.embedBatchMax)
     .filter((x): x is EmbedItem => !!x && typeof x.id === 'string' && typeof x.text === 'string')
-    .map((x) => ({ id: x.id, text: x.text.slice(0, AI_CONFIG.maxEmbedChars) }));
+    .map((x) => ({ id: x.id, text: cut(x.text, AI_CONFIG.maxEmbedChars) }));
 }
 
 export function validateFilters(raw: unknown): SearchFilters {
@@ -142,8 +144,8 @@ export const NUDGE_SCHEMA = {
 };
 
 /** Em/en dashes become commas or hyphens (house style), and lengths are capped. */
-const tidy = (v: unknown, max: number) => str(v, max * 2)
-  .replace(/\s*[\u2014]\s*/g, ', ').replace(/\u2013/g, '-').replace(/\s+/g, ' ').trim().slice(0, max);
+const tidy = (v: unknown, max: number) => cut(str(v, max * 2)
+  .replace(/\s*[\u2014]\s*/g, ', ').replace(/\u2013/g, '-').replace(/\s+/g, ' ').trim(), max);
 
 /** Returns null when the model's text is unusable, so callers fall back to a template. */
 export function validateNudge(raw: unknown): NudgeOutput | null {

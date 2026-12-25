@@ -17,7 +17,7 @@ const reply = (status: number, code: string) => Response.json({ code }, { status
 export default {
   async fetch(req: Request): Promise<Response> {
     if (req.method !== 'POST') return reply(405, 'method_not_allowed');
-    const secret = Deno.env.get('JOBS_TOKEN');
+    const secret = Deno.env.get('JOBS_TOKEN')?.trim();
     if (!secret) console.error('JOBS_TOKEN is not set');
     if (!await sameToken(req.headers.get('x-jobs-token'), secret)) return reply(401, 'unauthorized');
 

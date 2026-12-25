@@ -4,10 +4,10 @@
 import { AI_CONFIG, SHARED_AI } from '../_shared/config.ts';
 import { embedQueryText } from '../_shared/prompts.ts';
 import { numberedRecapPrompt, NUMBERED_RECAP_SYSTEM, parseRecap } from '../_shared/recap.ts';
-import { validateFilters, type FolderContext, type RecapOutput, type SearchHit } from '../_shared/schemas.ts';
+import { cut, validateFilters, type FolderContext, type RecapOutput, type SearchHit } from '../_shared/schemas.ts';
 import { estimateChars, estimateNeurons, UpstreamError, type Upstream } from './cloudflare.ts';
 import { rpc, type Db, type ServerDb } from './db.ts';
-import { charge, metered, nextUtcMidnight, type Charge, type Refusal } from './meter.ts';
+import { charge, metered, type Charge, type Refusal } from './meter.ts';
 
 const WEEK_MS = 7 * 86_400_000;
 const RECAP_MAX_TOKENS = 512;
@@ -25,11 +25,11 @@ async function chargeOne(db: Db, user: string, kind: 'model' | 'search', neurons
 }
 
 export async function search(deps: { db: Db; ai: Upstream }, user: string, o: { q?: unknown; filters?: unknown }): Promise<SearchHit[]> {
-  const q = typeof o.q === 'string' ? o.q.trim().slice(0, AI_CONFIG.maxQueryChars) : '';
+  const q = typeof o.q === 'string' ? cut(o.q.trim(), AI_CONFIG.maxQueryChars) : '';
   if (!q) return [];
   const text = embedQueryText(q);
   const paid = await chargeOne(deps.db, user, 'search', estimateNeurons(SHARED_AI.embedModel, estimateChars(text), 0));
-  const { vectors } = await metered(deps.db, [paid], () => deps.ai.embed([text], AI_CONFIG.timeoutsMs.search));
+  const { vectors } = await metered(deps.db, [paid], () => deps.ai.embed([text], SHARED_AI.timeoutsMs.embed));
   const hits = await rpc<SearchHit[]>(deps.db, 'search_links', {
     p_user: user, p_query: JSON.stringify(vectors[0]), p_filters: validateFilters(o.filters), p_count: AI_CONFIG.searchResults,
   });
@@ -58,11 +58,11 @@ export async function recap(deps: { db: ServerDb; ai: Upstream }, user: string):
     estimateNeurons(SHARED_AI.chatModel, estimateChars(NUMBERED_RECAP_SYSTEM + prompt), RECAP_MAX_TOKENS));
   try {
     const { text } = await metered(deps.db, [paid], () => deps.ai.chat({
-      system: NUMBERED_RECAP_SYSTEM, prompt, maxTokens: RECAP_MAX_TOKENS, timeoutMs: AI_CONFIG.timeoutsMs.recap,
+      system: NUMBERED_RECAP_SYSTEM, prompt, maxTokens: RECAP_MAX_TOKENS, timeoutMs: SHARED_AI.timeoutsMs.chat,
     }));
     return parseRecap(text, input.links);
   } catch (e) {
-    if (e instanceof UpstreamError && e.code === 'bad_output') return null;
+    if (e instanceof UpstreamError && (e.code === 'bad_output' || e.code === 'bad_input')) return null;
     throw e;
   }
 }
@@ -91,7 +91,8 @@ export function failure(e: unknown, now: number): Failure {
     return { status: 429, body: { code: 'rate_limited', message: `Slow down and try again in ${wait}s.`, retry_after_seconds: wait }, retryAfter: wait };
   }
   if (e instanceof UpstreamError) {
-    if (e.code === 'quota') return limit('service', nextUtcMidnight(now));
+    if (e.code === 'quota') return limit('service', e.resetAt!);
+    if (e.code === 'bad_input') return { status: 400, body: { code: 'bad_input', message: `AI couldn't read that text.` } };
     if (e.code === 'timeout') return { status: 504, body: { code: 'timeout', message: 'AI took too long.' } };
     if (e.code === 'not_configured') return NOT_CONFIGURED;
     return busy;
