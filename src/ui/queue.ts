@@ -19,7 +19,7 @@ import { relativeTime } from './format';
 import { computeVelocityTilt, handoffFromSkeleton, initCarouselDepth } from './interactions';
 import { addListOverride, linkMenu, linkVisual, openLink } from './list';
 import { openMenu } from './menu';
-import { confetti, reducedMotion, settled, token } from './motion';
+import { confetti, reducedMotion, settled, token, tokenMs } from './motion';
 import { hideToast, showToast } from './toast';
 import { go, renderMain, view } from './view';
 
@@ -114,7 +114,7 @@ function transition(update: () => void): Promise<void> {
   const was = new Map(cards().map((el) => [el.dataset.qid!, el.getBoundingClientRect()]));
   update();
   return Promise.resolve().then(() => {
-    const timing = { duration: parseFloat(token('--dur-move')), easing: token('--ease') };
+    const timing = { duration: tokenMs('--dur-move', 280), easing: token('--ease') };
     return Promise.all(cards().map((el) => {
       const a = was.get(el.dataset.qid!);
       const b = el.getBoundingClientRect();
