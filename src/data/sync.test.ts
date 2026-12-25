@@ -85,7 +85,7 @@ vi.mock('../cloud/supabase', () => ({ getSupabase: async () => server }));
 
 const { store } = await import('./store');
 const { openLocalDb } = await import('./localStore');
-const { adoptAccount, backoffDelay, fetchAccount, pollDelay, startSync, stopSync, syncNow, syncState } = await import('./sync');
+const { adoptAccount, backoffDelay, fetchAccount, pollDelay, retrySync, setSyncState, startSync, stopSync, syncNow, syncState } = await import('./sync');
 const { freshInboxSnapshot } = await import('./migrate');
 const { fromServer, isLimitError, toServer } = await import('./supabaseStore');
 
@@ -281,6 +281,23 @@ describe('storage limits', () => {
     const p = toServer('plans', plan, USER);
     expect([p.title, p.summary].map((v) => String(v).length)).toEqual([300, 4000]);
     expect(toServer('links', link({ title: null }), USER).title).toBeNull();
+    expect(toServer('links', link({ platform: long }), USER).platform).toHaveLength(100);
+    expect(toServer('plans', { ...plan, model: long }, USER).model).toHaveLength(100);
+  });
+
+  it('drops whole tags from the end past 2000 characters in all', () => {
+    const tags = (t: string[]) => toServer('links', link({ tags: t }), USER).tags;
+    expect(tags(['a'.repeat(1500), '😀'.repeat(500), 'c'])).toEqual(['a'.repeat(1500), '😀'.repeat(500)]);
+    expect(tags(['a'.repeat(1500), 'b'.repeat(501), 'c'])).toEqual(['a'.repeat(1500)]);
+  });
+
+  it('drops AI details over 8 KB, and never cuts plan items', () => {
+    const meta = (output: string) => ({ source: 'server' as const, model: 'm', at: 1, output });
+    expect(toServer('links', link({ aiMeta: meta('ok') }), USER).ai_meta).toEqual(meta('ok'));
+    expect(toServer('links', link({ aiMeta: meta('é'.repeat(4200)) }), USER).ai_meta).toBeNull();
+    const items = [{ id: 'i', text: 'x'.repeat(300_000), done: false, linkIds: [] }];
+    const plan = { id: 'p', folderId: USER, title: 't', summary: '', items, model: '', createdAt: 1, updatedAt: 1, deletedAt: null };
+    expect((toServer('plans', plan, USER).items as Array<{ text: string }>)[0].text).toHaveLength(300_000);
   });
 
   it('counts characters like Postgres and never cuts one in half', () => {
@@ -408,6 +425,129 @@ describe('storage limits', () => {
     expect(known('hopeful')).toBe(true);
     expect(await waiting()).toEqual([]);
     expect(syncState().status).toBe('synced');
+  });
+
+  /** Like the real size limit: refuses a batch that grows the account's text past `room` more than now. */
+  const sizeLimit = (room: number) => {
+    const size = (r?: Row) => String(r?.title ?? '').length;
+    const total = () => [...server.tables.links.values()].reduce((n, r) => n + size(r), 0);
+    const cap = total() + room;
+    server.refuse = (table, rows) => {
+      if (table !== 'links') return null;
+      const growth = rows.reduce((n, r) => n + size(r) - size(server.tables.links.get(r.id)), 0);
+      return growth > 0 && total() + growth > cap ? 'BP001' : null;
+    };
+  };
+
+  it('an edit refused for its size holds back neither other edits nor new links', async () => {
+    store.write('links', newLinks('text', 6));
+    await syncNow();
+    sizeLimit(20);
+    store.patch('links', 'text-0', { title: 'g'.repeat(500) });
+    for (let i = 1; i < 6; i++) store.patch('links', `text-${i}`, { title: 'short' });
+    store.write('links', [link({ id: 'small-new' })]);
+    await syncNow();
+    expect(await waiting()).toEqual(['text-0']);
+    expect(server.tables.links.get('text-5')!.title).toBe('short');
+    expect(known('small-new')).toBe(true);
+    expect(syncState()).toMatchObject({ status: 'error', message: FULL });
+
+    server.upserts = [];
+    await syncNow();
+    expect(server.upserts).toEqual([]);
+    store.patch('links', 'text-0', { title: 'fits' });
+    await syncNow();
+    expect(await waiting()).toEqual([]);
+    expect(syncState().status).toBe('synced');
+  });
+
+  it('a new link that is too big does not keep smaller ones out', async () => {
+    sizeLimit(100);
+    store.write('links', [link({ id: 'a-big', title: 'b'.repeat(500) }), ...newLinks('b-small', 5)]);
+    await syncNow();
+    expect(await waiting()).toEqual(['a-big']);
+  });
+
+  it('a refused edit to a folder the server has does not hold its links back', async () => {
+    const folder = { id: 'mine-too', parentId: null, name: 'Mine', color: '', isSystem: false, position: 1, createdAt: 1, updatedAt: 1, deletedAt: null };
+    store.write('folders', [folder]);
+    await syncNow();
+    server.refuse = (table) => (table === 'folders' ? 'BP001' : null);
+    store.patch('folders', 'mine-too', { name: 'Longer name' });
+    store.write('links', [link({ id: 'in-mine', folderId: 'mine-too' })]);
+    await syncNow();
+    expect(await waiting()).toEqual(['mine-too']);
+  });
+
+  for (const code of ['BP001', '23514']) {
+    it(`many edits refused with ${code} send a bounded number of requests, and good ones still get through`, async () => {
+      store.write('links', newLinks(code, 200));
+      await syncNow();
+      server.refuse = (_table, rows) => (rows.some((r) => r.title === 'refused') ? code : null);
+      for (let i = 0; i < 200; i++) store.patch('links', `${code}-${i}`, { title: i % 4 === 3 ? 'fine' : 'refused' });
+      for (let run = 0; run < 12; run++) {
+        server.upserts = [];
+        server.lookups = 0;
+        await syncNow();
+        expect(server.upserts.length + server.lookups).toBeLessThan(100);
+      }
+      expect(await waiting()).toHaveLength(150);
+      expect(server.upserts).toEqual([]);
+    });
+  }
+
+  it('Retry sends the refused rows once more, then automatic syncs hold them again', async () => {
+    fullAfter(0);
+    store.write('links', [link({ id: 'again' })]);
+    await syncNow();
+    server.upserts = [];
+    await syncNow();
+    expect(sent()).toEqual([]);
+    retrySync();
+    await syncNow();
+    expect(sent()).toEqual(['again']);
+    await syncNow();
+    expect(sent()).toEqual(['again']);
+    server.refuse = null;
+    retrySync();
+    await syncNow();
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('Retry also tries once after the day limit', async () => {
+    server.refuse = () => 'BP002';
+    store.write('links', [link({ id: 'today' })]);
+    await syncNow();
+    retrySync();
+    await syncNow();
+    await syncNow();
+    expect(server.upserts).toHaveLength(2);
+    // Once a retry is accepted, later edits go up as usual.
+    server.refuse = null;
+    retrySync();
+    await syncNow();
+    store.patch('links', 'today', { title: 'later edit' });
+    await syncNow();
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('flags a sync that worked except for refused rows, and nothing else', async () => {
+    fullAfter(0);
+    store.write('links', [link({ id: 'flagged' })]);
+    await syncNow();
+    expect(syncState()).toMatchObject({ status: 'error', refused: true });
+    setSyncState({ status: 'offline' });
+    expect(syncState().refused).toBeUndefined();
+    server.refuse = () => '500';
+    retrySync();
+    await syncNow();
+    expect(syncState().status).toBe('error');
+    expect(syncState().refused).toBeUndefined();
+    server.refuse = null;
+    retrySync();
+    await syncNow();
+    expect(syncState().status).toBe('synced');
+    expect(syncState().refused).toBeUndefined();
   });
 
   it('a row that fails a check is isolated, and goes up once it is fixed', async () => {

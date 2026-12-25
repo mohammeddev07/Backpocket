@@ -27,6 +27,18 @@ function cut<T extends string | null>(text: T, max: number): T {
   return text && text.length > max ? ([...(text as string)].slice(0, max).join('') as T) : text;
 }
 
+/** At most 50 tags and 2,000 characters in all; whole tags are dropped from the end. */
+function fitTags(tags: string[]): string[] {
+  let room = 2000;
+  const end = tags.findIndex((t) => (room -= [...t].length) < 0);
+  return tags.slice(0, end < 0 ? 50 : Math.min(end, 50));
+}
+
+/** The server takes 8 KB of AI details; they are extras, so a bigger one is left out. */
+function fitAiMeta(meta: Link['aiMeta']): Link['aiMeta'] {
+  return meta && new TextEncoder().encode(JSON.stringify(meta)).length > 8192 ? null : meta;
+}
+
 export function toServer<K extends Kind>(kind: K, row: RowByKind[K], userId: string): ServerRow {
   const base = {
     id: row.id, user_id: userId,
@@ -39,16 +51,16 @@ export function toServer<K extends Kind>(kind: K, row: RowByKind[K], userId: str
   if (kind === 'links') {
     const l = row as Link;
     return {
-      ...base, folder_id: l.folderId, url: l.url, normalized_url: normalizeUrl(l.url), platform: l.platform,
+      ...base, folder_id: l.folderId, url: l.url, normalized_url: normalizeUrl(l.url), platform: cut(l.platform, 100),
       title: cut(l.title, 1000), title_source: l.titleSource, note: cut(l.note, 5000), shared_text: cut(l.sharedText, 5000),
       // A shortened URL would only be a broken one.
       thumbnail_url: l.thumbnailUrl && l.thumbnailUrl.length > 4000 ? null : l.thumbnailUrl,
-      tags: l.tags.slice(0, 50), status: l.status, favorite: !!l.favorite, opened_at: iso(l.openedAt), ai_meta: l.aiMeta,
+      tags: fitTags(l.tags), status: l.status, favorite: !!l.favorite, opened_at: iso(l.openedAt), ai_meta: fitAiMeta(l.aiMeta),
     };
   }
   const p = row as Plan;
   return {
-    ...base, folder_id: p.folderId, title: cut(p.title, 300), summary: cut(p.summary, 4000), model: p.model,
+    ...base, folder_id: p.folderId, title: cut(p.title, 300), summary: cut(p.summary, 4000), model: cut(p.model, 100),
     items: p.items.map((it) => ({ id: it.id, text: it.text, done: it.done, link_ids: it.linkIds })),
   };
 }
