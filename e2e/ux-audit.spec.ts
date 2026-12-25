@@ -149,6 +149,11 @@ test('desktop top bar: places centred, nothing overlaps, and saves start as card
   }
   await page.locator('#tabLibrary').click();
   await expect(page.locator('#linksList')).toHaveClass(/is-grid/);
+  // The search field unrolls when it's used.
+  const searchWidth = async () => (await page.locator('.list-toolbar .search-field').boundingBox())!.width;
+  const atRest = await searchWidth();
+  await page.locator('#searchInput').focus();
+  await expect.poll(searchWidth).toBeGreaterThan(atRest + 200);
 });
 
 test('deleting a non-empty folder uses themed confirm dialog with safe default focus and Undo', async ({ page }) => {

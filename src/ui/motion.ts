@@ -9,6 +9,17 @@ export function token(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+/** A CSS time in milliseconds. The build rewrites 950ms as .95s, so the unit has to be read. */
+export function toMs(time: string): number {
+  const n = parseFloat(time);
+  return /\dms$/.test(time.trim()) ? n : n * 1000;
+}
+
+/** A duration token in milliseconds, or `fallback` if the stylesheet isn't there. */
+export function tokenMs(name: string, fallback: number): number {
+  return toMs(token(name)) || fallback;
+}
+
 /** Resolves when the element's CSS animations finish (at once if there are none). */
 export function settled(el: Element, subtree = true): Promise<void> {
   return Promise.all((el.getAnimations?.({ subtree }) ?? []).map((a) => a.finished)).then(() => {}, () => {});
@@ -49,7 +60,7 @@ export function flyTo(source: Element, target: Element): void {
       { transform: mid, opacity: 0.96, offset: 0.48 },
       { transform: landed, opacity: 0, offset: 1 },
     ],
-    { duration: parseFloat(token('--dur-save')) || 460, easing: token('--ease') || 'cubic-bezier(.32, .72, 0, 1)' },
+    { duration: tokenMs('--dur-save', 460), easing: token('--ease') || 'cubic-bezier(.32, .72, 0, 1)' },
   ).finished.catch(() => {}).then(() => {
     ghost.remove();
     replay(target, 'is-catching');
