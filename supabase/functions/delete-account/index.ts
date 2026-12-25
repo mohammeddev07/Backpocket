@@ -1,8 +1,9 @@
 // Deletes the caller's account and all of their cloud data.
 // POST (Authorization: Bearer <user JWT>) -> { ok: true }
 //
-// folders/links/plans/ai_usage_daily rows reference auth.users with
-// ON DELETE CASCADE, so deleting the auth user removes them too.
+// Every table with a person's rows references auth.users, or their links, with
+// ON DELETE CASCADE, so deleting the auth user removes those rows too. ai_budget
+// and ai_breaker hold nothing about anyone.
 
 import { createSupabaseContext } from 'npm:@supabase/server@1';
 import { json, preflight } from '../_server/http.ts';
