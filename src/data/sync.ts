@@ -7,6 +7,7 @@ import { store } from './store';
 import {
   CHUNK, isInvalidRow, isLimitError, isMissingBackend, knownIds, msFromIso, pullAllSince, pullSince, readChangedAt, upsertRows,
 } from './supabaseStore';
+import { pathOf } from './tree';
 import type { Kind, RowByKind, Snapshot } from './types';
 
 // Offline-first sync. The UI only ever reads/writes the local store; this
@@ -23,8 +24,9 @@ const BACKOFF_BASE_MS = 15_000;
 const BACKOFF_MAX_MS = 300_000;
 /** How long to leave rows the server refused before trying them again. */
 const REFUSED_RETRY_MS = 3_600_000;
-/** Refused batches to split per sync; what is left goes on in the next one. */
+/** Refused uploads per sync before the rest is left for a later one. */
 const MAX_SPLITS = 40;
+const LEFTOVER_RETRY_MS = 60_000;
 const META_LINKED = 'linkedUserId';
 const cursorKey = (uid: string, kind: Kind) => `syncCursor:${uid}:${kind}`;
 const changedKey = (uid: string) => `syncChangedAt:${uid}`;
@@ -49,8 +51,8 @@ export interface SyncState {
   status: SyncStatus;
   lastSyncedAt: number | null;
   message?: string;
-  /** With 'error': the sync worked except for rows the server refused, and `message` is written for people. */
-  refused?: boolean;
+  /** With 'error': the sync worked except for rows the server refused, and why. `message` is then written for people. */
+  refused?: Refusal;
 }
 
 let state: SyncState = { status: 'local', lastSyncedAt: null };
@@ -86,7 +88,8 @@ let forcePull = false;
 /** Set once the server answers that sync_state / pull_changes don't exist (migration not applied). */
 let fastUnavailable = false;
 
-type Refusal = 'rows' | 'changes' | 'invalid';
+/** The account is full, changed too much today, or a value isn't accepted. */
+export type Refusal = 'rows' | 'changes' | 'invalid';
 const REFUSAL_MESSAGE: Record<Refusal, string> = {
   rows: 'Your account is full. Delete some saves to make room.',
   changes: 'Too many changes today. Syncing will continue tomorrow.',
@@ -94,14 +97,20 @@ const REFUSAL_MESSAGE: Record<Refusal, string> = {
 };
 const refusalOf = (e: unknown): Refusal | null => isLimitError(e) ?? (isInvalidRow(e) ? 'invalid' : null);
 
-/** No room for a new row, no room for a longer edit, or a value the server doesn't accept. */
-type Held = 'new' | 'edit' | 'invalid';
-/** Outbox rows the server refused, by key. `at` is the refused version, so a new edit is tried at once. */
-const refused = new Map<string, { at: number; until: number; why: Held }>();
+type RowRefusal = Exclude<Refusal, 'changes'>;
+/** Outbox rows the server refused, by key. `at` is the refused version, so any other version is tried at once. */
+const refused = new Map<string, { at: number; until: number; why: RowRefusal }>();
+/** By outbox key, whether the server has the row at all. Only filled in for rows it matters for. */
+const onServer = new Map<string, boolean>();
 /** After the daily change limit, nothing is sent until then. */
 let pushPausedUntil = 0;
 /** Set by Retry: the next push also tries what is being held back. */
 let retryHeld = false;
+
+/** The server has every change that isn't in the outbox, and still takes writes today. */
+export function serverCurrent(s: SyncState): boolean {
+  return s.status === 'synced' || (!!s.refused && s.refused !== 'changes');
+}
 
 export async function linkedUserId(): Promise<string | null> {
   return (await store.db.getMeta<string | null>(META_LINKED)) ?? null;
@@ -170,6 +179,7 @@ export function startSync(userId: string): void {
   idleStreak = 0;
   forcePull = true;
   refused.clear();
+  onServer.clear();
   pushPausedUntil = 0;
   retryHeld = false;
   requestSync(0);
@@ -216,16 +226,19 @@ function run(): Promise<void> {
 
 async function runOnce(): Promise<void> {
   if (!navigator.onLine) { setSyncState({ status: 'offline', message: undefined }); return; }
+  const uid = activeUser;
   setSyncState({ status: 'syncing', message: undefined });
   try {
     const { sent, refusal } = await push();
     const changed = await pull();
+    if (activeUser !== uid) return;
     idleStreak = sent || changed ? 0 : idleStreak + 1;
     failures = 0;
     // Refused rows are not a failure: `failures` stays 0, so the normal poll keeps pulling.
-    if (refusal) setSyncState({ status: 'error', message: REFUSAL_MESSAGE[refusal], refused: true });
+    if (refusal) setSyncState({ status: 'error', message: REFUSAL_MESSAGE[refusal], refused: refusal });
     else setSyncState({ status: 'synced', lastSyncedAt: Date.now(), message: undefined });
   } catch (e) {
+    if (activeUser !== uid) return; // signed out or switched account meanwhile
     failures++;
     const offline = !navigator.onLine || (e instanceof TypeError && /fetch|network/i.test(e.message));
     setSyncState({ status: offline ? 'offline' : 'error', message: offline ? undefined : (e as Error)?.message });
@@ -236,7 +249,11 @@ async function runOnce(): Promise<void> {
 
 interface Waiting { entry: OutboxEntry; row: RowByKind[Kind] }
 
-/** Sends the outbox. Rows the server refuses stay in it, and `refusal` says why. */
+/**
+ * Sends the outbox. Rows the server refuses stay in it, and `refusal` says why.
+ * Each kind goes up in whole batches; only the rows of a refused batch are
+ * looked at more closely (see `sendAll`), and refused rows then wait a while.
+ */
 async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   const uid = activeUser!;
   const retry = retryHeld;
@@ -249,97 +266,140 @@ async function push(): Promise<{ sent: boolean; refusal: Refusal | null }> {
   const now = Date.now();
   if (now < pushPausedUntil) return { sent: false, refusal: 'changes' };
 
-  const waiting: Waiting[] = [];
+  const deletes: Waiting[] = [];
+  const live: Waiting[] = [];
   const orphans: OutboxEntry[] = [];
   for (const entry of entries) {
     const row = store.map(entry.kind).get(entry.id);
-    if (row) waiting.push({ entry, row }); else orphans.push(entry);
+    if (row) (row.deletedAt == null ? live : deletes).push({ entry, row }); else orphans.push(entry);
   }
   if (orphans.length) await store.db.outboxRemove(orphans);
 
-  const isDue = ({ entry }: Waiting) => {
+  const isDue = ({ entry, row }: Waiting) => {
     const r = refused.get(entry.key);
-    return retry || !r || r.at !== entry.at || now >= r.until;
+    return retry || !r || r.at !== row.updatedAt || now >= r.until;
   };
-  const heldFor = (w: Waiting) => refused.get(w.entry.key)?.why;
-  /** In a new folder the server refused: sending it would point at a folder no other device has. */
-  const folderMissing = ({ row }: Waiting) => 'folderId' in row && refused.get('folders:' + row.folderId)?.why === 'new';
-  const makesRoom = waiting.some((w) => w.row.deletedAt != null && isDue(w));
-  const ready = waiting.filter((w) => isDue(w) || (makesRoom && heldFor(w) !== 'invalid'));
+  const makesRoom = deletes.some(isDue);
+  const isReady = (w: Waiting) => isDue(w) || (makesRoom && refused.get(w.entry.key)?.why === 'rows');
 
   const sb = await getSupabase();
-  let sent = false;
-  /** Kinds with no room left, found by a single new row being refused. */
+  const accepted = new Set<string>();
+  /** Kinds with no room for even the smallest new row. */
   const full = new Set<Kind>();
   let splits = 0;
-  const refuse = (batch: Waiting[], why: Held) => {
-    for (const { entry } of batch) refused.set(entry.key, { at: entry.at, until: now + REFUSED_RETRY_MS, why });
+
+  const sameAccount = () => { if (activeUser !== uid) throw new Error('The account changed during a sync'); };
+  const hold = (rows: Waiting[], why: RowRefusal, ms: number) => {
+    for (const { entry, row } of rows) refused.set(entry.key, { at: row.updatedAt, until: now + ms, why });
+  };
+  const settle = async (rows: Waiting[]) => {
+    await store.db.outboxRemove(rows.map((w) => w.entry));
+    for (const { entry } of rows) refused.delete(entry.key);
   };
 
-  /** Smallest first: once one new row doesn't fit, no later one does either. */
-  const bySize = (batch: Waiting[]) => batch
-    .map((w) => ({ w, size: JSON.stringify(w.row).length })).sort((a, b) => a.size - b.size).map((x) => x.w);
-
-  /** Sends one batch, halving it when refused until only the rows at fault are left. */
-  const send = async (kind: Kind, batch: Waiting[], origin: 'new' | 'known' | 'unsure'): Promise<void> => {
-    if (!batch.length || activeUser !== uid) return;
-    let why: Refusal | null = null;
-    if (full.has(kind) && origin !== 'known') why = 'rows';
-    else {
-      try { await upsertRows(sb, kind, batch.map((w) => w.row) as never, uid); } catch (e) {
-        why = refusalOf(e);
-        if (!why || why === 'changes') throw e;
+  /** One request. Returns why it was refused, or null once the rows are in. */
+  const upload = async (kind: Kind, rows: Waiting[]): Promise<RowRefusal | null> => {
+    sameAccount();
+    try { await upsertRows(sb, kind, rows.map((w) => w.row) as never, uid); } catch (e) {
+      sameAccount();
+      const why = refusalOf(e);
+      if (!why || why === 'changes') {
+        for (const { entry } of rows) onServer.delete(entry.key); // a lost reply may still have been saved
+        throw e;
       }
+      return why;
     }
-    if (!why) {
-      sent = true;
-      await store.db.outboxRemove(batch.map((w) => w.entry));
-      for (const { entry } of batch) refused.delete(entry.key);
-    } else if (why === 'rows' && origin === 'new' && full.has(kind)) {
-      refuse(batch, 'new');
-    } else if (batch.length === 1 && (why === 'invalid' || origin !== 'unsure')) {
-      refuse(batch, why === 'invalid' ? why : origin === 'new' ? 'new' : 'edit');
-      if (why === 'rows' && origin === 'new') full.add(kind);
-    } else if (splits++ >= MAX_SPLITS) {
-      // Left waiting but not held: with this run's refused rows out of the way, the next sync gets further.
-    } else if (why === 'rows' && origin === 'unsure') {
-      // A full account still takes edits that don't grow it, so new rows are tried apart from edits.
-      const known = await knownIds(sb, kind, batch.map((w) => w.row.id));
-      await send(kind, batch.filter((w) => known.has(w.row.id)), 'known');
-      await send(kind, bySize(batch.filter((w) => !known.has(w.row.id))), 'new');
-    } else {
-      const half = Math.ceil(batch.length / 2);
-      await send(kind, batch.slice(0, half), origin);
-      await send(kind, batch.slice(half), origin);
-    }
+    sameAccount();
+    for (const { entry } of rows) { accepted.add(entry.key); onServer.set(entry.key, true); }
+    await settle(rows);
+    return null;
   };
+
+  const learnOnServer = async (kind: Kind, rows: Waiting[]) => {
+    const ask = rows.filter((w) => !onServer.has(w.entry.key));
+    const known = await knownIds(sb, kind, ask.map((w) => w.row.id));
+    sameAccount();
+    for (const { entry, row } of ask) onServer.set(entry.key, known.has(row.id));
+  };
+
+  /** Halves refused rows until only those at fault are held. */
+  const isolate = async (kind: Kind, rows: Waiting[], areNew: boolean, why: RowRefusal): Promise<void> => {
+    if (areNew && full.has(kind)) return hold(rows, 'rows', REFUSED_RETRY_MS);
+    if (splits >= MAX_SPLITS) return hold(rows, why, LEFTOVER_RETRY_MS);
+    const again = await upload(kind, rows);
+    if (!again) return;
+    splits++;
+    if (rows.length === 1) {
+      hold(rows, again, REFUSED_RETRY_MS);
+      if (areNew && again === 'rows') full.add(kind);
+      return;
+    }
+    const half = Math.ceil(rows.length / 2);
+    await isolate(kind, rows.slice(0, half), areNew, again);
+    await isolate(kind, rows.slice(half), areNew, again);
+  };
+
+  const sendAll = async (kind: Kind, rows: Waiting[]) => {
+    const stuck: Waiting[] = [];
+    let why: RowRefusal = 'rows';
+    for (const batch of chunks(rows.filter((w) => !refused.has(w.entry.key)))) {
+      const refusal = await upload(kind, batch);
+      if (refusal) { stuck.push(...batch); why = refusal; }
+    }
+    stuck.push(...rows.filter((w) => refused.has(w.entry.key)));
+    if (!stuck.length) return;
+
+    // A full account still takes edits that don't grow it, so those go apart from new rows.
+    await learnOnServer(kind, stuck);
+    const edits = stuck.filter((w) => onServer.get(w.entry.key));
+    const added = stuck.filter((w) => !onServer.get(w.entry.key));
+    for (const batch of chunks(edits)) await isolate(kind, batch, false, why);
+    // The server never had these, so there is nothing to delete there.
+    await settle(added.filter((w) => w.row.deletedAt != null));
+    const fresh = added.filter((w) => w.row.deletedAt == null);
+    // Smallest first: once one doesn't fit, none of the rest will.
+    for (const batch of chunks(kind === 'folders' ? fresh : smallestFirst(fresh))) await isolate(kind, batch, true, why);
+  };
+
+  /** Live folders the server doesn't have yet. What sits in one waits, or it would point nowhere. */
+  const missing = new Set<string>();
+  const inMissing = ({ row }: Waiting) => missing.has(('folderId' in row ? row.folderId : 'parentId' in row ? row.parentId : null) ?? '');
+  const ofKind = (rows: Waiting[], kind: Kind) => rows.filter((w) => w.entry.kind === kind);
 
   try {
-    // Deletes first, to make room. Then folders before links, so a link never
-    // references a folder the server hasn't seen.
-    for (const deleted of [true, false]) {
-      for (const kind of KINDS) {
-        const mine = ready.filter((w) => w.entry.kind === kind && (w.row.deletedAt != null) === deleted
-          && (deleted || !folderMissing(w)));
-        // Rows refused before go last, so they can't use up the splits that fresh ones need.
-        const groups = [
-          ['unsure', mine.filter((w) => !heldFor(w))],
-          ['unsure', mine.filter((w) => heldFor(w) === 'invalid')],
-          ['known', mine.filter((w) => heldFor(w) === 'edit')],
-          ['new', bySize(mine.filter((w) => heldFor(w) === 'new'))],
-        ] as const;
-        for (const [origin, rows] of groups) {
-          for (let i = 0; i < rows.length; i += CHUNK) await send(kind, rows.slice(i, i + CHUNK), origin);
-        }
-      }
+    // Deletes first, to make room.
+    for (const kind of KINDS) await sendAll(kind, ofKind(deletes, kind).filter(isReady));
+
+    // Then folders, one level at a time so parents are there first.
+    const levels = new Map<number, Waiting[]>();
+    const allFolders = [...store.folders.values()];
+    for (const w of ofKind(live, 'folders')) {
+      const depth = pathOf(allFolders, w.row.id).length;
+      levels.set(depth, [...(levels.get(depth) ?? []), w]);
     }
+    for (const [, level] of [...levels].sort((a, b) => a[0] - b[0])) {
+      await sendAll('folders', level.filter((w) => isReady(w) && !inMissing(w)));
+      const left = level.filter((w) => !accepted.has(w.entry.key));
+      await learnOnServer('folders', left);
+      for (const w of left) if (inMissing(w) || !onServer.get(w.entry.key)) missing.add(w.row.id);
+    }
+
+    for (const kind of ['links', 'plans'] as const) await sendAll(kind, ofKind(live, kind).filter((w) => isReady(w) && !inMissing(w)));
   } catch (e) {
     if (isLimitError(e) !== 'changes') throw e;
-    if (activeUser === uid) pushPausedUntil = now + REFUSED_RETRY_MS;
-    return { sent, refusal: 'changes' };
+    pushPausedUntil = now + REFUSED_RETRY_MS;
+    return { sent: accepted.size > 0, refusal: 'changes' };
   }
   const reasons = [...refused.values()].map((r) => r.why);
-  return { sent, refusal: reasons.some((r) => r !== 'invalid') ? 'rows' : reasons.length ? 'invalid' : null };
+  return { sent: accepted.size > 0, refusal: reasons.includes('rows') ? 'rows' : reasons.length ? 'invalid' : null };
+}
+
+function chunks<T>(rows: T[]): T[][] {
+  return Array.from({ length: Math.ceil(rows.length / CHUNK) }, (_, i) => rows.slice(i * CHUNK, (i + 1) * CHUNK));
+}
+
+function smallestFirst(rows: Waiting[]): Waiting[] {
+  return rows.map((w) => ({ w, size: JSON.stringify(w.row).length })).sort((a, b) => a.size - b.size).map((x) => x.w);
 }
 
 /** Pulls what changed on the server. Returns true if anything new was applied. */
@@ -399,7 +459,10 @@ function applyIncoming<K extends Kind>(kind: K, rows: RowByKind[K][], pending: S
   const requeue: OutboxEntry[] = [];
   for (const r of rows) {
     const cur = map.get(r.id);
-    if (!cur || r.updatedAt > cur.updatedAt) accept.push(r);
+    onServer.delete(kind + ':' + r.id); // seen there now, whatever we knew before
+    if (!cur) accept.push(r);
+    // Deleted rows arrive without their text; keep ours in case Undo is still on screen.
+    else if (r.updatedAt > cur.updatedAt) accept.push(r.deletedAt == null ? r : { ...cur, deletedAt: r.deletedAt, updatedAt: r.updatedAt });
     // The server holds an older version and nothing is queued: our newer local
     // edit never made it up (e.g. made while signed out) - push it again.
     else if (r.updatedAt < cur.updatedAt && !pending.has(kind + ':' + r.id)) {

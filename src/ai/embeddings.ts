@@ -3,7 +3,7 @@ import { embedDocumentText, textHash } from '@shared/prompts.ts';
 import { currentUser } from '../cloud/auth';
 import { getSupabase } from '../cloud/supabase';
 import { store } from '../data/store';
-import { onSyncState, syncState, type SyncState } from '../data/sync';
+import { onSyncState, serverCurrent, syncState } from '../data/sync';
 import { pathLabel } from '../data/tree';
 import type { Folder, Link } from '../data/types';
 import { domainOf } from '../platform';
@@ -26,9 +26,6 @@ let hashesForUser: string | null = null;
 let running = false;
 let pausedUntil = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
-
-/** The last sync reached the server, even if it refused some rows (those stay in the outbox). */
-const serverCurrent = (s: SyncState) => s.status === 'synced' || !!s.refused;
 
 export function embedTextFor(l: Link, folders: Folder[]): string {
   return embedDocumentText({

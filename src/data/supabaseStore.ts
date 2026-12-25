@@ -34,19 +34,30 @@ function fitTags(tags: string[]): string[] {
   return tags.slice(0, end < 0 ? 50 : Math.min(end, 50));
 }
 
-/** The server takes 8 KB of AI details; they are extras, so a bigger one is left out. */
+/** The server takes 8 KB of AI details as jsonb, which can be larger than the JSON; a bigger one is left out. */
 function fitAiMeta(meta: Link['aiMeta']): Link['aiMeta'] {
-  return meta && new TextEncoder().encode(JSON.stringify(meta)).length > 8192 ? null : meta;
+  return meta && new TextEncoder().encode(JSON.stringify(meta)).length > 6144 ? null : meta;
 }
 
-export function toServer<K extends Kind>(kind: K, row: RowByKind[K], userId: string): ServerRow {
+/** Deleted rows go up without their text, so a delete always frees space. Undo pushes this device's full copy. */
+function withoutText<K extends Kind>(kind: K, row: RowByKind[K]): RowByKind[K] {
+  const blank = {
+    folders: { name: 'x', color: '' },
+    links: { title: null, titleSource: null, note: null, sharedText: null, thumbnailUrl: null, tags: [], aiMeta: null },
+    plans: { title: '', summary: '', items: [] },
+  }[kind];
+  return { ...row, ...blank };
+}
+
+export function toServer<K extends Kind>(kind: K, source: RowByKind[K], userId: string): ServerRow {
+  const row = source.deletedAt == null ? source : withoutText(kind, source);
   const base = {
     id: row.id, user_id: userId,
     created_at: iso(row.createdAt), updated_at: iso(row.updatedAt), deleted_at: iso(row.deletedAt),
   };
   if (kind === 'folders') {
     const f = row as Folder;
-    return { ...base, parent_id: f.parentId, name: cut(f.name, 200) || 'Untitled', color: f.color, is_system: f.isSystem, position: f.position };
+    return { ...base, parent_id: f.parentId, name: cut(f.name, 200) || 'Untitled', color: cut(f.color, 40), is_system: f.isSystem, position: f.position };
   }
   if (kind === 'links') {
     const l = row as Link;

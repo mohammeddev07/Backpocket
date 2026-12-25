@@ -21,6 +21,8 @@ class FakeServer {
   refuse: ((table: string, rows: Row[]) => string | null) | null = null;
   upserts: Array<{ table: string; ids: string[] }> = [];
   lookups = 0;
+  /** Holds a refusal back until it resolves, to act while the request is in flight. */
+  gate: Promise<void> | null = null;
   write(table: string, row: Row): void {
     const t = this.tables[table];
     const cur = t.get(row.id);
@@ -58,7 +60,7 @@ class FakeServer {
       upsert(rows: Row[]) {
         server.upserts.push({ table, ids: rows.map((r) => r.id) });
         const code = server.refuse?.(table, rows);
-        if (code) return Promise.resolve({ error: { code, message: 'raw database error' } });
+        if (code) return (server.gate ?? Promise.resolve()).then(() => ({ error: { code, message: 'raw database error' } }));
         rows.forEach((r) => server.write(table, r));
         const hook = server.onUpsert; server.onUpsert = null; hook?.();
         return Promise.resolve({ error: null });
@@ -85,7 +87,7 @@ vi.mock('../cloud/supabase', () => ({ getSupabase: async () => server }));
 
 const { store } = await import('./store');
 const { openLocalDb } = await import('./localStore');
-const { adoptAccount, backoffDelay, fetchAccount, pollDelay, retrySync, setSyncState, startSync, stopSync, syncNow, syncState } = await import('./sync');
+const { adoptAccount, backoffDelay, fetchAccount, pollDelay, retrySync, serverCurrent, setSyncState, startSync, stopSync, syncNow, syncState } = await import('./sync');
 const { freshInboxSnapshot } = await import('./migrate');
 const { fromServer, isLimitError, toServer } = await import('./supabaseStore');
 
@@ -294,7 +296,7 @@ describe('storage limits', () => {
   it('drops AI details over 8 KB, and never cuts plan items', () => {
     const meta = (output: string) => ({ source: 'server' as const, model: 'm', at: 1, output });
     expect(toServer('links', link({ aiMeta: meta('ok') }), USER).ai_meta).toEqual(meta('ok'));
-    expect(toServer('links', link({ aiMeta: meta('é'.repeat(4200)) }), USER).ai_meta).toBeNull();
+    expect(toServer('links', link({ aiMeta: meta('é'.repeat(3100)) }), USER).ai_meta).toBeNull();
     const items = [{ id: 'i', text: 'x'.repeat(300_000), done: false, linkIds: [] }];
     const plan = { id: 'p', folderId: USER, title: 't', summary: '', items, model: '', createdAt: 1, updatedAt: 1, deletedAt: null };
     expect((toServer('plans', plan, USER).items as Array<{ text: string }>)[0].text).toHaveLength(300_000);
@@ -312,6 +314,18 @@ describe('storage limits', () => {
     const thumb = (n: number) => toServer('links', link({ thumbnailUrl: 'u'.repeat(n) }), USER).thumbnail_url;
     expect(thumb(4000)).toBe('u'.repeat(4000));
     expect(thumb(4001)).toBeNull();
+  });
+
+  it('shortens a folder color the server would refuse', () => {
+    expect(String(toServer('folders', newFolder('c', { color: 'c'.repeat(60) }), USER).color)).toHaveLength(40);
+  });
+
+  it('sends deleted rows without their text, within the column rules', () => {
+    const full = link({ note: 'n', sharedText: 's', thumbnailUrl: 'u', aiMeta: { source: 'rule', model: 'm', at: 1, output: null }, deletedAt: 5 });
+    expect(toServer('links', full, USER)).toMatchObject({ url: full.url, title: null, note: null, shared_text: null, thumbnail_url: null, tags: [], ai_meta: null });
+    const plan = { id: 'p', folderId: USER, title: 't', summary: 's', items: [{ id: 'i', text: 'x', done: false, linkIds: [] }], model: 'm', createdAt: 1, updatedAt: 1, deletedAt: 5 };
+    expect(toServer('plans', plan, USER)).toMatchObject({ title: '', summary: '', items: [] });
+    expect(toServer('folders', newFolder('f', { name: 'Long name', color: '#abcdef', deletedAt: 5 }), USER)).toMatchObject({ name: 'x', color: '' });
   });
 
   it('keeps the full text on this device when the shortened row comes back', async () => {
@@ -427,9 +441,11 @@ describe('storage limits', () => {
     expect(syncState().status).toBe('synced');
   });
 
+  const newFolder = (id: string, p: Record<string, unknown> = {}) =>
+    ({ id, parentId: null, name: 'Folder', color: '', isSystem: false, position: 1, createdAt: 1, updatedAt: 1, deletedAt: null, ...p });
   /** Like the real size limit: refuses a batch that grows the account's text past `room` more than now. */
   const sizeLimit = (room: number) => {
-    const size = (r?: Row) => String(r?.title ?? '').length;
+    const size = (r?: Row) => (r ? [r.url, r.title, r.note, r.shared_text].join('').length : 0);
     const total = () => [...server.tables.links.values()].reduce((n, r) => n + size(r), 0);
     const cap = total() + room;
     server.refuse = (table, rows) => {
@@ -442,7 +458,7 @@ describe('storage limits', () => {
   it('an edit refused for its size holds back neither other edits nor new links', async () => {
     store.write('links', newLinks('text', 6));
     await syncNow();
-    sizeLimit(20);
+    sizeLimit(60);
     store.patch('links', 'text-0', { title: 'g'.repeat(500) });
     for (let i = 1; i < 6; i++) store.patch('links', `text-${i}`, { title: 'short' });
     store.write('links', [link({ id: 'small-new' })]);
@@ -462,10 +478,145 @@ describe('storage limits', () => {
   });
 
   it('a new link that is too big does not keep smaller ones out', async () => {
-    sizeLimit(100);
+    sizeLimit(200);
     store.write('links', [link({ id: 'a-big', title: 'b'.repeat(500) }), ...newLinks('b-small', 5)]);
     await syncNow();
     expect(await waiting()).toEqual(['a-big']);
+  });
+
+  it('a refused edit can be deleted on a full account, and Undo brings the full text back', async () => {
+    store.write('links', [link({ id: 'grown' })]);
+    await syncNow();
+    sizeLimit(0);
+    store.patch('links', 'grown', { note: 'n'.repeat(500) });
+    await syncNow();
+    expect(await waiting()).toEqual(['grown']);
+    store.softDelete('links', ['grown']);
+    await syncNow();
+    expect(server.tables.links.get('grown')!.deleted_at).not.toBeNull();
+    expect(await waiting()).toEqual([]);
+    expect(syncState().status).toBe('synced');
+    server.refuse = null;
+    store.restore('links', ['grown']);
+    await syncNow();
+    expect(server.tables.links.get('grown')).toMatchObject({ deleted_at: null, title: 'Local title', note: 'n'.repeat(500) });
+  });
+
+  it('deleting a refused new link forgets it, and Undo queues it again', async () => {
+    server.refuse = (table, rows) => (table === 'links' && rows.some((r) => !known(r.id)) ? 'BP001' : null);
+    store.write('links', [link({ id: 'never', note: 'keep me' })]);
+    await syncNow();
+    expect(await waiting()).toEqual(['never']);
+    store.softDelete('links', ['never']);
+    await syncNow();
+    expect(await waiting()).toEqual([]);
+    expect(known('never')).toBe(false);
+    expect(syncState().status).toBe('synced');
+    server.refuse = null;
+    store.restore('links', ['never']);
+    await syncNow();
+    expect(server.tables.links.get('never')).toMatchObject({ deleted_at: null, note: 'keep me' });
+  });
+
+  it('a delete from another device keeps the text here, so Undo of the same delete still has it', async () => {
+    store.write('links', [link({ id: 'twice', note: 'mine' })]);
+    await syncNow();
+    store.softDelete('links', ['twice']);
+    await syncNow();
+    const at = new Date(Date.now() + 1000).toISOString();
+    server.write('links', { ...server.tables.links.get('twice')!, title: null, note: null, deleted_at: at, updated_at: at });
+    await syncNow();
+    store.restore('links', ['twice']);
+    expect(store.link('twice')).toMatchObject({ title: 'Local title', note: 'mine' });
+  });
+
+  it('links wait for a new folder that fails a check', async () => {
+    server.refuse = (table, rows) => (table === 'folders' && rows.some((r) => r.id === 'odd') ? '23514' : null);
+    store.write('folders', [newFolder('odd')]);
+    store.write('links', [link({ id: 'in-odd', folderId: 'odd' })]);
+    await syncNow();
+    expect(await waiting()).toEqual(['in-odd', 'odd']);
+  });
+
+  it('links wait for new folders the sync did not get to', async () => {
+    server.refuse = (table) => (table === 'folders' ? '23514' : null);
+    const ids = Array.from({ length: 120 }, (_, i) => `f-${i}`);
+    store.write('folders', ids.map((id) => newFolder(id)));
+    store.write('links', ids.map((id) => link({ id: 'in-' + id, folderId: id })));
+    await syncNow();
+    expect(server.upserts.some((u) => u.table === 'links')).toBe(false);
+    expect(await waiting()).toHaveLength(240);
+  });
+
+  it('new folders go up parent first, and a child waits for its refused parent', async () => {
+    // Room for one more folder: the parent takes it, though the child is smaller and comes first.
+    const cap = server.tables.folders.size + 1;
+    server.refuse = (table, rows) => (table === 'folders' && server.tables.folders.size + rows.filter((r) => !server.tables.folders.has(r.id)).length > cap ? 'BP001' : null);
+    store.write('folders', [newFolder('a-child', { parentId: 'parent', name: 'c' }), newFolder('parent', { name: 'A much longer parent name' })]);
+    store.write('links', [link({ id: 'deep', folderId: 'a-child' })]);
+    await syncNow();
+    expect(server.tables.folders.has('parent')).toBe(true);
+    expect(await waiting()).toEqual(['a-child', 'deep']);
+
+    server.upserts = [];
+    server.refuse = (table, rows) => (table === 'folders' && rows.some((r) => r.id === 'top') ? 'BP001' : null);
+    store.write('folders', [newFolder('b-kid', { parentId: 'top' }), newFolder('top')]);
+    store.write('links', [link({ id: 'deeper', folderId: 'b-kid' })]);
+    await syncNow();
+    expect(server.tables.folders.has('b-kid')).toBe(false);
+    expect(sent()).not.toContain('deeper');
+    // Deleting inside a refused folder is not held back.
+    store.softDelete('links', ['deeper']);
+    server.upserts = [];
+    await syncNow();
+    expect(sent()).toContain('deeper');
+  });
+
+  it('a refused edit replaced by a newer version from another device stops being reported', async () => {
+    store.write('links', [link({ id: 'replaced' })]);
+    await syncNow();
+    server.refuse = (_table, rows) => (rows.some((r) => r.title === 'refused') ? 'BP001' : null);
+    store.patch('links', 'replaced', { title: 'refused' });
+    await syncNow();
+    server.write('links', { ...server.tables.links.get('replaced')!, title: 'newer', updated_at: new Date(Date.now() + 5000).toISOString() });
+    await syncNow();
+    await syncNow();
+    expect(store.link('replaced')!.title).toBe('newer');
+    expect(await waiting()).toEqual([]);
+    expect(syncState().status).toBe('synced');
+  });
+
+  it('an account switch during a refused request leaves nothing behind', async () => {
+    server.refuse = () => 'BP002';
+    let open = () => {};
+    server.gate = new Promise((done) => { open = done; });
+    store.write('links', [link({ id: 'theirs' })]);
+    const run = syncNow();
+    await vi.waitFor(() => expect(server.upserts).toHaveLength(1));
+    server.refuse = null;
+    startSync('another-user');
+    setSyncState({ status: 'syncing', message: 'Connecting' });
+    open();
+    await run;
+    server.gate = null;
+    expect(syncState()).toMatchObject({ status: 'syncing', message: 'Connecting' });
+    await syncNow();
+    expect(await waiting()).toEqual([]); // no pause carried over
+    expect(syncState().status).toBe('synced');
+  });
+
+  it('rows left over at the split cap wait a little, not until every edit', async () => {
+    server.refuse = (_table, rows) => (rows.some((r) => r.id.startsWith('left')) ? '23514' : null);
+    store.write('links', newLinks('left', 200));
+    await syncNow();
+    server.upserts = [];
+    store.write('links', [link({ id: 'other' })]);
+    await syncNow();
+    expect(sent()).toEqual(['other']);
+    server.upserts = [];
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    await syncNow();
+    expect(server.upserts.length).toBeGreaterThan(0);
   });
 
   it('a refused edit to a folder the server has does not hold its links back', async () => {
@@ -485,7 +636,10 @@ describe('storage limits', () => {
       await syncNow();
       server.refuse = (_table, rows) => (rows.some((r) => r.title === 'refused') ? code : null);
       for (let i = 0; i < 200; i++) store.patch('links', `${code}-${i}`, { title: i % 4 === 3 ? 'fine' : 'refused' });
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now');
       for (let run = 0; run < 12; run++) {
+        clock.mockReturnValue(start + run * 90_000); // the normal poll
         server.upserts = [];
         server.lookups = 0;
         await syncNow();
@@ -514,6 +668,21 @@ describe('storage limits', () => {
     expect(await waiting()).toEqual([]);
   });
 
+  it('embedding goes on while rows are refused, but not past the day limit', async () => {
+    for (const [code, embeds] of [['BP001', true], ['23514', true], ['BP002', false]] as const) {
+      server.refuse = () => code;
+      store.write('links', [link({ id: 'embed' })]);
+      await syncNow();
+      expect(serverCurrent(syncState())).toBe(embeds);
+    }
+    server.refuse = null;
+    retrySync();
+    await syncNow();
+    expect(serverCurrent(syncState())).toBe(true);
+    setSyncState({ status: 'offline' });
+    expect(serverCurrent(syncState())).toBe(false);
+  });
+
   it('Retry also tries once after the day limit', async () => {
     server.refuse = () => 'BP002';
     store.write('links', [link({ id: 'today' })]);
@@ -535,7 +704,7 @@ describe('storage limits', () => {
     fullAfter(0);
     store.write('links', [link({ id: 'flagged' })]);
     await syncNow();
-    expect(syncState()).toMatchObject({ status: 'error', refused: true });
+    expect(syncState()).toMatchObject({ status: 'error', refused: 'rows' });
     setSyncState({ status: 'offline' });
     expect(syncState().refused).toBeUndefined();
     server.refuse = () => '500';
