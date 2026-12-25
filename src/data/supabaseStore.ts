@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { cut, isStorableTime, TITLE_MAX } from './limits';
 import { normalizeUrl } from './normalizeUrl';
 import type { Folder, Kind, Link, Plan, RowByKind } from './types';
 
@@ -12,7 +13,8 @@ const COLUMNS: Record<Kind, string> = {
   plans: 'id,folder_id,title,summary,items,model,created_at,updated_at,deleted_at,synced_at',
 };
 
-const iso = (v: number | null | undefined): string | null => (v == null ? null : new Date(v).toISOString());
+/** A time that can't be stored goes up as text the server refuses: any date in its place could win over a newer edit. */
+const iso = (v: number | null | undefined): string | null => (v == null ? null : isStorableTime(v) ? new Date(v).toISOString() : 'not a date');
 /** timestamptz -> ms. Trims microseconds, which some engines won't parse. */
 export function msFromIso(s: string | null | undefined): number | null {
   if (!s) return null;
@@ -21,18 +23,6 @@ export function msFromIso(s: string | null | undefined): number | null {
 }
 
 type ServerRow = Record<string, unknown>;
-
-/** Shortens text to a column limit. Postgres counts code points, so an emoji is one character. */
-function cut<T extends string | null>(text: T, max: number): T {
-  return text && text.length > max ? ([...(text as string)].slice(0, max).join('') as T) : text;
-}
-
-/** At most 50 tags and 2,000 characters in all; whole tags are dropped from the end. */
-function fitTags(tags: string[]): string[] {
-  let room = 2000;
-  const end = tags.findIndex((t) => (room -= [...t].length) < 0);
-  return tags.slice(0, end < 0 ? 50 : Math.min(end, 50));
-}
 
 /** The server takes 8 KB of AI details as jsonb, which can be larger than the JSON; a bigger one is left out. */
 function fitAiMeta(meta: Link['aiMeta']): Link['aiMeta'] {
@@ -49,24 +39,29 @@ function withoutText<K extends Kind>(kind: K, row: RowByKind[K]): RowByKind[K] {
   return { ...row, ...blank };
 }
 
+/**
+ * Only machine-made text is shortened to fit. What a person may have typed goes up whole: if it is
+ * too long the server refuses the row, which keeps the full text waiting on this device.
+ */
 export function toServer<K extends Kind>(kind: K, source: RowByKind[K], userId: string): ServerRow {
   const row = source.deletedAt == null ? source : withoutText(kind, source);
   const base = {
     id: row.id, user_id: userId,
-    created_at: iso(row.createdAt), updated_at: iso(row.updatedAt), deleted_at: iso(row.deletedAt),
+    created_at: iso(isStorableTime(row.createdAt) ? row.createdAt : row.updatedAt), updated_at: iso(row.updatedAt), deleted_at: iso(row.deletedAt),
   };
   if (kind === 'folders') {
     const f = row as Folder;
-    return { ...base, parent_id: f.parentId, name: cut(f.name, 200) || 'Untitled', color: cut(f.color, 40), is_system: f.isSystem, position: f.position };
+    return { ...base, parent_id: f.parentId, name: f.name || 'Untitled', color: cut(f.color, 40), is_system: f.isSystem, position: f.position };
   }
   if (kind === 'links') {
     const l = row as Link;
+    const fetched = l.titleSource === 'oembed' || l.titleSource === 'ai';
     return {
       ...base, folder_id: l.folderId, url: l.url, normalized_url: normalizeUrl(l.url), platform: cut(l.platform, 100),
-      title: cut(l.title, 1000), title_source: l.titleSource, note: cut(l.note, 5000), shared_text: cut(l.sharedText, 5000),
+      title: fetched ? cut(l.title, TITLE_MAX) : l.title, title_source: l.titleSource, note: l.note, shared_text: cut(l.sharedText, 5000),
       // A shortened URL would only be a broken one.
       thumbnail_url: l.thumbnailUrl && l.thumbnailUrl.length > 4000 ? null : l.thumbnailUrl,
-      tags: fitTags(l.tags), status: l.status, favorite: !!l.favorite, opened_at: iso(l.openedAt), ai_meta: fitAiMeta(l.aiMeta),
+      tags: l.tags, status: l.status, favorite: !!l.favorite, opened_at: iso(l.openedAt), ai_meta: fitAiMeta(l.aiMeta),
     };
   }
   const p = row as Plan;
@@ -137,9 +132,15 @@ export function isLimitError(e: unknown): 'rows' | 'changes' | null {
   return code === 'BP001' ? 'rows' : code === 'BP002' ? 'changes' : null;
 }
 
-/** True when a row broke a column rule (e.g. a URL that is too long), so sending it again won't help. */
+/**
+ * True when a row itself is at fault, so sending it again won't help: it broke a column rule, holds a
+ * value Postgres can't read (class 22), or its id belongs to another account.
+ */
 export function isInvalidRow(e: unknown): boolean {
-  return (e as { code?: string } | null)?.code === '23514';
+  const { code = '', message = '' } = (e ?? {}) as { code?: string; message?: string };
+  // An expired session is 42501 too ("permission denied"), and that is not about the row.
+  return code === '23514' || /^22\w{3}$/.test(code)
+    || (code === '42501' && /row-level security|You do not have access to this folder/.test(message));
 }
 
 /**

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { isInvalidRow, toServer } from '../../src/data/supabaseStore';
 import { createTestDb, type TestDb } from './db';
 
 let db: TestDb;
@@ -408,6 +409,42 @@ describe('stored bytes', () => {
     await db.pg.exec(sql.slice(sql.lastIndexOf('do $$')));
     expect((await bytes(a))!.stored).toBe(before[0]!.stored);
     expect((await bytes(b))!.stored).toBe(before[1]!.stored);
+  });
+});
+
+describe('what the app sends', () => {
+  it('a row at fault is told apart from a missing session', async () => {
+    const [a, b] = [await db.addUser(), await db.addUser()];
+    const theirs = await db.addLink(b);
+    /** Like PostgREST: rows arrive as JSON text and are upserted by id. */
+    const push = async (p: Record<string, unknown>, role = 'authenticated') => {
+      const row = toServer('links', {
+        id: crypto.randomUUID(), folderId: a, url: 'https://example.com', platform: 'Link', title: null, titleSource: null, note: null,
+        sharedText: null, thumbnailUrl: null, tags: [], status: 'unread', openedAt: null, aiMeta: null,
+        createdAt: 1000, updatedAt: 1000, deletedAt: null, ...p,
+      }, a);
+      const cols = Object.keys(row).join(', ');
+      return db.asUser(a, async () => {
+        await db.pg.exec(`set role ${role}`);
+        return db.pg.query(`insert into public.links (${cols}) select ${cols} from json_populate_recordset(null::public.links, $1::text::json)
+          on conflict (id) do update set note = excluded.note`, [JSON.stringify([row])]).then(() => null, (e: unknown) => e);
+      });
+    };
+    expect(await push({ createdAt: 1.7e18 })).toBeNull();
+    for (const [p, code] of [
+      [{ note: 'n'.repeat(5001) }, '23514'],
+      [{ note: '\ud83d' }, '22P02'],
+      [{ note: 'a\0b' }, '22P05'],
+      [{ updatedAt: NaN }, '22007'],
+      [{ id: theirs }, '42501'],
+    ] as const) {
+      const e = await push(p);
+      expect(e, JSON.stringify(p).slice(0, 40)).toMatchObject({ code });
+      expect(isInvalidRow(e)).toBe(true);
+    }
+    const signedOut = await push({}, 'anon');
+    expect(signedOut).toMatchObject({ code: '42501' });
+    expect(isInvalidRow(signedOut)).toBe(false);
   });
 });
 

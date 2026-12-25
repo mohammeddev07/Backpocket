@@ -17,8 +17,8 @@ class FakeServer {
   /** One-shot callbacks, to act while a request is in flight. */
   onUpsert: (() => void) | null = null;
   onRpc: (() => void) | null = null;
-  /** Error code for a batch the server would refuse; nothing in it is written. */
-  refuse: ((table: string, rows: Row[]) => string | null) | null = null;
+  /** Error code (and message, where it matters) for a batch the server would refuse; nothing in it is written. */
+  refuse: ((table: string, rows: Row[]) => string | { code: string; message: string } | null) | null = null;
   upserts: Array<{ table: string; ids: string[] }> = [];
   lookups = 0;
   /** Holds a refusal back until it resolves, to act while the request is in flight. */
@@ -59,8 +59,8 @@ class FakeServer {
     const builder = {
       upsert(rows: Row[]) {
         server.upserts.push({ table, ids: rows.map((r) => r.id) });
-        const code = server.refuse?.(table, rows);
-        if (code) return (server.gate ?? Promise.resolve()).then(() => ({ error: { code, message: 'raw database error' } }));
+        const no = server.refuse?.(table, rows);
+        if (no) return (server.gate ?? Promise.resolve()).then(() => ({ error: typeof no === 'string' ? { code: no, message: 'raw database error' } : no }));
         rows.forEach((r) => server.write(table, r));
         const hook = server.onUpsert; server.onUpsert = null; hook?.();
         return Promise.resolve({ error: null });
@@ -253,6 +253,8 @@ describe('storage limits', () => {
   const sent = () => server.upserts.flatMap((u) => u.ids);
   const known = (id: string) => server.tables.links.has(id);
   const newLinks = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => link({ id: `${prefix}-${i}` }));
+  const newFolder = (id: string, p: Record<string, unknown> = {}) =>
+    ({ id, parentId: null, name: 'Folder', color: '', isSystem: false, position: 1, createdAt: 1, updatedAt: 1, deletedAt: null, ...p });
   /** Like the real limit: only new rows are refused, once the table holds `room` more links than now. */
   const fullAfter = (room: number) => {
     const live = () => [...server.tables.links.values()].filter((r) => r.deleted_at == null).length;
@@ -274,11 +276,12 @@ describe('storage limits', () => {
   });
   afterEach(() => { server.refuse = null; vi.restoreAllMocks(); });
 
-  it('shortens text the server would refuse', () => {
+  it('shortens machine-made text the server would refuse', () => {
     const long = 'x'.repeat(6000);
-    const l = toServer('links', link({ title: long, note: long, sharedText: long, tags: Array.from({ length: 60 }, (_, i) => 't' + i) }), USER);
-    expect([l.title, l.note, l.shared_text].map((v) => String(v).length)).toEqual([1000, 5000, 5000]);
-    expect(l.tags).toHaveLength(50);
+    for (const titleSource of ['oembed', 'ai']) {
+      const l = toServer('links', link({ title: long, titleSource, sharedText: long }), USER);
+      expect([l.title, l.shared_text].map((v) => String(v).length)).toEqual([1000, 5000]);
+    }
     const plan = { id: 'p', folderId: USER, title: long, summary: long, items: [], model: '', createdAt: 1, updatedAt: 1, deletedAt: null };
     const p = toServer('plans', plan, USER);
     expect([p.title, p.summary].map((v) => String(v).length)).toEqual([300, 4000]);
@@ -287,10 +290,13 @@ describe('storage limits', () => {
     expect(toServer('plans', { ...plan, model: long }, USER).model).toHaveLength(100);
   });
 
-  it('drops whole tags from the end past 2000 characters in all', () => {
-    const tags = (t: string[]) => toServer('links', link({ tags: t }), USER).tags;
-    expect(tags(['a'.repeat(1500), '😀'.repeat(500), 'c'])).toEqual(['a'.repeat(1500), '😀'.repeat(500)]);
-    expect(tags(['a'.repeat(1500), 'b'.repeat(501), 'c'])).toEqual(['a'.repeat(1500)]);
+  it('never shortens what a person typed', () => {
+    const long = 'x'.repeat(6000);
+    const tags = Array.from({ length: 60 }, (_, i) => 't' + i);
+    expect(toServer('links', link({ title: long, note: long, tags }), USER)).toMatchObject({ title: long, note: long, tags });
+    // Rows without a known source may have been typed.
+    expect(toServer('links', link({ title: long, titleSource: null }), USER).title).toBe(long);
+    expect(toServer('folders', newFolder('f', { name: long }), USER).name).toBe(long);
   });
 
   it('drops AI details over 8 KB, and never cuts plan items', () => {
@@ -303,11 +309,9 @@ describe('storage limits', () => {
   });
 
   it('counts characters like Postgres and never cuts one in half', () => {
-    const title = (t: string) => toServer('links', link({ title: t }), USER).title;
+    const title = (t: string) => toServer('links', link({ title: t, titleSource: 'ai' }), USER).title;
     expect(title('😀'.repeat(1000))).toBe('😀'.repeat(1000));
     expect(title('a' + '😀'.repeat(1200))).toBe('a' + '😀'.repeat(999));
-    const folder = { id: 'f', parentId: null, name: 'a' + '😀'.repeat(250), color: '', isSystem: false, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null };
-    expect(toServer('folders', folder, USER).name).toBe('a' + '😀'.repeat(199));
   });
 
   it('drops a thumbnail URL over 4000 characters instead of shortening it', () => {
@@ -330,13 +334,82 @@ describe('storage limits', () => {
 
   it('keeps the full text on this device when the shortened row comes back', async () => {
     const title = 'y'.repeat(1500);
-    store.write('links', [link({ id: 'long', title })]);
+    store.write('links', [link({ id: 'long', title, titleSource: 'oembed' })]);
     await syncNow();
     startSync(USER); // pulls everything again
     await syncNow();
     expect(server.tables.links.get('long')!.title).toBe('y'.repeat(1000));
     expect(store.link('long')!.title).toBe(title);
     expect(await waiting()).toEqual([]);
+  });
+
+  it('holds typed text over a limit on this device, and the rest still syncs', async () => {
+    store.write('folders', [newFolder('named')]);
+    store.write('links', [link({ id: 'old-note', folderId: 'named' })]);
+    await syncNow();
+    const tooLong = (v: unknown, max: number) => [...String(v ?? '')].length > max;
+    server.refuse = (table, rows) => (rows.some((r) => (table === 'folders'
+      ? tooLong(r.name, 200)
+      : tooLong(r.note, 5000) || tooLong(r.title, 1000) || (r.tags as string[]).length > 50)) ? '23514' : null);
+    const note = 'n'.repeat(6240);
+    store.patch('links', 'old-note', { note });
+    store.patch('folders', 'named', { name: 'f'.repeat(201) });
+    store.write('links', [
+      link({ id: 'new-note', note }), link({ id: 'new-title', title: 't'.repeat(1001) }),
+      link({ id: 'new-tags', tags: Array.from({ length: 51 }, (_, i) => 't' + i) }), link({ id: 'fine' }),
+    ]);
+    await syncNow();
+    expect(await waiting()).toEqual(['named', 'new-note', 'new-tags', 'new-title', 'old-note']);
+    expect(known('fine')).toBe(true);
+    expect(syncState()).toMatchObject({ status: 'error', message: NOT_SYNCED });
+    startSync(USER); // pulls everything again
+    await syncNow();
+    expect(store.link('old-note')!.note).toBe(note);
+    expect(store.link('new-note')!.note).toBe(note);
+    store.patch('links', 'old-note', { note: 'short' });
+    await syncNow();
+    expect(server.tables.links.get('old-note')!.note).toBe('short');
+  });
+
+  const RLS = { code: '42501', message: 'new row violates row-level security policy (USING expression) for table "links"' };
+  const TAKEN = { code: '42501', message: 'You do not have access to this folder.' };
+  for (const [what, error] of [
+    ['half an emoji', '22P02'], ['a NUL character', '22P05'], ['a date out of range', '22009'],
+    ["another account's row", RLS], ["another account's Inbox", TAKEN],
+  ] as const) {
+    it(`${what} (${typeof error === 'string' ? error : error.code}) holds one row, and push and pull go on`, async () => {
+      server.write('links', toServer('links', link({ id: 'elsewhere', updatedAt: Date.now() }), USER) as Row);
+      server.refuse = (_table, rows) => (rows.some((r) => r.id === 'bad-row') ? error : null);
+      store.write('links', [link({ id: 'bad-row' }), ...newLinks('ok', 3)]);
+      await syncNow();
+      expect(await waiting()).toEqual(['bad-row']);
+      expect(store.link('elsewhere')).toBeDefined();
+      expect(syncState()).toMatchObject({ status: 'error', refused: 'invalid', message: NOT_SYNCED });
+    });
+  }
+
+  it('a missing session (42501, permission denied) stays an ordinary error', async () => {
+    server.refuse = () => ({ code: '42501', message: 'permission denied for table links' });
+    store.write('links', newLinks('session', 3));
+    await syncNow();
+    expect(server.upserts).toHaveLength(1);
+    expect(await waiting()).toHaveLength(3);
+    expect(syncState()).toMatchObject({ status: 'error', message: 'permission denied for table links' });
+    expect(syncState().refused).toBeUndefined();
+  });
+
+  it('a date that is not a date never throws, and is never sent as another time', async () => {
+    const row = (p: Record<string, unknown>) => toServer('links', link({ updatedAt: 2000, ...p }), USER);
+    const second = new Date(2000).toISOString();
+    for (const bad of [NaN, Infinity, 1.7e18, 8.64e15, -8.64e15]) {
+      expect(row({ createdAt: bad }).created_at).toBe(second); // only shown and sorted by
+      // These two decide which version wins, so the server has to refuse them.
+      expect(row({ updatedAt: bad }).updated_at).toBe('not a date');
+      expect(row({ deletedAt: bad }).deleted_at).toBe('not a date');
+    }
+    store.write('links', [link({ id: 'odd-date', createdAt: 1.7e18 }), link({ id: 'by-it' })]);
+    await syncNow();
+    expect([known('odd-date'), known('by-it')]).toEqual([true, true]);
   });
 
   it('recognises the limit errors', () => {
@@ -441,8 +514,6 @@ describe('storage limits', () => {
     expect(syncState().status).toBe('synced');
   });
 
-  const newFolder = (id: string, p: Record<string, unknown> = {}) =>
-    ({ id, parentId: null, name: 'Folder', color: '', isSystem: false, position: 1, createdAt: 1, updatedAt: 1, deletedAt: null, ...p });
   /** Like the real size limit: refuses a batch that grows the account's text past `room` more than now. */
   const sizeLimit = (room: number) => {
     const size = (r?: Row) => (r ? [r.url, r.title, r.note, r.shared_text].join('').length : 0);
@@ -833,6 +904,18 @@ describe('storage limits', () => {
       await expect(adoptAccount(USER, account, { merged, upload, addedLinks: 1, skippedDuplicates: 0 })).rejects.toThrow(message);
     }
     expect(store.snapshot(true)).toEqual(before);
+  });
+});
+
+describe('a pull still running at sign-out', () => {
+  it('stores nothing from the old account', async () => {
+    startSync(USER);
+    await syncNow();
+    server.write('links', toServer('links', link({ id: 'too-late', updatedAt: Date.now() }), USER) as Row);
+    server.onRpc = () => stopSync('signed-out');
+    await syncNow();
+    expect(store.link('too-late')).toBeUndefined();
+    expect(syncState().status).toBe('signed-out');
   });
 });
 

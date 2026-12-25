@@ -422,7 +422,9 @@ async function pull(): Promise<boolean> {
   }
   const pending = new Set((await store.db.outboxAll()).map((e) => e.key));
   let applied = 0;
-  const apply = <K extends Kind>(kind: K, rows: RowByKind[K][]) => { applied += applyIncoming(kind, rows, pending); };
+  const apply = <K extends Kind>(kind: K, rows: RowByKind[K][]) => {
+    if (activeUser === uid) applied += applyIncoming(kind, rows, pending); // or these belong to the account just left
+  };
   const cursors = {} as Record<Kind, string | null>;
   const since = {} as Record<Kind, string | null>;
   for (const kind of KINDS) {
