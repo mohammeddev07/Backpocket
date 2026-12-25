@@ -5,12 +5,12 @@ import type {
 import { accessToken, currentUser } from '../cloud/auth';
 import { functionUrl } from '../cloud/supabase';
 import { SUPABASE_ANON_KEY } from '../config';
-import { aiReady, byokErrorReason, markByokInvalid, ownKeyReady, refreshAiAccess } from './access';
+import { aiReady, byokErrorReason, markByokInvalid, ownKeyAllowed, ownKeyReady, refreshAiAccess } from './access';
 import { byokCall } from './byok';
 
 // One entry point for AI calls. Plans and nudges go straight from the browser
 // to Gemini with the person's own key; everything else goes to the Edge
-// Function. Nothing is sent unless the account has agreed and AI is on.
+// Function, and only once the account has agreed and AI is on.
 
 export type AiErrorCode = 'unavailable' | 'rate_limited' | 'limit' | 'not_agreed' | 'not_allowlisted' | 'shared_disabled' | 'bad_key' | 'timeout' | 'offline' | 'failed';
 
@@ -75,7 +75,7 @@ export async function serverCall<A extends AiAction>(action: A, payload: ActionI
 export async function aiCall<A extends Exclude<AiAction, 'status'>>(action: A, payload: ActionIO[A]['in']): Promise<ActionIO[A]['out']> {
   if (action === 'plan' || action === 'nudge') {
     if (!ownKeyReady()) {
-      const reason = aiReady() && byokErrorReason();
+      const reason = ownKeyAllowed() && byokErrorReason();
       throw reason ? new AiError('bad_key', reason) : new AiError('unavailable', 'Add your free Gemini key in Settings.');
     }
     try {

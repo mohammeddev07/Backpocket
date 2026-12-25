@@ -6,8 +6,9 @@ import { AI_CHOICES_PREFIX, hasByokKey, setByokHealth } from './byok';
 // Who may use AI. Two separate questions:
 //  - aiReady: Backpocket's own AI. Needs an account that agreed (a user_ai
 //    row) and hasn't switched AI off.
-//  - ownKeyReady: the person's saved Gemini key, for plans and nudges. Needs
-//    all of the above, and a key Google accepts.
+//  - ownKeyReady: the person's saved Gemini key, for plans and nudges. Adding
+//    a key is its own choice, so this needs an account and a key Google
+//    accepts, but not the agreement. Switching AI off stops it too.
 // Not knowing the answer never counts as a yes.
 
 //  unavailable - this build has no accounts
@@ -55,8 +56,10 @@ export function aiMode(): AiMode {
 
 /** Signed in, agreed and switched on. */
 export function aiReady(): boolean { return aiMode() === 'on'; }
-/** AI is on and the person's own Gemini key works. */
-export function ownKeyReady(): boolean { return aiReady() && hasByokKey() && !keyError; }
+/** The account may use an own Gemini key, whether or not there is one. */
+export function ownKeyAllowed(): boolean { const m = aiMode(); return m === 'on' || m === 'not-agreed'; }
+/** The person's own Gemini key can be used now. Says nothing about the agreement: that's aiReady. */
+export function ownKeyReady(): boolean { return ownKeyAllowed() && hasByokKey() && !keyError; }
 /** The last look at the account's choice didn't get an answer. */
 export function aiCheckFailed(): boolean { return checkFailed; }
 export function byokErrorReason(): string | null { return keyError; }

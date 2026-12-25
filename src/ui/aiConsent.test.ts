@@ -178,24 +178,26 @@ describe('the gates', () => {
     expect(open('byokModal')).toBe(false);
   });
 
-  it('ask for a key only after agreeing', async () => {
+  it('let plans run on an own key after "Not now", and ask for one if there is none', async () => {
     await signIn(ann);
     byId('aiConsentLaterBtn').click();
-    requireOwnKey('make AI plans');
-    expect(open()).toBe(true);
-    expect(open('byokModal')).toBe(false);
-    byId('aiConsentLaterBtn').click();
-    db.rows.set('ann', ON);
-    await refreshAiAccess(ann);
-    requireOwnKey('make AI plans');
+    expect(requireOwnKey('make AI plans')).toBe(false);
     expect(open('byokModal')).toBe(true);
+    expect(open()).toBe(false);
+    setByokKey(KEY);
+    byokKeyChanged();
+    expect(requireOwnKey('make AI plans')).toBe(true);
+    expect(requireAi()).toBe(false);
   });
 
   it('point to Settings when AI is off', async () => {
     db.rows.set('ann', { ...ON, ai_enabled: false });
     await signIn(ann);
+    setByokKey(KEY);
     expect(requireAi()).toBe(false);
-    expect(toasts).toEqual(['AI is turned off in Settings.']);
+    expect(requireOwnKey('make AI plans')).toBe(false);
+    expect(toasts).toEqual(['AI is turned off in Settings.', 'AI is turned off in Settings.']);
+    expect(open('byokModal')).toBe(false);
   });
 });
 
@@ -233,6 +235,19 @@ describe('Settings', () => {
     byokKeyChanged();
     expect(byId('aiKeySection').hidden).toBe(false);
     expect([...byId('aiKeyActions').children].map((b) => b.textContent)).toEqual(['Remove key']);
+  });
+
+  it('says what a key covers before the agreement, with AI on and with AI off', async () => {
+    setByokKey(KEY);
+    await signIn(ann);
+    expect(byId('aiStatusTitle').textContent).toBe('AI sorting and search are off');
+    expect(byId('aiKeyText').textContent).toBe('Used for plans and playful reminders. Turn on AI above to also sort with it when you reach the daily limit.');
+    db.rows.set('ann', ON);
+    await refreshAiAccess(ann);
+    expect(byId('aiKeyText').textContent).toBe('For plans, playful reminders, and sorting when you reach the daily limit.');
+    db.rows.set('ann', { ...ON, ai_enabled: false });
+    await refreshAiAccess(ann);
+    expect(byId('aiKeyText').textContent).toContain('Used only while AI is on.');
   });
 
   it('has no dashes in the AI copy', () => {

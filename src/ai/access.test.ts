@@ -271,15 +271,28 @@ describe('your own Gemini key', () => {
     expect(a.getByokKey()).toBe(KEY);
   });
 
-  it('works once signed in with AI on, and not with AI off or before agreeing', async () => {
+  it('works once signed in, agreed or not, but not with AI off', async () => {
     const a = await load();
     a.setByokKey(KEY);
     await a.refreshAiAccess(ann);
-    expect(a.ownKeyReady()).toBe(false);
+    expect(a.aiMode()).toBe('not-agreed');
+    expect(a.aiReady()).toBe(false);
+    expect(a.ownKeyReady()).toBe(true);
     await a.setAiChoices({ enabled: true });
     expect(a.ownKeyReady()).toBe(true);
     await a.setAiChoices({ enabled: false });
     expect(a.ownKeyReady()).toBe(false);
+  });
+
+  it('waits while the choice is unknown, and in a build without accounts', async () => {
+    server.down = true;
+    const a = await load();
+    a.setByokKey(KEY);
+    await a.refreshAiAccess(ann);
+    expect(a.aiMode()).toBe('checking');
+    expect(a.ownKeyReady()).toBe(false);
+    config.CLOUD_CONFIGURED = false;
+    expect((await load()).ownKeyReady()).toBe(false);
   });
 
   it('a rejected key stops only the key, until it works again', async () => {

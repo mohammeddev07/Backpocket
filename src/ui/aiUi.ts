@@ -1,6 +1,6 @@
 import { AI_CONFIG } from '@shared/config.ts';
 import {
-  aiCheckFailed, aiMode, aiReady, byokErrorReason, byokKeyChanged, clearByokInvalid, onAiModeChange, ownKeyReady, refreshAiAccess, setAiChoices,
+  aiCheckFailed, aiMode, byokErrorReason, byokKeyChanged, clearByokInvalid, onAiModeChange, ownKeyAllowed, ownKeyReady, refreshAiAccess, setAiChoices,
 } from '../ai/access';
 import {
   getByokHealth, getByokKey, getByokUsage, hasByokKey, looksLikeGeminiKey, setByokHealth, setByokKey, testByokKey,
@@ -48,10 +48,10 @@ export function requireAi(): boolean {
   return false;
 }
 
-/** The same for features that run on the person's own Gemini key. */
+/** The same for features that run on the person's own Gemini key, which don't need the agreement. */
 export function requireOwnKey(what: string): boolean {
-  if (!requireAi()) return false;
   if (ownKeyReady()) return true;
+  if (!ownKeyAllowed()) return requireAi();
   openByokModal({ reason: what });
   return false;
 }
@@ -63,7 +63,7 @@ function accountStatus(): { dot: string; title: string; desc: string } {
     case 'off':
       return { dot: 'local', title: 'AI is off', desc: 'Nothing is sent to AI while this is off. Everything else still works.' };
     case 'not-agreed':
-      return { dot: 'local', title: 'AI is off', desc: 'Turn it on to get new saves sorted and to search by meaning.' };
+      return { dot: 'local', title: 'AI sorting and search are off', desc: 'Turn on AI to get new saves sorted and to search by meaning.' };
     case 'checking':
       return aiCheckFailed()
         ? { dot: 'offline', title: 'AI is paused', desc: 'Couldn\'t check your AI settings. Backpocket tries again when you\'re back online.' }
@@ -74,7 +74,9 @@ function accountStatus(): { dot: string; title: string; desc: string } {
 }
 
 function keyStatus(): { desc: string; usage: string } {
-  if (!hasByokKey()) return { desc: 'For plans, playful reminders, and sorting when you reach the daily limit.', usage: '' };
+  const covers = aiMode() !== 'not-agreed' ? 'For plans, playful reminders, and sorting when you reach the daily limit.'
+    : (hasByokKey() ? 'Used for' : 'For') + ' plans and playful reminders. Turn on AI above to also sort with it when you reach the daily limit.';
+  if (!hasByokKey()) return { desc: covers, usage: '' };
   if (aiMode() === 'guest') return { desc: 'Saved on this device. It works again after you sign in.', usage: '' };
   const used = getByokUsage();
   const usage = `${AI_CONFIG.model} · ${used.used} of ${used.limit} calls today`;
@@ -82,8 +84,8 @@ function keyStatus(): { desc: string; usage: string } {
   if (error) return { desc: error, usage };
   const health = getByokHealth();
   return {
-    desc: 'For plans, playful reminders, and sorting when you reach the daily limit.'
-      + (aiReady() ? '' : ' Used only while AI is on.')
+    desc: covers
+      + (aiMode() === 'off' ? ' Used only while AI is on.' : '')
       + (health?.ok && health.latencyMs ? ` Last check passed (${health.latencyMs} ms).` : ''),
     usage,
   };
@@ -203,7 +205,7 @@ export function openByokModal(opts: ByokModalOptions = {}): void {
   byId('byokTitle').textContent = error ? 'Update your Gemini key' : existing ? 'Change your Gemini key' : 'Add your free Gemini key';
   byId('byokIntro').textContent = error
     || (opts.reason && !existing ? `Add a free Gemini key from Google AI Studio to ${opts.reason}. ` : '')
-      + 'Backpocket uses your key for plans, playful reminders, and sorting when you reach the daily limit.';
+      + 'Backpocket uses your key for plans and playful reminders, and with AI on, for sorting when you reach the daily limit.';
   byId('byokCancelBtn').textContent = existing ? 'Cancel' : 'Not now';
 
   byId('byokError').hidden = true;
