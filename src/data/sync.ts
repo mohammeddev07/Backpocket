@@ -1,5 +1,6 @@
 import { getSupabase } from '../cloud/supabase';
 import type { MergeOutcome } from './accountMerge';
+import { createLiveChannel } from './liveChannel';
 import type { OutboxEntry } from './localStore';
 import { INBOX_COLOR, INBOX_NAME } from './migrate';
 import { store } from './store';
@@ -53,9 +54,16 @@ export function setSyncState(patch: Partial<SyncState>): void {
 }
 
 let activeUser: string | null = null;
-/** The Realtime channel for the active account, and whether it is currently connected. */
-let channel: { unsubscribe: () => unknown } | null = null;
-let live = false;
+const liveChannel = createLiveChannel({
+  client: async () => {
+    const sb = await getSupabase();
+    // A private topic is refused if the join goes out before the user's token is set.
+    await sb.realtime.setAuth();
+    return sb;
+  },
+  doc: document,
+  onSignal: requestSync,
+});
 let timer: ReturnType<typeof setTimeout> | undefined;
 let queued = false;
 let failures = 0;
@@ -129,43 +137,13 @@ export function startSync(userId: string): void {
   failures = 0;
   idleStreak = 0;
   forcePull = true;
-  unlisten(); // a different account may have been active
   requestSync(0);
-  void listen(userId);
-}
-
-/**
- * Push path: Realtime tells this device when the account's sync_state row changes
- * (any device's write), and it pulls right away. Purely an accelerator: if the
- * backend, the socket or the table's publication is missing, polling still works.
- */
-async function listen(uid: string): Promise<void> {
-  try {
-    const sb = await getSupabase();
-    if (activeUser !== uid || channel) return;
-    const ch = sb.channel(`sync:${uid}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'sync_state', filter: `user_id=eq.${uid}` },
-        // A little spread, so a burst of edits (or many devices) doesn't pull in lockstep.
-        () => requestSync(200 + Math.random() * 800))
-      .subscribe((status) => {
-        live = status === 'SUBSCRIBED';
-        // Events missed while disconnected are caught up by a pull on (re)connect.
-        if (live && activeUser === uid) requestSync(Math.random() * 1000);
-      });
-    channel = ch;
-  } catch { /* polling only */ }
-}
-
-function unlisten(): void {
-  live = false;
-  const ch = channel;
-  channel = null;
-  try { void ch?.unsubscribe(); } catch { /* already closed */ }
+  liveChannel.start(userId); // also leaves the previous account's channel
 }
 
 export function stopSync(status: 'local' | 'signed-out' | 'pending-link', message?: string): void {
   activeUser = null;
-  unlisten();
+  liveChannel.stop();
   clearTimeout(timer);
   setSyncState({ status, message });
 }
@@ -318,6 +296,6 @@ export function installSyncTriggers(): void {
   const poll = () => setTimeout(() => {
     if (document.visibilityState === 'visible' && failures === 0) requestSync(0);
     poll();
-  }, pollDelay(idleStreak, Math.random, live));
+  }, pollDelay(idleStreak, Math.random, liveChannel.isLive()));
   poll();
 }

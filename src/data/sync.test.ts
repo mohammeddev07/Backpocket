@@ -199,6 +199,34 @@ describe('sync engine', () => {
     expect(server.tables.links.get(id)!.title).toBe('mine v3');
   });
 
+  // The weekly tidy moves links on the server, stamped just after the copy it read.
+  const FOLDER_ID = '66666666-6666-4666-8666-666666666666';
+  const moveOnServer = (id: string) => {
+    const cur = server.tables.links.get(id)!;
+    server.write('links', { ...cur, folder_id: FOLDER_ID, updated_at: new Date(Date.parse(String(cur.updated_at)) + 1).toISOString() });
+  };
+
+  it('accepts an automatic move stamped 1 ms after our copy', async () => {
+    const id = '77777777-7777-4777-8777-777777777777';
+    store.write('links', [link({ id })]);
+    await syncNow();
+    moveOnServer(id);
+    await syncNow();
+    expect(store.link(id)!.folderId).toBe(FOLDER_ID);
+  });
+
+  it('an offline edit survives an automatic move made meanwhile', async () => {
+    const id = '88888888-8888-4888-8888-888888888888';
+    store.write('links', [link({ id })]);
+    await syncNow();
+    store.patch('links', id, { title: 'Typed offline' });
+    moveOnServer(id);
+    await syncNow();
+    expect(server.tables.links.get(id)!.title).toBe('Typed offline');
+    expect(store.link(id)!.title).toBe('Typed offline');
+    expect(await store.db.outboxAll()).toHaveLength(0);
+  });
+
   it('favorite maps both ways, and rows saved before Favorites go up as false', () => {
     expect(toServer('links', link(), USER).favorite).toBe(false);
     expect(fromServer('links', toServer('links', link({ favorite: true }), USER)).favorite).toBe(true);
