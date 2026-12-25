@@ -2,14 +2,14 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ ready: true, own: false, user: { id: 'ann' } }));
-const calls = vi.hoisted(() => ({ server: vi.fn(), own: vi.fn(), limit: vi.fn() }));
+const calls = vi.hoisted(() => ({ server: vi.fn(), own: vi.fn(), limit: vi.fn(), rejected: vi.fn(() => false) }));
 vi.mock('../cloud/auth', () => ({ currentUser: () => state.user }));
 vi.mock('../ai/access', () => ({ aiReady: () => state.ready, ownKeyReady: () => state.own, aiSettled: async () => {} }));
 vi.mock('../ai/client', () => ({
   AiError: class extends Error { constructor(public code: string, m: string, _r?: number, public limit?: object) { super(m); } },
   serverCall: calls.server, ownKeyCall: calls.own,
 }));
-vi.mock('../ai/serverSort', () => ({ showLimit: calls.limit }));
+vi.mock('../ai/serverSort', () => ({ showLimit: calls.limit, showKeyRejected: calls.rejected }));
 vi.mock('./list', () => ({ addRenderHook: () => {}, fallbackTile: () => document.createElement('i'), openLink: () => {} }));
 
 document.body.innerHTML = '<div id="recapCard"></div><div id="listToolbar"></div>';
@@ -73,6 +73,17 @@ it('after a limit: the own key, or the message and the plain version', async () 
   calls.own.mockRejectedValueOnce(new Error('no'));
   expect(await recap()).toMatchObject({ headline: 'Your week in saves', ai: false });
   expect(calls.limit).toHaveBeenCalledWith({ ...LIMIT, saving: false });
+});
+
+it('says that the own key was rejected instead of the limit', async () => {
+  state.own = true;
+  calls.server.mockRejectedValue(new AiError('limit', 'l', undefined, LIMIT));
+  const bad = new AiError('bad_key', 'no');
+  calls.own.mockRejectedValueOnce(bad);
+  calls.rejected.mockReturnValueOnce(true);
+  expect(await recap()).toMatchObject({ ai: false });
+  expect(calls.rejected).toHaveBeenCalledWith(bad);
+  expect(calls.limit).not.toHaveBeenCalled();
 });
 
 it('keeps nothing written for an account that was left meanwhile', async () => {

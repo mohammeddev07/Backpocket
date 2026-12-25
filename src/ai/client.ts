@@ -73,7 +73,8 @@ async function sendOnce<A extends keyof ServerIO>(action: A, payload: ServerIO[A
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS[action]);
   const start = Date.now();
   const quick = () => Date.now() - start < QUICK_MS;
-  let res: Response;
+  let res: Response | undefined;
+  let text: string;
   try {
     res = await fetch(functionUrl('ai'), {
       method: 'POST',
@@ -81,13 +82,16 @@ async function sendOnce<A extends keyof ServerIO>(action: A, payload: ServerIO[A
       body: JSON.stringify({ action, ...payload }),
       signal: ctrl.signal,
     });
+    text = await res.text();
   } catch (e) {
-    if ((e as Error)?.name === 'AbortError' || !quick()) throw new AiError('timeout', 'AI took too long.');
+    // Once an answer has begun, the server has done the work.
+    if ((e as Error)?.name === 'AbortError' || res || !quick()) throw new AiError('timeout', 'AI took too long.');
     throw passing(new AiError('failed', 'AI request failed.'));
   } finally {
     clearTimeout(timer);
   }
-  const body = await res.json().catch(() => ({})) as { code?: string; message?: string; retry_after_seconds?: number; scope?: string; resets_at?: string };
+  let body: { code?: string; message?: string; retry_after_seconds?: number; scope?: string; resets_at?: string } = {};
+  try { body = JSON.parse(text) || {}; } catch { /* not from our function */ }
   if (res.ok) return body as ServerIO[A]['out'];
   if (res.status === 429 && body.code === 'limit' && body.resets_at) {
     const scope = body.scope === 'service' ? 'service' : 'you';

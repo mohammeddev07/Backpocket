@@ -22,7 +22,7 @@ let editingId: string | null = null;
 let folderId = '';
 /** The note as the field showed it on opening, to tell whether it was changed. */
 let openedNote = '';
-/** The link as it was on opening: a field nobody touched must not undo a sort that finished meanwhile. */
+/** The link as the form was filled, on opening or by a re-sort: a field nobody touched must not undo a sort that finished meanwhile. */
 let opened: Link;
 /** Links whose re-sort is still running, also after the form was closed. */
 const sorting = new Set<string>();
@@ -146,12 +146,17 @@ export function initLinkEditor(): void {
       // Only what wasn't changed in the form meanwhile.
       if (folderId === before.folderId) {
         folderId = updated.folderId;
+        opened = { ...opened, folderId };
         setPickerButton(byId('editFolderBtn'), folderId);
       }
       if (updated.title && !byId<HTMLInputElement>('editTitle').value.trim()) {
         byId<HTMLInputElement>('editTitle').value = updated.title;
+        opened = { ...opened, title: updated.title };
       }
-      if (updated.tags.length && !tagInput.get().length) tagInput.set(updated.tags);
+      if (updated.tags.length && !tagInput.get().length) {
+        tagInput.set(updated.tags);
+        opened = { ...opened, tags: updated.tags };
+      }
       renderAiTrace(updated);
     }
     if (!result) { showToast(sortFailedMessage(), false); return; }

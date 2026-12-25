@@ -247,6 +247,46 @@ describe('sorting a save', () => {
 });
 
 // ---------------------------------------------------------------- embeddings
+describe('a tapped link that waits for the reset', () => {
+  /** Tapped at the limit, then sorted by the app with the person's own key. */
+  async function tappedAtLimit(outcome: 'moved' | 'undone') {
+    const user = await person();
+    const folder = await db.addFolder(user);
+    const id = await save(user, { title: 'T' });
+    await used(user, 'model_calls', 30);
+    await api.rpc('queue_sort', { p_user: user, p_links: [id] });
+    expect((await runFor(user, fake())).limit).toMatchObject({ scope: 'you' });
+    const byKey = (o: string) => `ai_meta = '{"source":"byok","outcome":"${o}"}'`;
+    await edit(user, id, `folder_id = '${folder}', ${byKey('moved')}`);
+    if (outcome === 'undone') await edit(user, id, `folder_id = '${user}', ${byKey('undone')}`);
+    await db.pg.query('delete from public.ai_usage where user_id = $1', [user]); // the reset
+    await due();
+    return { user, folder, id };
+  }
+
+  for (const outcome of ['moved', 'undone'] as const) {
+    it(`isn't sorted again once it is ${outcome}`, async () => {
+      const { user, folder, id } = await tappedAtLimit(outcome);
+      const ai = fake({ chat: () => answer({ folder_id: 1 }) });
+      await runFor(user, ai);
+      expect(ai.chats).toEqual([]);
+      expect(await link(id)).toMatchObject({
+        folder_id: outcome === 'moved' ? folder : user, ai_meta: { source: 'byok', outcome },
+      });
+      expect(await jobs(user)).toEqual([]);
+    });
+  }
+
+  it('is sorted again when the person taps it after the Undo', async () => {
+    const { user, folder, id } = await tappedAtLimit('undone');
+    await api.rpc('queue_sort', { p_user: user, p_links: [id] });
+    const ai = fake({ chat: () => answer({ folder_id: 1 }) });
+    expect((await runFor(user, ai)).done).toEqual([id]);
+    expect(ai.chats).toHaveLength(1);
+    expect(await link(id)).toMatchObject({ folder_id: folder, ai_meta: { source: 'server', outcome: 'moved' } });
+  });
+});
+
 describe('embedding', () => {
   it('sends nothing and charges nothing when the stored embedding is current', async () => {
     const user = await person();

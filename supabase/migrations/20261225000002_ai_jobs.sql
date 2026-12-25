@@ -143,7 +143,7 @@ begin
   select array_agg(t.id) filter (where t.deleted),
          array_agg(t.id) filter (where t.restored),
          array_agg(t.id) filter (where t.edited),
-         array_agg(t.id) filter (where t.edited and t.sorted)
+         array_agg(t.id) filter (where t.sorted)
     into v_deleted, v_restored, v_edited, v_sorted
   from (
     select n.id,
@@ -176,16 +176,24 @@ begin
       array_fill(2, array[cardinality(v_missed)]),
       false);
   end if;
-  if v_deleted is null and v_restored is null and v_edited is null then
+  if v_deleted is null and v_restored is null and v_edited is null and v_sorted is null then
     return null;
   end if;
 
   v_jobs := array(
     select j.id from public.ai_jobs j
     where j.link_id = any (v_deleted || v_restored || v_edited)
+       or (j.link_id = any (v_sorted) and j.kind = 'sort' and j.forced)
     order by j.id
     for update
   );
+
+  -- The link got a result, or an Undo, since the person asked: the waiting job must
+  -- not sort it over that. Asking again sets forced again.
+  if v_sorted is not null then
+    update public.ai_jobs j set forced = false
+    where j.id = any (v_jobs) and j.link_id = any (v_sorted) and j.kind = 'sort' and j.forced;
+  end if;
 
   if v_deleted is not null then
     -- Only rows locked above: waiting for a newer one here would break the order.

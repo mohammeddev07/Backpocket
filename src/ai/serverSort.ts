@@ -3,6 +3,7 @@ import { currentUser } from '../cloud/auth';
 import { store } from '../data/store';
 import { serverCurrent, syncNow, syncState } from '../data/sync';
 import type { Link } from '../data/types';
+import { openByokModal } from '../ui/aiUi';
 import { showToast } from '../ui/toast';
 import { aiReady, aiSettled, ownKeyReady } from './access';
 import { AI_LIMIT_SHOWN_PREFIX } from './byok';
@@ -99,7 +100,13 @@ async function run(tapped: Set<string>): Promise<RunResult | null> {
   if (out.done.length) await syncNow(); // brings the results, which announces them
   // `done` leaves out saves that needed no sorting, but those can be duplicates too.
   void checkNewForDuplicates([...new Set([...out.done, ...newSaves])]);
-  if (out.limit) await atLimit(out, out.limit, synced.filter((id) => !out.done.includes(id) && wanted(id)), !tapped.size);
+  if (out.limit) {
+    const waits = synced.filter((id) => !out.done.includes(id) && wanted(id));
+    const now = tapped.size ? waits.filter((id) => tapped.has(id)) : waits;
+    await atLimit(out, out.limit, now, !tapped.size);
+    // New saves get their turn after what was tapped.
+    if (!out.limit && now.length < waits.length) void requestSort();
+  }
   return out;
 }
 
@@ -111,26 +118,30 @@ export function sortFailedMessage(): string {
 // ---- The daily limit ----
 async function atLimit(out: RunResult, limit: AiLimit, ids: string[], saving: boolean): Promise<void> {
   const left = ids.map((id) => store.link(id)).filter((l): l is Link => !!l).slice(0, MAX_OWN_KEY);
-  if (!left.length) return; // whatever still waits isn't what the person just did
+  if (!left.length) { out.limit = null; return; } // whatever still waits isn't what the person just did
   if (aiReady() && ownKeyReady()) {
-    const handled = await sortWithOwnKey(left);
+    const tapWaits = () => saving && !!next?.tapped.size;
+    const { handled, error } = await sortWithOwnKey(left, tapWaits);
     out.done.push(...left.slice(0, handled).map((l) => l.id));
-    if (handled === left.length) { out.limit = null; return; }
+    if (aiReady() && showKeyRejected(error)) return;
+    if (handled === left.length || tapWaits()) { out.limit = null; return; }
   }
   if (aiReady()) showLimit({ ...limit, saving });
 }
 
 /**
  * Sorts with the person's own Gemini key, one link at a time, and stops at the
- * first failure. Only for after the server reported a limit. Returns how many
- * links it got through, from the start of the list.
+ * first failure or once `stop` says so. Only for after the server reported a
+ * limit. `handled`: how many links it got through, from the start of the list.
  */
-export async function sortWithOwnKey(links: Link[]): Promise<number> {
+export async function sortWithOwnKey(links: Link[], stop = () => false): Promise<{ handled: number; error?: unknown }> {
   const uid = currentUser()?.id;
   const moved: string[] = [];
   let handled = 0;
+  let error: unknown;
   try {
     for (const { id } of links.slice(0, MAX_OWN_KEY)) {
+      if (stop()) break;
       const before = store.link(id)?.aiMeta;
       const answer = await classify(id);
       if (!aiReady() || currentUser()?.id !== uid) break;
@@ -138,9 +149,9 @@ export async function sortWithOwnKey(links: Link[]): Promise<number> {
       if (answer && store.link(id)?.aiMeta === before && applyResult(id, answer.result, answer.model) === 'moved') moved.push(id);
       handled++;
     }
-  } catch { /* the caller shows the limit */ }
-  announceMoved(moved);
-  return handled;
+  } catch (e) { error = e; }
+  await announceMoved(moved);
+  return { handled, error };
 }
 
 async function classify(id: string) {
@@ -162,6 +173,13 @@ async function classify(id: string) {
     await new Promise((r) => setTimeout(r, seconds * 1000));
     return send();
   }
+}
+
+/** A key that stopped working needs the person; the limit can wait. False: that wasn't the problem. */
+export function showKeyRejected(e: unknown): boolean {
+  if (!(e instanceof AiError) || e.code !== 'bad_key') return false;
+  showToast('Your Gemini key was rejected.', false, [{ label: 'Fix key', onClick: () => openByokModal() }], 8000);
+  return true;
 }
 
 interface LimitNotice extends AiLimit { saving: boolean }
@@ -193,7 +211,7 @@ const announced = new Set<string>();
 export function initServerSort(): void {
   store.subscribe((c) => {
     if (!c.remote || c.kind !== 'links') return;
-    announceMoved(c.ids.filter((id) => {
+    void announceMoved(c.ids.filter((id) => {
       const meta = store.link(id)?.aiMeta;
       if (meta?.source !== 'server' || meta.outcome !== 'moved' || Math.abs(Date.now() - meta.at) > FRESH_MS) return false;
       const key = id + ':' + meta.at;

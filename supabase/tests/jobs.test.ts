@@ -342,6 +342,19 @@ describe('queueing', () => {
     expect((await jobs(user))[0]!.run_after.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
   });
 
+  it('a new result ends a tap on that link only, whether or not the text changed', async () => {
+    const user = await person();
+    const [a, b, other] = [await save(user), await save(user), await save(user)];
+    await queueSort(user, [a, b, other]);
+    const forced = async () => Object.fromEntries((await jobs(user)).filter((j) => j.kind === 'sort').map((j) => [j.link_id, j.forced]));
+    await edit(user, a, `opened_at = now()`);
+    await edit(user, a, `ai_meta = null`);
+    expect(await forced()).toEqual({ [a]: true, [b]: true, [other]: true });
+    await edit(user, a, `ai_meta = '{"outcome":"undone"}'`);
+    await edit(user, b, `title = 'By key', ai_meta = '{"outcome":"moved"}'`);
+    expect(await forced()).toEqual({ [a]: false, [b]: false, [other]: true });
+  });
+
   it('deleting a link removes its jobs and embedding; undo queues it again', async () => {
     const user = await person();
     const kept = await save(user);

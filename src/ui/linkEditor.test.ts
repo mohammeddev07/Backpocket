@@ -6,6 +6,8 @@ const requestSort = vi.hoisted(() => vi.fn());
 const toasts = vi.hoisted(() => [] as string[]);
 vi.mock('../ai/access', () => ({ aiReady: () => true }));
 vi.mock('../ai/serverSort', () => ({ requestSort, sortFailedMessage: () => 'failed' }));
+const picked = vi.hoisted(() => ({ id: '' }));
+vi.mock('./folderPicker', async (original) => ({ ...await original<object>(), pickFolder: async () => picked.id }));
 vi.mock('./toast', () => ({ showToast: (m: string) => { toasts.push(m); } }));
 
 const { store } = await import('../data/store');
@@ -94,4 +96,28 @@ it('shows progress only on the link that is being sorted, also after closing and
   finish({ done: [], waiting: 1, limit: null });
   await wait();
   expect(state()).toEqual(['Re-sort with AI', false]);
+});
+
+it('after a re-sort filled the open form, clearing the title or tags or taking the old folder back is saved', async () => {
+  const job = createFolder('Job', '#fff', null);
+  requestSort.mockImplementation(async (ids: string[]) => {
+    sort(ids[0], { folderId: job.id, title: 'AI title', titleSource: 'ai', tags: ['ai'] });
+    return { done: ids, waiting: 0, limit: null };
+  });
+  const filled = { folderId: job.id, title: 'AI title', titleSource: 'ai', tags: ['ai'] };
+  const undo: [() => void | Promise<void>, object][] = [
+    [() => { byId<HTMLInputElement>('editTitle').value = ''; }, { title: null, titleSource: null }],
+    [() => { byId('editTags').querySelector<HTMLElement>('button')!.click(); }, { tags: [] }],
+    [async () => { picked.id = 'inbox'; byId('editFolderBtn').click(); await wait(); }, { folderId: 'inbox' }],
+    [() => {}, {}],
+  ];
+  for (const [change, expected] of undo) {
+    const l = save();
+    openLinkEditor(l);
+    button().click();
+    await wait();
+    await change();
+    byId('editSaveBtn').click();
+    expect(store.link(l.id)).toMatchObject({ ...filled, ...expected });
+  }
 });

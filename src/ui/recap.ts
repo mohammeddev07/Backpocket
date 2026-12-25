@@ -2,7 +2,7 @@ import { AI_CONFIG } from '@shared/config.ts';
 import type { RecapOutput } from '@shared/schemas.ts';
 import { aiReady, aiSettled, ownKeyReady } from '../ai/access';
 import { AiError, ownKeyCall, serverCall } from '../ai/client';
-import { showLimit } from '../ai/serverSort';
+import { showKeyRejected, showLimit } from '../ai/serverSort';
 import { currentUser } from '../cloud/auth';
 import { NUDGE_META_KEY } from '../data/nudge';
 import { RECAP_META_KEY, RECAP_MIN_LINKS, recapDue, statsRecap, weekStats, type StoredRecap } from '../data/recap';
@@ -46,7 +46,9 @@ async function writeRecap(now: number): Promise<RecapOutput | null> {
           folder: pathLabel(folders, l.folderId), opened: l.openedAt != null || l.status === 'done',
         })),
       } })).recap;
-    } catch { /* the limit message explains it */ }
+    } catch (e) {
+      if (showKeyRejected(e)) return null;
+    }
   }
   showLimit({ ...limit, saving: false });
   return null;

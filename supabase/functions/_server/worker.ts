@@ -325,7 +325,7 @@ async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: Cla
 
 interface Decision { folder: string | null; title: string | null; tags: string[] | null; meta: Record<string, unknown> }
 
-/** The same result, in the same shape, as applyResult in src/ai/sortOnSave.ts. */
+/** The same result, in the same shape, as applyResult in src/ai/sortResult.ts. */
 function decide(link: LinkRow, vote: { folderId: string; share: number } | null, reply: ClassifyOutput | null, at: number): Decision {
   const sure = vote || (reply && reply.confidence >= AI_CONFIG.autoApplyConfidence);
   const output = vote

@@ -36,12 +36,14 @@ worker="('10000000-0000-4000-8000-00000000000' || :w)::uuid"
 cat > save.sql <<SQL
 \set u random(1, 3)
 \set k random(0, 3)
-insert into public.links (id, user_id, folder_id, url, normalized_url, title, opened_at, updated_at, deleted_at)
+insert into public.links (id, user_id, folder_id, url, normalized_url, title, opened_at, updated_at, deleted_at, ai_meta)
 select id, user_id, user_id, url, url, case when :k < 2 then random()::text else title end, now(),
-  clock_timestamp() + interval '1 s', case when :k = 3 then now() end
+  clock_timestamp() + interval '1 s', case when :k = 3 then now() end,
+  case when :k in (1, 2) then jsonb_build_object('a', random()) else ai_meta end
 from (select * from public.links where user_id = $user order by random() limit 8) r order by id
 on conflict (id) do update set id = excluded.id, folder_id = excluded.folder_id, title = excluded.title,
-  opened_at = excluded.opened_at, updated_at = excluded.updated_at, deleted_at = excluded.deleted_at;
+  opened_at = excluded.opened_at, updated_at = excluded.updated_at, deleted_at = excluded.deleted_at,
+  ai_meta = excluded.ai_meta;
 SQL
 cat > switch.sql <<SQL
 \set u random(1, 3)
@@ -60,7 +62,7 @@ SQL
 cat > sort.sql <<SQL
 \set u random(1, 3)
 select public.queue_sort($user, array(select id from public.links where user_id = $user order by random() limit 5));
-select public.apply_sort(l.user_id, l.id, l.updated_at, md5(l.user_id::text)::uuid, 't', null, '{"a": 1}')
+select public.apply_sort(l.user_id, l.id, l.updated_at, md5(l.user_id::text)::uuid, 't', null, jsonb_build_object('a', random()))
 from (select * from public.links where deleted_at is null order by random() limit 1) l;
 select public.delay_user_embeds($user, now());
 SQL

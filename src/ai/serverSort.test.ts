@@ -23,6 +23,8 @@ vi.mock('./access', () => ({
   byokErrorReason: () => null, markByokInvalid: invalid, refreshAiAccess: async () => {},
 }));
 vi.mock('./byok', () => ({ byokCall, AI_LIMIT_SHOWN_PREFIX: 'backpocket_ai_limit_shown:' }));
+const fixKey = vi.hoisted(() => vi.fn());
+vi.mock('../ui/aiUi', () => ({ openByokModal: fixKey }));
 vi.mock('./related', () => ({ checkNewForDuplicates: duplicates }));
 
 document.body.innerHTML = '<div id="toast"></div>';
@@ -50,7 +52,7 @@ const wait = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 /** What a pull applies after the server sorted a link. */
 const sorted = (l: Link, folderId: string, p: object = {}): Link => ({
   ...store.link(l.id)!, folderId, updatedAt: store.link(l.id)!.updatedAt + 1,
-  aiMeta: { source: 'server', model: 'm', at: Date.now(), output: {}, outcome: 'moved', suggestion: null, ...p },
+  aiMeta: { source: 'server', model: 'm', at: Date.now(), output: { folder_id: folderId }, outcome: 'moved', suggestion: null, ...p },
 });
 const gemini = (p: object = {}) => ({ model: 'gemini', result: { folder_id: null, new_folder_path: null, title: 'T', tags: ['t'], confidence: 0.9, reason: 'r', ...p } });
 async function save(l: Link, explicitFolder = false) {
@@ -86,9 +88,8 @@ describe('requestSort', () => {
   });
 
   it('doesn\'t ask for links the server doesn\'t have', async () => {
-    store.trackOutbox = true;
+    await store.setOwner('ann'); // an account's edits are queued
     const l = link();
-    store.trackOutbox = false;
     await expect(requestSort([l.id])).resolves.toBeNull();
     state.current = false;
     await expect(requestSort()).resolves.toBeNull();
@@ -160,44 +161,66 @@ describe('on save', () => {
 });
 
 describe('the "Moved to" message', () => {
-  it('appears once for each new result', () => {
+  it('appears once for each new result', async () => {
     const job = createFolder('Job', '#fff', null);
     const l = link();
     const row = sorted(l, job.id);
     store.applyRemote('links', [row]);
     store.applyRemote('links', [{ ...row, openedAt: 5, updatedAt: row.updatedAt + 1 }]);
+    await wait(20);
     expect(messages()).toEqual(['Moved to Job']);
   });
 
-  it('stays away for old results and for ones the person dealt with', () => {
+  it('stays away for old results and for ones the person dealt with', async () => {
     const job = createFolder('Job', '#fff', null);
     store.applyRemote('links', [
       sorted(link(), job.id, { at: Date.now() - 121_000 }), sorted(link(), job.id, { outcome: 'undone' }),
       sorted(link(), INBOX, { outcome: 'suggested' }), sorted(link(), job.id, { source: 'byok' }),
     ]);
+    await wait(20);
     expect(messages()).toEqual([]);
   });
 
-  it('is one message for several moves', () => {
+  it('is one message for several moves', async () => {
     const job = createFolder('Job', '#fff', null);
     const fun = createFolder('Fun', '#fff', null);
     const [a, b] = [link(), link()];
     store.applyRemote('links', [sorted(a, job.id), sorted(b, fun.id)]);
+    await wait(20);
     expect(messages()).toEqual(['Moved 2 saves to their folders']);
     tap('Undo');
     for (const l of [a, b]) expect(store.link(l.id)).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'undone' } });
   });
 
-  it('Undo returns the link to the Inbox and marks it in the same write', () => {
+  it('Undo returns the link to the Inbox and marks it in the same write', async () => {
     const job = createFolder('Job', '#fff', null);
     const l = link();
     store.applyRemote('links', [sorted(l, job.id)]);
+    await wait(20);
     const writes: Array<Link | undefined> = [];
     const stop = store.subscribe(() => writes.push(store.link(l.id)));
     tap('Undo');
     stop();
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'undone' } });
+  });
+});
+
+describe('when another tab switched the account, so the write is refused', () => {
+  beforeEach(async () => { await store.db.setMeta('linkedUserId', 'someone-else'); });
+
+  it('says nothing for a result from the server, the own key or a local rule', async () => {
+    const job = createFolder('Job', '#fff', null);
+    await addAutoRule('domain', 'work.example', job.id);
+    store.applyRemote('links', [sorted(link(), job.id)]);
+    state.own = true;
+    byokCall.mockResolvedValue(gemini({ folder_id: job.id }));
+    const l = link();
+    await sortWithOwnKey([l]);
+    expect(store.link(l.id)!.folderId).toBe(job.id); // shown, but not stored
+    state.ready = false;
+    await save(link({ url: 'https://work.example/2' }));
+    expect(messages()).toEqual([]);
   });
 });
 
@@ -265,13 +288,48 @@ describe('at the limit', () => {
     expect(byokCall).toHaveBeenCalledTimes(2);
   });
 
-  it('shows the message when Gemini fails too, and stops using a rejected key', async () => {
+  it('shows the message when Gemini fails too', async () => {
+    state.own = true;
+    byokCall.mockRejectedValue(new AiError('failed', 'down'));
+    await requestSort([link().id, link().id]);
+    expect(messages()).toEqual([expect.stringMatching(/limit\. It resets at/)]);
+    expect(byokCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that the own key was rejected, and helps to fix it', async () => {
     state.own = true;
     byokCall.mockRejectedValue(new AiError('bad_key', 'Key revoked'));
     await requestSort([link().id, link().id]);
-    expect(messages()).toHaveLength(1);
+    expect(messages()).toEqual(['Your Gemini key was rejected.']);
     expect(byokCall).toHaveBeenCalledTimes(1);
     expect(invalid).toHaveBeenCalledWith('Key revoked');
+    tap('Fix key');
+    expect(fixKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts as no limit for a tap when the server sorted all of it', async () => {
+    const l = link();
+    answer({ done: [l.id], waiting: 3, limit: LIMIT });
+    expect(await requestSort([l.id])).toMatchObject({ done: [l.id], limit: null });
+    expect(messages()).toEqual([]);
+  });
+
+  it('a tapped link goes before the rest of a backlog, which then continues', async () => {
+    state.own = true;
+    const [a, b, c] = [link(), link(), link()];
+    const order: string[] = [];
+    let resolved = -1;
+    byokCall.mockImplementation(async (_a, { input }) => { order.push(input.url); await wait(15); return gemini(); });
+    for (const l of [a, b, c]) state.saved!({ link: l, explicitFolder: false });
+    while (!order.length) await wait(2);
+    const tapped = link();
+    const result = await requestSort([tapped.id]);
+    resolved = order.length;
+    expect(result).toMatchObject({ done: [tapped.id], limit: null });
+    expect([order[1], resolved]).toEqual([tapped.url, 2]);
+    await vi.waitFor(() => { for (const l of [a, b, c]) expect(store.link(l.id)!.aiMeta?.source).toBe('byok'); });
+    expect(order).toHaveLength(4);
+    expect(messages()).toEqual([]);
   });
 
   it('says nothing when this session has nothing waiting', async () => {
@@ -317,7 +375,7 @@ describe('sortWithOwnKey', () => {
     let open = 0;
     byokCall.mockImplementation(async () => { expect(++open).toBe(1); await wait(); open--; return gemini({ folder_id: job.id }); });
     const links = Array.from({ length: 22 }, () => link());
-    await expect(sortWithOwnKey(links)).resolves.toBe(20);
+    await expect(sortWithOwnKey(links)).resolves.toEqual({ handled: 20 });
     expect(byokCall).toHaveBeenCalledTimes(20);
     expect(messages()).toEqual(['Moved 20 saves to Job']);
   });
@@ -328,7 +386,7 @@ describe('sortWithOwnKey', () => {
       store.patch('links', l.id, { note: 'typed meanwhile' });
       throw new AiError('rate_limited', 'Slow down.', 0.01);
     }).mockResolvedValueOnce(gemini());
-    await expect(sortWithOwnKey([l])).resolves.toBe(1);
+    await expect(sortWithOwnKey([l])).resolves.toEqual({ handled: 1 });
     expect(byokCall.mock.calls[1][1].input.note).toBe('typed meanwhile');
   });
 
@@ -346,7 +404,7 @@ describe('sortWithOwnKey', () => {
   it('stops when AI is switched off or the account changes', async () => {
     const [a, b] = [link(), link()];
     byokCall.mockImplementation(async () => { state.ready = false; return gemini(); });
-    await expect(sortWithOwnKey([a, b])).resolves.toBe(0);
+    await expect(sortWithOwnKey([a, b])).resolves.toEqual({ handled: 0 });
     expect(byokCall).toHaveBeenCalledTimes(1);
     expect(store.link(a.id)!.aiMeta).toBeNull();
   });

@@ -127,6 +127,20 @@ describe('AI calls', () => {
       }
     });
 
+    it('gives up on an answer that stops halfway, without asking again', async () => {
+      for (const quickly of [false, true]) {
+        fetchMock.mockReset().mockImplementation(async (_url, init: RequestInit) => new Response(new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('{"hits":'));
+            if (quickly) c.error(new TypeError('connection lost'));
+            else init.signal!.addEventListener('abort', () => c.error(new DOMException('', 'AbortError')));
+          },
+        })));
+        expect(await run(search())).toMatchObject({ code: 'timeout' });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      }
+    });
+
     it('never after a limit or a refusal', async () => {
       for (const [status, body] of [[429, { code: 'limit', scope: 'you', resets_at: '2026-12-26T00:00:00Z' }], [429, {}], [403, {}], [400, {}]] as const) {
         fetchMock.mockReset();

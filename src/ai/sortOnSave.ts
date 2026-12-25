@@ -9,7 +9,7 @@ import { showToast } from '../ui/toast';
 import { renderMain, view } from '../ui/view';
 import { aiReady } from './access';
 import { requestSort, sortFailedMessage, sortNewSave } from './serverSort';
-import { alwaysAction, changeFolder, setOutcome, SORTING_SLOW, undoMove } from './sortResult';
+import { alwaysAction, changeFolder, inboxSortMessage, setOutcome, undoMove } from './sortResult';
 
 // Sort on save. Saving never waits for AI: the link is stored first (in the
 // chosen folder or the Inbox), then the person's own rules run on the device
@@ -38,7 +38,7 @@ async function sortSave(id: string): Promise<void> {
         folderId: target.id,
         aiMeta: { source: 'rule', model: 'local-rule', at: Date.now(), output, outcome: 'moved', suggestion: null },
       });
-      showToast('Filed to ' + pathLabel(store.liveFolders(), target.id) + ' (' + local.reason + ')', true, [
+      if (await store.accepted()) showToast('Filed to ' + pathLabel(store.liveFolders(), target.id) + ' (' + local.reason + ')', true, [
         { label: 'Undo', onClick: () => undoMove([id]) },
         { label: 'Change', onClick: () => void changeFolder(id) },
       ], 7000);
@@ -47,13 +47,14 @@ async function sortSave(id: string): Promise<void> {
   await sortNewSave(id);
 }
 
-function acceptSuggestion(link: Link): void {
+async function acceptSuggestion(link: Link): Promise<void> {
   const s = link.aiMeta?.suggestion;
   if (!s) return;
   const folder = s.folderId && store.folder(s.folderId) ? store.folder(s.folderId)! : s.newFolderPath ? ensureFolderPath(s.newFolderPath) : null;
   if (!folder) return;
   moveLinks([link.id], folder.id);
   setOutcome(link.id, 'accepted');
+  if (!await store.accepted()) return;
   showToast('Moved to ' + pathLabel(store.liveFolders(), folder.id), true, [
     { label: 'Undo', onClick: () => { moveLinks([link.id], inboxId()); setOutcome(link.id, 'suggested'); } },
     ...alwaysAction(link.url, folder.id),
@@ -86,7 +87,7 @@ function suggestionChip(link: Link, main: HTMLElement): void {
   yes.className = 'ai-suggest-btn';
   yes.textContent = '✓';
   yes.setAttribute('aria-label', 'Move to ' + label);
-  yes.onclick = (e) => { e.stopPropagation(); acceptSuggestion(link); };
+  yes.onclick = (e) => { e.stopPropagation(); void acceptSuggestion(link); };
   const no = document.createElement('button');
   no.type = 'button';
   no.className = 'ai-suggest-btn';
@@ -117,7 +118,7 @@ async function sortInboxBatch(): Promise<void> {
     if (!result) { showToast(sortFailedMessage(), false); return; }
     if (result.limit) return; // it has its own message
     const done = ids.filter((id) => result.done.includes(id)).length;
-    showToast(!done ? SORTING_SLOW : `Sorted ${done} of ${ids.length} Inbox saves` + (done < ids.length ? '. The rest will follow.' : ''), true);
+    showToast(inboxSortMessage(ids.length, done, result.waiting), true);
   } finally {
     batchSorting = false;
     renderMain();

@@ -58,10 +58,11 @@ export function applyResult(id: string, result: ClassifyOutput, model: string): 
   return meta.outcome;
 }
 
-/** "Moved to X" with Undo and Change; one message with Undo for several links. */
-export function announceMoved(ids: string[]): void {
-  const inbox = inboxId();
-  const links = ids.map((id) => store.link(id)).filter((l): l is Link => !!l && l.folderId !== inbox);
+/** "Moved to X" with Undo and Change; one message with Undo for several links. Not for links the person has moved on since. */
+export async function announceMoved(ids: string[]): Promise<void> {
+  if (!ids.length || !await store.accepted()) return;
+  const links = ids.map((id) => store.link(id))
+    .filter((l): l is Link => !!l && (l.aiMeta?.output as ClassifyOutput | null)?.folder_id === l.folderId);
   if (!links.length) return;
   const [first] = links;
   const oneFolder = links.every((l) => l.folderId === first.folderId);
@@ -116,6 +117,12 @@ export function missingText(l: Pick<Link, 'title' | 'tags'>): string {
 }
 
 export const SORTING_SLOW = 'Sorting takes longer than usual. It continues in the background.';
+
+/** What to say after Sort Inbox. `waiting`: how many the server still has to sort. */
+export function inboxSortMessage(total: number, done: number, waiting: number): string {
+  if (!done && waiting) return SORTING_SLOW;
+  return `Sorted ${done} of ${total} Inbox saves` + (done < total && waiting >= total - done ? '. The rest will follow.' : '');
+}
 
 /** What to say after a tapped re-sort. null: the move has its own message. */
 export function resortMessage(before: Link, after: Link): string | null {

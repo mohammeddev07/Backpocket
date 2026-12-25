@@ -119,6 +119,14 @@ export class Store {
     return stamped;
   }
 
+  /** After a write: false if it was refused, because the database holds someone else's saves now. */
+  async accepted(): Promise<boolean> {
+    const { owner } = this;
+    // Reads wait for the writes before them.
+    const stored = (await this.db.getMeta<string | null>(META_LINKED)) ?? null;
+    return stored === owner && this.owner === owner;
+  }
+
   private writeFailed(e: unknown, lost: 'save' | 'change' | null): void {
     if (e instanceof AccountMovedError) this.onAccountMoved(lost); else this.onPersistError(e);
   }

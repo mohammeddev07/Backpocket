@@ -9,7 +9,7 @@ const { store } = await import('../data/store');
 const { openLocalDb } = await import('../data/localStore');
 const { freshInboxSnapshot } = await import('../data/migrate');
 const { createFolder, createLink } = await import('../actions');
-const { announceMoved, applyResult, resortMessage } = await import('./sortResult');
+const { announceMoved, applyResult, inboxSortMessage, resortMessage, SORTING_SLOW } = await import('./sortResult');
 
 const INBOX = 'inbox-id';
 const out = (p: Record<string, unknown> = {}) => ({
@@ -24,13 +24,13 @@ beforeEach(async () => {
 });
 
 describe('a result from the own key', () => {
-  it('auto-moves when confident and the folder exists, with an Undo toast', () => {
+  it('auto-moves when confident and the folder exists, with an Undo toast', async () => {
     const job = createFolder('Job', '#fff', null);
     const l = createLink({ url: 'https://x.example/1', folderId: INBOX });
     applyResult(l.id, out({ folder_id: job.id, confidence: 0.85 }) as never, 'm');
     expect(store.link(l.id)!.folderId).toBe(job.id);
     expect(store.link(l.id)!.aiMeta).toMatchObject({ outcome: 'moved', source: 'byok' });
-    announceMoved([l.id]);
+    await announceMoved([l.id]);
     expect(toasts[0]).toBe('Moved to Job');
   });
 
@@ -95,4 +95,23 @@ it('says after a re-sort only what happened', () => {
   expect(resortMessage(before, after({ tags: ['a'] }))).toBe('AI filled in the tags');
   expect(resortMessage(before, after({}))).toBe('AI didn\'t find a folder that fits');
   expect(resortMessage({ ...before, folderId: filed.id }, after({ folderId: filed.id }))).toBe('AI had nothing to add');
+});
+
+it('says "Moved to" only for links still in the folder AI chose', async () => {
+  const [job, fun] = [createFolder('Job', '#fff', null), createFolder('Fun', '#fff', null)];
+  const [a, b] = [1, 2].map((n) => createLink({ url: 'https://x.example/m' + n, folderId: INBOX }));
+  for (const l of [a, b]) applyResult(l.id, out({ folder_id: job.id }) as never, 'm');
+  store.patch('links', a.id, { folderId: fun.id });
+  await announceMoved([a.id]);
+  expect(toasts).toEqual([]);
+  await announceMoved([a.id, b.id]);
+  expect(toasts).toEqual(['Moved to Job']);
+});
+
+it('promises that the rest of the Inbox follows only when it still waits', () => {
+  expect(inboxSortMessage(5, 5, 0)).toBe('Sorted 5 of 5 Inbox saves');
+  expect(inboxSortMessage(5, 3, 2)).toBe('Sorted 3 of 5 Inbox saves. The rest will follow.');
+  expect(inboxSortMessage(5, 3, 1)).toBe('Sorted 3 of 5 Inbox saves');
+  expect(inboxSortMessage(5, 0, 5)).toBe(SORTING_SLOW);
+  expect(inboxSortMessage(5, 0, 0)).toBe('Sorted 0 of 5 Inbox saves');
 });
