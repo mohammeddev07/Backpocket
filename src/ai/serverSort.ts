@@ -81,15 +81,20 @@ async function run(tapped: Tapped): Promise<Slot> {
   const out: RunResult = { done: [], waiting: 0, limit: null };
   const active = backlog;
   if (active && active.uid === uid) {
-    if (Date.now() < Date.parse(active.limit.resetAt)) return { answer: join(active, tapped, [...newSaves].reverse()) };
+    if (Date.now() < active.endsAt) return { answer: join(active, tapped, [...newSaves].reverse()) };
     // The server sorts again. First let the link the own key is busy with finish.
-    active.stop = true;
     await active.finished;
-    for (const [id, meta] of tapped) if (changed(id, meta)) { out.done.push(id); tapped.delete(id); }
-    if (out.done.length && !tapped.size) return { answer: out };
   }
   await syncNow();
-  if (!allowed() || !serverCurrent(syncState())) return { answer: null };
+  if (!allowed()) return { answer: null };
+  // Sorted since the tap, by a request that was open already, or undone after that: don't sort it twice.
+  for (const [id, meta] of tapped) if (changed(id, meta)) { out.done.push(id); tapped.delete(id); }
+  if (out.done.length && !tapped.size) {
+    // A new save may share this run.
+    if ([...newSaves].some((id) => { const l = store.link(id); return l && needsSort(l); })) void requestSort();
+    return { answer: out };
+  }
+  if (!serverCurrent(syncState())) return { answer: null };
 
   const wanted = (id: string) => { const l = store.link(id); return !!l && (tapped.has(id) || needsSort(l)); };
   const unsent = new Set((await store.db.outboxAll()).filter((e) => e.kind === 'links').map((e) => e.id));
@@ -154,14 +159,17 @@ interface Backlog {
   /** How many more saves it takes. */
   room: number;
   taps: Tap[];
-  stop: boolean;
+  /** When the server sorts again. Never, if the device's clock was past that from the start: it must be wrong. */
+  endsAt: number;
   finished: Promise<void>;
 }
 let backlog: Backlog | null = null;
 
 /** Only for after the server reported a limit. Answers once the tapped links are done; the saves go on after that. */
 function sortWithOwnKey(from: Pick<Backlog, 'uid' | 'limit'>, tapped: Tapped, saves: string[]): Promise<Answer> {
-  const b: Backlog = { ...from, jobs: [], room: MAX_OWN_KEY, taps: [], stop: false, finished: Promise.resolve() };
+  const resetAt = Date.parse(from.limit.resetAt);
+  const endsAt = Date.now() < resetAt ? resetAt : Infinity;
+  const b: Backlog = { ...from, jobs: [], room: MAX_OWN_KEY, taps: [], endsAt, finished: Promise.resolve() };
   const answer = join(b, tapped, saves);
   backlog = b;
   b.finished = work(b, b.taps[0]);
@@ -182,7 +190,7 @@ function join(b: Backlog, tapped: Tapped, saves: string[]): Promise<Answer> {
   return new Promise((resolve) => { b.taps.push({ tapped, left: new Set(tapped.keys()), resolve }); });
 }
 
-/** Runs until the list is empty or the first failure. `first`: the tap that already asked the server. */
+/** Runs until the list is empty, the limit resets or the first failure. `first`: the tap that already asked the server. */
 async function work(b: Backlog, first: Tap | undefined): Promise<void> {
   const allowed = () => aiReady() && currentUser()?.id === b.uid;
   const moved = new Set<string>();
@@ -205,7 +213,7 @@ async function work(b: Backlog, first: Tap | undefined): Promise<void> {
     while (allowed()) {
       await settle(sorted);
       sorted = undefined;
-      const job = b.stop ? undefined : b.jobs.shift();
+      const job = Date.now() < b.endsAt ? b.jobs.shift() : undefined;
       if (!job) break;
       if (changed(job.id, job.meta)) continue;
       b.current = job.id;
@@ -223,12 +231,14 @@ async function work(b: Backlog, first: Tap | undefined): Promise<void> {
   await announce([...moved]);
   if (!allowed()) { for (const t of b.taps) t.resolve(null); return; }
   const rejected = showKeyRejected(error);
-  const joined = b.taps.filter((t) => t !== first || !error);
-  const failed = b.taps.find((t) => !joined.includes(t));
-  // Taps that joined haven't asked the server yet, and get its answer or its message.
-  for (const t of joined) t.resolve(requestSort([...t.left]).then((r) => r && { ...r, done: [...done(t), ...r.done] }));
-  failed?.resolve({ done: done(failed), waiting: 0, limit: b.limit });
-  if (error && !rejected && !joined.length) showLimit({ ...b.limit, saving: !failed });
+  // Its own tap has asked the server already, so a failure ends here for it.
+  if (error && b.taps.every((t) => t === first)) {
+    for (const t of b.taps) t.resolve({ done: done(t), waiting: 0, limit: b.limit });
+    if (!rejected) showLimit({ ...b.limit, saving: !b.taps.length });
+    return;
+  }
+  // Taps that joined haven't. They ask together, so each gets the server's answer or a message.
+  for (const t of b.taps) t.resolve(requestSort([...t.left]).then((r) => r && { ...r, done: [...done(t), ...r.done] }));
 }
 
 async function classify(id: string) {

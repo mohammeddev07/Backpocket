@@ -49,6 +49,11 @@ const messages = () => [...document.querySelectorAll('#toast .toast-card:not(.is
 const tap = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('#toast .toast-card:not(.is-leaving) .toast-undo')].find((b) => b.textContent === label)!.click();
 const link = (p: Partial<Parameters<typeof createLink>[0]> = {}) => createLink({ url: 'https://x.example/' + Math.random(), folderId: INBOX, ...p });
 const wait = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+/** Lets everything under way finish, however busy the machine is: storage answers in order. */
+async function flush(ms = 5): Promise<void> {
+  await wait(ms);
+  for (let i = 0; i < 5; i++) { await store.db.outboxAll(); await wait(); }
+}
 /** What a pull applies after the server sorted a link. */
 const sorted = (l: Link, folderId: string, p: object = {}): Link => ({
   ...store.link(l.id)!, folderId, updatedAt: store.link(l.id)!.updatedAt + 1,
@@ -57,7 +62,7 @@ const sorted = (l: Link, folderId: string, p: object = {}): Link => ({
 const gemini = (p: object = {}) => ({ model: 'gemini', result: { folder_id: null, new_folder_path: null, title: 'T', tags: ['t'], confidence: 0.9, reason: 'r', ...p } });
 async function save(l: Link, explicitFolder = false) {
   state.saved!({ link: l, explicitFolder });
-  await wait(20);
+  await flush(20);
 }
 
 initServerSort();
@@ -167,7 +172,7 @@ describe('the "Moved to" message', () => {
     const row = sorted(l, job.id);
     store.applyRemote('links', [row]);
     store.applyRemote('links', [{ ...row, openedAt: 5, updatedAt: row.updatedAt + 1 }]);
-    await wait(20);
+    await flush(20);
     expect(messages()).toEqual(['Moved to Job']);
   });
 
@@ -177,7 +182,7 @@ describe('the "Moved to" message', () => {
       sorted(link(), job.id, { at: Date.now() - 121_000 }), sorted(link(), job.id, { outcome: 'undone' }),
       sorted(link(), INBOX, { outcome: 'suggested' }), sorted(link(), job.id, { source: 'byok' }),
     ]);
-    await wait(20);
+    await flush(20);
     expect(messages()).toEqual([]);
   });
 
@@ -186,7 +191,7 @@ describe('the "Moved to" message', () => {
     const fun = createFolder('Fun', '#fff', null);
     const [a, b] = [link(), link()];
     store.applyRemote('links', [sorted(a, job.id), sorted(b, fun.id)]);
-    await wait(20);
+    await flush(20);
     expect(messages()).toEqual(['Moved 2 saves to their folders']);
     tap('Undo');
     for (const l of [a, b]) expect(store.link(l.id)).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'undone' } });
@@ -196,7 +201,7 @@ describe('the "Moved to" message', () => {
     const job = createFolder('Job', '#fff', null);
     const l = link();
     store.applyRemote('links', [sorted(l, job.id)]);
-    await wait(20);
+    await flush(20);
     const writes: Array<Link | undefined> = [];
     const stop = store.subscribe(() => writes.push(store.link(l.id)));
     tap('Undo');
@@ -321,6 +326,60 @@ describe('at the limit', () => {
   });
 });
 
+describe('a tap on a link the server is sorting already', () => {
+  /** A save whose own request is open, tapped meanwhile. The next sync brings its result. */
+  async function tapDuring(): Promise<{ l: Link; job: string; finish: () => void; result: ReturnType<typeof requestSort> }> {
+    const job = createFolder('Job', '#fff', null).id;
+    const l = link();
+    let finish!: () => void;
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => {
+        syncNow.mockImplementationOnce(async () => { store.applyRemote('links', [sorted(l, job)]); });
+        resolve(new Response(JSON.stringify({ done: [l.id], waiting: 0, limit: null })));
+      };
+    }));
+    state.saved!({ link: l, explicitFolder: false });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    return { l, job, finish, result: requestSort([l.id]) };
+  }
+
+  it('takes that result', async () => {
+    const { l, job, finish, result } = await tapDuring();
+    finish();
+    await expect(result).resolves.toEqual({ done: [l.id], waiting: 0, limit: null });
+    expect(sent()).toEqual([{ action: 'sort' }]);
+    // Tapped again, it is sorted again.
+    answer({ done: [l.id], waiting: 0, limit: null });
+    await requestSort([l.id]);
+    expect(sent()).toEqual([{ action: 'sort' }, { action: 'sort', ids: [l.id] }]);
+    expect(store.link(l.id)!.folderId).toBe(job);
+  });
+
+  it('keeps an Undo of that result', async () => {
+    const { l, finish, result } = await tapDuring();
+    // Undone while the tap's own run is still syncing.
+    const first = syncNow.getMockImplementation()!;
+    let syncs = 0;
+    syncNow.mockImplementation(async () => {
+      await first();
+      if (++syncs === 1) { await wait(20); tap('Undo'); }
+    });
+    finish();
+    await expect(result).resolves.toMatchObject({ done: [l.id] });
+    expect(sent()).toEqual([{ action: 'sort' }]);
+    expect(store.link(l.id)).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'undone' } });
+  });
+
+  it('still asks for a save made at the same time', async () => {
+    const { l, finish, result } = await tapDuring();
+    const other = link();
+    await save(other);
+    finish();
+    await expect(result).resolves.toMatchObject({ done: [l.id] });
+    await vi.waitFor(() => expect(sent()).toEqual([{ action: 'sort' }, { action: 'sort' }]));
+  });
+});
+
 it('a server that is down or not set up is not a limit', async () => {
   state.own = true;
   for (const [status, code] of [[403, 'shared_disabled'], [503, 'not_configured'], [401, 'unauthorized']] as const) {
@@ -366,14 +425,14 @@ describe('sorting with the own key after a limit', () => {
   let order: string[];
   let replies: Array<{ resolve: (p?: object) => void; reject: (e: unknown) => void }>;
   const name = (l: Link) => l.url;
-  const reply = async (p?: object) => { replies.shift()!.resolve(p); await wait(5); };
+  const reply = async (p?: object) => { replies.shift()!.resolve(p); await flush(); };
   const meta = (l: Link) => store.link(l.id)!.aiMeta;
   /** Saves a, b and c, with Gemini busy on c: the newest goes first. */
   async function backlog(): Promise<Link[]> {
     const links = [link(), link(), link()];
     for (const l of links) state.saved!({ link: l, explicitFolder: false });
     await vi.waitFor(() => expect(order).toHaveLength(1));
-    await wait(5);
+    await flush(5);
     expect(order).toEqual([name(links[2])]);
     return links;
   }
@@ -498,7 +557,7 @@ describe('sorting with the own key after a limit', () => {
     const tapped = link();
     fetchMock.mockImplementation(async (_url, init) => new Response(JSON.stringify({ done: JSON.parse(init.body).ids, waiting: 0, limit: null })));
     const result = requestSort([c.id, tapped.id]);
-    await wait(5);
+    await flush(5);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await reply();
     await expect(result).resolves.toEqual({ done: [c.id, tapped.id], waiting: 0, limit: null });
@@ -507,11 +566,50 @@ describe('sorting with the own key after a limit', () => {
     expect(order).toEqual([name(c)]);
   });
 
+  it('stops once the limit has reset, and a waiting tap asks the server', async () => {
+    const [, , c] = await backlog();
+    const tapped = link();
+    const result = requestSort([tapped.id]);
+    await flush(5);
+    fetchMock.mockImplementation(async (_url, init) => new Response(JSON.stringify({ done: JSON.parse(init.body).ids, waiting: 0, limit: null })));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000);
+    await reply();
+    await expect(result).resolves.toEqual({ done: [tapped.id], waiting: 0, limit: null });
+    clock.mockRestore();
+    expect(order).toEqual([name(c)]);
+    expect(meta(c)).toMatchObject({ source: 'byok' });
+  });
+
+  it('goes by the list alone when the device\'s clock was past the reset from the start', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ done: [], waiting: 1, limit: { ...LIMIT, resetAt: new Date(Date.now() - 60_000).toISOString() } })));
+    const [a, b, c] = await backlog();
+    const [d, e] = [link(), link()];
+    const taps = Promise.all([requestSort([d.id]), wait(2).then(() => requestSort([e.id]))]);
+    for (let i = 0; i < 5; i++) await reply();
+    expect((await taps).map((r) => r!.done)).toEqual([[d.id], [e.id]]);
+    clock.mockRestore();
+    expect(order).toEqual([c, d, e, b, a].map(name));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('when the key fails, no tap ends silently, also when the server can\'t be asked again', async () => {
+    const [x, y] = [link(), link()];
+    const first = requestSort([x.id]);
+    await vi.waitFor(() => expect(order).toHaveLength(1));
+    const second = requestSort([y.id]);
+    await flush(5);
+    state.current = false; // offline
+    replies.shift()!.reject(new AiError('offline', 'You\'re offline.'));
+    // null: the button says that it couldn't sort.
+    await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+  });
+
   it('when the key fails, a waiting tap asks the server and gets its message', async () => {
     await backlog();
     const tapped = link();
     const result = requestSort([tapped.id]);
-    await wait(5);
+    await flush(5);
     state.own = false;
     replies.shift()!.reject(new AiError('failed', 'down'));
     expect((await result)!.limit).toMatchObject({ scope: 'you' });
