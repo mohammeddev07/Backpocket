@@ -2,8 +2,9 @@
 -- pause when Cloudflare is down, and the schedule. Days are UTC.
 --
 -- Lock order: the person's ai_usage row, the budget lock, the ai_breaker row (only
--- to hand out a test call), one ai_budget row. ai_settle takes only an ai_budget row
--- and ai_breaker_note only the ai_breaker row, so none of these can deadlock.
+-- to hand out a test call), one ai_budget row. ai_settle takes only an ai_budget row,
+-- ai_refund only the ai_usage row and ai_breaker_note only the ai_breaker row, so none
+-- of these can deadlock.
 
 -- ---------------------------------------------------------------- tables
 create table public.ai_usage (
@@ -256,6 +257,21 @@ begin
 end;
 $$;
 
+-- Gives a person back one model call or search that failed without being billed. p_day
+-- comes from ai_charge's reply. The burst isn't given back, so trying again at once
+-- stays limited during an outage.
+create function public.ai_refund(p_user uuid, p_kind text, p_day date)
+returns void
+language sql
+security invoker
+set search_path = ''
+as $$
+  update public.ai_usage u
+  set model_calls = greatest(0, u.model_calls - case when p_kind = 'model' then 1 else 0 end),
+      searches = greatest(0, u.searches - case when p_kind = 'search' then 1 else 0 end)
+  where u.user_id = p_user and u.day = p_day;
+$$;
+
 -- ---------------------------------------------------------------- breaker
 -- Whether Cloudflare answered a call. Five failures in a row pause all calls for 5
 -- minutes, then ai_charge lets one test call through.
@@ -338,6 +354,15 @@ begin
       for update skip locked
     )
     delete from public.ai_jobs j using old where j.id = old.id;
+    -- pg_cron logs every run and never cleans up. Its table isn't ours, so a problem
+    -- there must not stop the jobs.
+    if to_regclass('cron.job_run_details') is not null then
+      begin
+        delete from cron.job_run_details d where coalesce(d.end_time, d.start_time) < v_now - interval '7 days';
+      exception when others then
+        raise warning 'cleaning the schedule log failed: %', sqlerrm;
+      end;
+    end if;
   end if;
 
   -- 30 seconds, because the app usually runs its own new jobs right away.
@@ -378,6 +403,7 @@ $$;
 revoke all on function
   public.ai_charge(uuid, text, integer, numeric, text, boolean, jsonb, timestamptz),
   public.ai_settle(text, numeric, date, boolean),
+  public.ai_refund(uuid, text, date),
   public.ai_breaker_note(boolean),
   public.ai_status(),
   public.bp_run_jobs(timestamptz)
@@ -385,6 +411,7 @@ from public, anon, authenticated;
 grant execute on function
   public.ai_charge(uuid, text, integer, numeric, text, boolean, jsonb, timestamptz),
   public.ai_settle(text, numeric, date, boolean),
+  public.ai_refund(uuid, text, date),
   public.ai_breaker_note(boolean),
   public.ai_status(),
   public.bp_run_jobs(timestamptz)

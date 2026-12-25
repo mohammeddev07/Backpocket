@@ -229,7 +229,7 @@ describe('daily change limit', () => {
       expect(await changeCount(user)).toBe(51);
       const seen = () => db.pg.query('select changed_at::text from public.sync_state').then((r) => r.rows);
       const before = await seen();
-      await db.pg.query(`update public.links set status = 'done' where id = any($1::uuid[])`, [ids.slice(0, 20)]);
+      await db.pg.query(`update public.links set status = 'done' where id = any($1::uuid[])`, [ids]);
       expect(await changeCount(user)).toBe(71);
       expect(await seen()).toEqual(before);
       // Changing ids does not hide a row from the counters.

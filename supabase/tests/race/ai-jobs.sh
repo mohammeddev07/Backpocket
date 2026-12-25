@@ -31,7 +31,7 @@ cd "$dir"
 
 user="('00000000-0000-4000-8000-00000000000' || :u)::uuid"
 worker="('10000000-0000-4000-8000-00000000000' || :w)::uuid"
-# A device's upload sets the id too, which takes the strongest row lock. In id order, or
+# Now and then an old row without the sorting result. A device's upload sets the id too, which takes the strongest row lock. In id order, or
 # two uploads for one person could deadlock on links alone.
 cat > save.sql <<SQL
 \set u random(1, 3)
@@ -39,7 +39,7 @@ cat > save.sql <<SQL
 insert into public.links (id, user_id, folder_id, url, normalized_url, title, opened_at, updated_at, deleted_at, ai_meta)
 select id, user_id, user_id, url, url, case when :k < 2 then random()::text else title end, now(),
   clock_timestamp() + interval '1 s', case when :k = 3 then now() end,
-  case when :k in (1, 2) then jsonb_build_object('a', random()) else ai_meta end
+  case when :k in (1, 2) then jsonb_build_object('a', random()) when random() < 0.7 then ai_meta end
 from (select * from public.links where user_id = $user order by random() limit 8) r order by id
 on conflict (id) do update set id = excluded.id, folder_id = excluded.folder_id, title = excluded.title,
   opened_at = excluded.opened_at, updated_at = excluded.updated_at, deleted_at = excluded.deleted_at,

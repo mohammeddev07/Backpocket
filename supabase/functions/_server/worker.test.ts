@@ -136,6 +136,27 @@ describe('sorting a save', () => {
     expect(ai.chats[0]).toMatchObject({ maxTokens: SHARED_AI.maxReplyTokens, timeoutMs: SHARED_AI.timeoutsMs.chat });
   });
 
+  it("an old row pushed over the result is sorted again by the next run, and an Undo isn't", async () => {
+    const user = await person();
+    const folder = await db.addFolder(user, { name: 'Recipes' });
+    const ai = fake({ chat: () => answer({ folder_id: 1, title: 'Creamy pasta' }) });
+    for (const late of ['opened_at = now(), title = null', `title = 'From YouTube', title_source = 'oembed'`]) {
+      const id = await save(user);
+      await runFor(user, ai);
+      expect(await link(id)).toMatchObject({ folder_id: folder, title: 'Creamy pasta' });
+      await edit(user, id, `folder_id = user_id, tags = '{}', ai_meta = null, ${late}`);
+      expect(await runAll(ai)).toMatchObject({ done: [id] });
+      const l = await link(id);
+      expect(l).toMatchObject({ folder_id: folder, title: late.includes('YouTube') ? 'From YouTube' : 'Creamy pasta' });
+      await runFor(user, ai); // embeds the new text
+      expect((await embedding(id))!.hash)
+        .toBe(textHash(linkEmbedText({ title: l.title, note: l.note, caption: l.shared_text, tags: l.tags, url: l.url })));
+      await edit(user, id, `folder_id = user_id, ai_meta = ai_meta || '{"outcome":"undone"}'`);
+      expect(await runAll(ai)).toMatchObject({ done: [] });
+      expect((await link(id)).folder_id).toBe(user);
+    }
+  });
+
   it('a clear vote moves it without a model call', async () => {
     const user = await person();
     const folder = await db.addFolder(user);

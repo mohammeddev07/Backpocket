@@ -225,6 +225,18 @@ describe('run', () => {
     expect(f.text()).toMatch(/Granite 4\.0 micro stopped answering/);
     expect(f.text()).toMatch(/Granite 4\.0 micro \(left out\)\s+25\s+100%\s+100% \(25 of 25\)\s+0\s+3 /);
     expect(f.text()).toMatch(/Pick Llama 3\.1 8B/);
+    expect(f.text()).toMatch(/Granite 4\.0 micro is cheaper but was left out/);
+  });
+
+  it('says when a cheaper model made too few moves to judge, but not when it was judged and failed', async () => {
+    const pick = async (granite: (no: number) => unknown) => {
+      const f = fake({ chat: (m, no) => (m.includes('granite') ? reply(granite(no)) : null) });
+      await run(f.deps);
+      expect(f.text()).toMatch(/Pick Llama 3\.1 8B/);
+      return f.text();
+    };
+    expect(await pick((no) => ({ folder_id: no, confidence: 0.5 }))).toMatch(/Granite 4\.0 micro is cheaper but made too few confident moves \(0\)/);
+    expect(await pick((no) => ({ folder_id: no === 1 ? 2 : 1, confidence: 0.9 }))).not.toMatch(/is cheaper/);
   });
 
   it('counts a single failed call without dropping the model', async () => {

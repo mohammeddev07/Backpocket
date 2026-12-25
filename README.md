@@ -223,17 +223,22 @@ npx supabase functions deploy delete-account --use-api
 
 Do these once, in this order.
 
-1. Create a free Cloudflare account and an API token with only the Workers AI permissions.
+1. Create a free Cloudflare account and an API token with only the Workers AI permissions. Check that Cloudflare and Supabase are both on their free plans, or have a spending limit.
 2. Test the models on your own filed links, from a backup file, with Node 22.18 or newer: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in your shell, then `npm run ai:eval -- <backup file>`. Set `SHARED_AI.chatModel` to the cheapest model that reaches 90% correct when moving. If none does, stop here. If 256 numbers cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` before step 3, because it can't be changed cheaply afterwards.
-3. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then `npx supabase db push --remote`. AI in installed older app versions stops here and returns with the new app.
-4. Set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string), with `npx supabase secrets set` or in the dashboard.
-5. `npx supabase functions deploy ai jobs delete-account --use-api`.
+3. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then `npx supabase db push --remote`. Do it at a quiet hour: it locks `links` for a moment, and saves wait for that. AI in installed older app versions stops here and returns with the new app.
+4. In the Supabase dashboard, under Authentication, check that Google is the only way to sign in: email and anonymous sign-ups off. The limits count per account, so accounts must not be free to make in bulk. Then set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string), with `npx supabase secrets set` or in the dashboard. `AI_SHARED_ENABLED` must be unset, or anything but `false`.
+5. `npx supabase functions deploy ai jobs delete-account --use-api`. A POST to `/functions/v1/jobs` without a token should answer `{"code":"unauthorized"}`.
 6. Add the Vault secrets `project_url` (the project's URL) and `jobs_token` (the same string as `JOBS_TOKEN`). Sorting in the background starts here.
 7. Release the app.
-8. Check it: turn on AI on a phone, save a link and watch it get sorted. In the SQL editor, `select public.ai_status();` shows the waiting and failed jobs, the oldest wait, the last error, today's neurons and the breaker. `select * from cron.job;` and `select * from cron.job_run_details order by start_time desc limit 5;` show the schedule, and `select * from net._http_response order by created desc limit 1;` shows the last wake-up of `jobs`.
-9. Remove the old `GEMINI_API_KEY` secret.
+8. Check it: turn on AI on a phone, save a link and watch it get sorted. In the SQL editor, `select public.ai_status();` shows the waiting and failed jobs, the oldest wait, the last error, today's neurons and the breaker. `select * from cron.job;` and `select * from cron.job_run_details order by start_time desc limit 5;` show the schedule, and `select * from net._http_response order by created desc limit 1;` shows the last wake-up of `jobs`. Its `status_code` should be 202. 401 means that `jobs_token` and `JOBS_TOKEN` differ or `JOBS_TOKEN` is missing, 503 that a Cloudflare secret is missing or shared AI is switched off.
+9. On the first day, compare `neurons_today` in `ai_status()` with the neurons Cloudflare's dashboard shows for Workers AI. They should be close.
+10. Once you are sure you won't go back, remove the old `GEMINI_API_KEY` secret.
 
-To stop all shared AI, set the function secret `AI_SHARED_ENABLED=false`. Jobs wait and saving still works.
+**Way back.** No saves are lost by any of this.
+
+1. Set the function secret `AI_SHARED_ENABLED=false`. That stops all shared AI: jobs wait and saving still works.
+2. Optional: `select cron.unschedule('backpocket-ai-jobs');` stops the wake-ups too. To start them again, run the last block of `20261225000003_ai_limits.sql`.
+3. Roll the app back to the release before. Keep `GEMINI_API_KEY` until you are sure you won't need the old functions.
 
 ```
 src/

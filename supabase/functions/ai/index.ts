@@ -7,7 +7,7 @@
 import { createSupabaseContext } from 'npm:@supabase/server@1';
 import { AI_CONFIG, SHARED_AI } from '../_shared/config.ts';
 import { validateEmbedItems } from '../_shared/schemas.ts';
-import { failure, NOT_AGREED, NOT_CONFIGURED, recap, search, type Failure } from '../_server/answers.ts';
+import { failure, NOT_AGREED, NOT_CONFIGURED, recap, search, SHARED_OFF, type Failure } from '../_server/answers.ts';
 import { rpc } from '../_server/db.ts';
 import { sharedAi } from '../_server/env.ts';
 import { HttpError, json, preflight, readJson } from '../_server/http.ts';
@@ -56,9 +56,7 @@ export default {
       const body = ((await readJson(req, AI_CONFIG.maxBodyBytes)) || {}) as Record<string, unknown>;
 
       const { ai, off } = sharedAi();
-      if (off === 'shared_disabled') {
-        throw new HttpError(403, off, 'Shared AI is turned off. Add your own free Gemini key in Settings.');
-      }
+      if (off === 'shared_disabled') return refuse(req, SHARED_OFF);
       const old = oldAction(req, body);
       if (old) return old;
       if (body.action !== 'sort' && body.action !== 'search' && body.action !== 'recap') {

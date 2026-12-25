@@ -7,7 +7,7 @@ import { numberedRecapPrompt, NUMBERED_RECAP_SYSTEM, parseRecap } from '../_shar
 import { cut, validateFilters, type FolderContext, type RecapOutput, type SearchHit } from '../_shared/schemas.ts';
 import { estimateChars, estimateNeurons, UpstreamError, type Upstream } from './cloudflare.ts';
 import { rpc, type Db, type ServerDb } from './db.ts';
-import { charge, metered, type Charge, type Refusal } from './meter.ts';
+import { charge, isRefunded, metered, tryRpc, type Refusal } from './meter.ts';
 
 const WEEK_MS = 7 * 86_400_000;
 const RECAP_MAX_TOKENS = 512;
@@ -18,18 +18,26 @@ export class Refused extends Error {
   }
 }
 
-async function chargeOne(db: Db, user: string, kind: 'model' | 'search', neurons: number): Promise<Charge> {
-  const grant = await charge(db, { user, kind, units: 1, neurons, pool: 'live' });
-  if (!grant.charge) throw new Refused(grant.reason!, grant.retryAt);
-  return grant.charge;
+/** Charges this person for one call and makes it. */
+async function paidCall<T extends { neurons: number }>(
+  db: Db, user: string, kind: 'model' | 'search', neurons: number, call: () => Promise<T>,
+): Promise<T> {
+  const { charge: paid, reason, retryAt } = await charge(db, { user, kind, units: 1, neurons, pool: 'live' });
+  if (!paid) throw new Refused(reason!, retryAt);
+  try {
+    return await metered(db, [paid], call);
+  } catch (e) {
+    if (isRefunded(e)) await tryRpc(db, 'ai_refund', { p_user: user, p_kind: kind, p_day: paid.day });
+    throw e;
+  }
 }
 
 export async function search(deps: { db: Db; ai: Upstream }, user: string, o: { q?: unknown; filters?: unknown }): Promise<SearchHit[]> {
   const q = typeof o.q === 'string' ? cut(o.q.trim(), AI_CONFIG.maxQueryChars) : '';
   if (!q) return [];
   const text = embedQueryText(q);
-  const paid = await chargeOne(deps.db, user, 'search', estimateNeurons(SHARED_AI.embedModel, estimateChars(text), 0));
-  const { vectors } = await metered(deps.db, [paid], () => deps.ai.embed([text], SHARED_AI.timeoutsMs.embed));
+  const { vectors } = await paidCall(deps.db, user, 'search', estimateNeurons(SHARED_AI.embedModel, estimateChars(text), 0),
+    () => deps.ai.embed([text], SHARED_AI.timeoutsMs.embed));
   const hits = await rpc<SearchHit[]>(deps.db, 'search_links', {
     p_user: user, p_query: JSON.stringify(vectors[0]), p_filters: validateFilters(o.filters), p_count: AI_CONFIG.searchResults,
   });
@@ -54,10 +62,9 @@ export async function recap(deps: { db: ServerDb; ai: Upstream }, user: string):
     })),
   };
   const prompt = numberedRecapPrompt(input);
-  const paid = await chargeOne(deps.db, user, 'model',
-    estimateNeurons(SHARED_AI.chatModel, estimateChars(NUMBERED_RECAP_SYSTEM + prompt), RECAP_MAX_TOKENS));
+  const neurons = estimateNeurons(SHARED_AI.chatModel, estimateChars(NUMBERED_RECAP_SYSTEM + prompt), RECAP_MAX_TOKENS);
   try {
-    const { text } = await metered(deps.db, [paid], () => deps.ai.chat({
+    const { text } = await paidCall(deps.db, user, 'model', neurons, () => deps.ai.chat({
       system: NUMBERED_RECAP_SYSTEM, prompt, maxTokens: RECAP_MAX_TOKENS, timeoutMs: SHARED_AI.timeoutsMs.chat,
     }));
     return parseRecap(text, input.links);
@@ -102,3 +109,4 @@ export function failure(e: unknown, now: number): Failure {
 
 export const NOT_AGREED: Failure = { status: 403, body: { code: 'not_agreed', message: 'Turn on AI in Settings to use this.' } };
 export const NOT_CONFIGURED: Failure = { status: 503, body: { code: 'not_configured', message: `AI isn't set up on the server yet.` } };
+export const SHARED_OFF: Failure = { status: 403, body: { code: 'shared_disabled', message: `Backpocket's AI is switched off right now.` } };

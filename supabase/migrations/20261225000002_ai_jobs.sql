@@ -136,6 +136,7 @@ declare
   v_restored uuid[];
   v_edited uuid[];
   v_sorted uuid[];
+  v_lost uuid[];
   v_resort uuid[];
   v_missed uuid[];
   v_jobs bigint[];
@@ -143,8 +144,9 @@ begin
   select array_agg(t.id) filter (where t.deleted),
          array_agg(t.id) filter (where t.restored),
          array_agg(t.id) filter (where t.edited),
-         array_agg(t.id) filter (where t.sorted)
-    into v_deleted, v_restored, v_edited, v_sorted
+         array_agg(t.id) filter (where t.sorted),
+         array_agg(t.id) filter (where t.lost)
+    into v_deleted, v_restored, v_edited, v_sorted, v_lost
   from (
     select n.id,
            n.deleted_at is not null as deleted,
@@ -152,7 +154,13 @@ begin
            n.deleted_at is null and o.deleted_at is null
              and (n.title, n.note, n.shared_text, n.tags, n.url)
                is distinct from (o.title, o.note, o.shared_text, o.tags, o.url) as edited,
-           n.ai_meta is not null and n.ai_meta is distinct from o.ai_meta as sorted
+           n.ai_meta is not null and n.ai_meta is distinct from o.ai_meta as sorted,
+           -- A device that hadn't seen the result yet pushed its whole old row over it,
+           -- so the link is back in the Inbox (whose id is its owner's user id). Not
+           -- after an Undo: that must hold even if its mark is wiped like this.
+           n.ai_meta is null and o.ai_meta is not null and o.ai_meta->>'outcome' is distinct from 'undone'
+             and n.folder_id = n.user_id
+             and n.deleted_at is null and o.deleted_at is null as lost
     from new_rows n
     join old_rows o on o.id = n.id
   ) t;
@@ -163,7 +171,7 @@ begin
   from new_rows n
   join public.user_ai a on a.user_id = n.user_id and a.ai_enabled
   where n.deleted_at is null
-    and not n.id = any (coalesce(v_restored || v_edited, '{}'))
+    and not n.id = any (coalesce(v_restored || v_edited || v_lost, '{}'))
     and not exists (
       select 1 from public.link_embeddings e
       where e.user_id = n.user_id and e.link_id = n.id and e.embedding is not null
@@ -176,13 +184,13 @@ begin
       array_fill(2, array[cardinality(v_missed)]),
       false);
   end if;
-  if v_deleted is null and v_restored is null and v_edited is null and v_sorted is null then
+  if v_deleted is null and v_restored is null and v_edited is null and v_sorted is null and v_lost is null then
     return null;
   end if;
 
   v_jobs := array(
     select j.id from public.ai_jobs j
-    where j.link_id = any (v_deleted || v_restored || v_edited)
+    where j.link_id = any (v_deleted || v_restored || v_edited || v_lost)
        or (j.link_id = any (v_sorted) and j.kind = 'sort' and j.forced)
     order by j.id
     for update
@@ -203,8 +211,15 @@ begin
   if v_restored is not null then
     perform public.bp_queue_arrived(v_restored);
   end if;
+  if v_lost is not null then
+    perform public.bp_queue_jobs(
+      v_lost,
+      array_fill('sort'::text, array[cardinality(v_lost)]),
+      array_fill(1, array[cardinality(v_lost)]),
+      false);
+  end if;
   if v_edited is not null then
-    -- A link still waiting to be sorted gets its new text embedded by that job. Not
+    -- A link waiting to be sorted gets its new text embedded by that job. Not
     -- when the same write brings a sorting result: then only the text is new, and
     -- restarting the job would sort the link twice.
     v_resort := array(

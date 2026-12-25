@@ -1,6 +1,6 @@
 # Scalable backend, shared AI and weekly Inbox sort
 
-Status: revised to the owner's decisions of 2026-12-24 (one free plan, Cloudflare only, no home machine, sized for thousands of users). Part 1 is live. Part 2 (shared AI and sorting on save) is written but not deployed. Part 3 (the weekly Inbox sort) is not built.
+Status: revised to the owner's decisions of 2026-12-24 (one free plan, Cloudflare only, no home machine, sized for thousands of users). Parts 1 and 2 are built. Part 1 is live; Part 2 (shared AI and sorting on save) is not deployed yet. Part 3 (the weekly Inbox sort) is not built.
 
 ## Intent
 
@@ -191,7 +191,7 @@ This comes from `ai_meta` on the links (`source: 'weekly'` and a run ID), so it 
 
 **Follow-ups**
 - Purge old deleted rows. They count toward the total cap, so a full account can reach 20,000 links by using "Replace library" repeatedly.
-- Before any purge of deleted rows, remove the app's one-time repair that uploads rows the server never got, or it would bring purged rows back.
+- The app's one-time repair, which uploads rows the server never got, relies on the server never purging deleted rows. Before any purge, remove that repair, or it would bring purged rows back.
 - Let a guest connect an account when the server refuses some of their rows, with those rows left waiting on the device. Today one refused row stops the whole first upload.
 
 Rough scale check: 1 million users with 10 new Inbox links a week, all sent to Llama in batches, is about 21 million neurons, or $230 a week. The neighbour vote should lower that.

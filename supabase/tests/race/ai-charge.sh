@@ -28,7 +28,7 @@ create schema auth; create schema extensions;
 create table auth.users (id uuid primary key);
 create table public.user_ai (user_id uuid primary key references auth.users, ai_enabled boolean, account_created_at timestamptz);
 create table public.ai_jobs (id bigint primary key, failed_at timestamptz, run_after timestamptz default now(),
-  leased_until timestamptz, created_at timestamptz default now());
+  leased_until timestamptz, last_error text, created_at timestamptz default now());
 SQL
 sql -f "$migrations/20261225000003_ai_limits.sql"
 sql <<'SQL'
@@ -73,19 +73,26 @@ sql -c "$reset; insert into public.ai_breaker values (true, 5, '2026-03-10T09:59
 expect 'pause over, 60 people' "$(race 60 "$(charge '{i}' 1 null)")" '59 x 0|paused, 1 x 1'
 expect 'charged' "$(sql -c "$total")" 1
 
-# Every function at once. Only errors matter here, and a deadlock is one.
+# Every function at once. Errors matter here, and a deadlock is one. The pause always
+# lies in the past, so calls are granted and every lock gets used.
 sql -c "$reset; insert into public.ai_breaker values (true, 5, '2026-03-10T09:59Z')"
 race 60 "do \$\$ begin
   for n in 1..20 loop
-    perform public.ai_charge(('00000000-0000-4000-8000-' || lpad((1 + n % 3)::text, 12, '0'))::uuid, 'search', 1, 1, 'live', false, null);
+    perform public.ai_charge(('00000000-0000-4000-8000-' || lpad((1 + n % 3)::text, 12, '0'))::uuid, 'search', 1, 1, 'live', false, '{\"searchesPerDay\":100000}');
+    commit;
+    perform public.ai_refund(('00000000-0000-4000-8000-' || lpad((1 + n % 3)::text, 12, '0'))::uuid, 'search', (now() at time zone 'utc')::date);
     commit;
     perform public.ai_breaker_note(random() < 0.5);
+    commit;
+    update public.ai_breaker set open_until = '2026-03-10T09:59Z' where open_until is not null;
     commit;
     perform public.ai_settle('live', 0.5, '2026-03-10', false);
     commit;
   end loop;
 end \$\$;" >/dev/null || true
 expect 'errors with everything at once' "$(grep -c 'ERROR' "$dir/log" || true)" 0
+granted=$(sql -c "$total where day <> '2026-03-10'")
+expect "at least 300 of 1200 calls granted (${granted:-0})" "$((${granted:-0} >= 300))" 1
 expect 'corrections kept' "$(sql -c "$total where day = '2026-03-10'")" 600
 
 # The hourly cleanup passes by a failed job that someone holds.

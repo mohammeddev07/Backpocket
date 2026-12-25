@@ -512,6 +512,30 @@ describe('the schedule', () => {
     expect(await left()).toMatchObject({ jobs: 2 });
   });
 
+  it('once an hour it also deletes schedule log rows over 7 days old, and a log it cannot clean stops nothing', async () => {
+    const LOG = `
+      create schema cron;
+      create table cron.job_run_details (runid bigint, start_time timestamptz, end_time timestamptz);
+      insert into cron.job_run_details values
+        (1, '2026-03-03T09:59Z', '2026-03-03T09:59Z'), (2, '2026-03-03T10:01Z', '2026-03-03T10:01Z'),
+        (3, '2026-03-01T10:00Z', null), (4, '2026-03-10T10:00Z', null);`;
+    const left = async () => (await db.pg.query<{ runid: number }>('select runid from cron.job_run_details order by 1')).rows.map((r) => r.runid);
+    await pretend(LOG, async () => {
+      await run(new Date('2026-03-10T10:01:00Z'));
+      expect(await left()).toEqual([1, 2, 3, 4]);
+      await run(new Date('2026-03-10T10:00:30Z'));
+      expect(await left()).toEqual([2, 4]);
+    });
+    const hour = new Date();
+    hour.setUTCMinutes(0);
+    await pretend(NET + VAULT + SECRETS + LOG + 'alter table cron.job_run_details rename column end_time to ended;', async () => {
+      await job({ age: 7200, wait: -7000 });
+      await run(hour);
+      expect(await calls()).toHaveLength(1);
+      expect(await left()).toHaveLength(4);
+    });
+  });
+
   it('the migration schedules one job a minute where pg_cron exists, also when run again', async () => {
     const sql = await readFile(new URL('../migrations/20261225000003_ai_limits.sql', import.meta.url), 'utf8');
     const block = sql.slice(sql.indexOf('do $schedule$'));
@@ -561,6 +585,7 @@ describe('the owner and everyone else', () => {
       `insert into public.ai_usage (user_id) values ('${user}')`,
       `select public.ai_charge('${user}', 'model', 1, 1, 'live', false, null)`,
       `select public.ai_settle('live', -1000, '2026-03-10', false)`,
+      `select public.ai_refund('${user}', 'model', '2026-03-10')`,
       'select public.ai_breaker_note(true)',
       'select public.ai_status()',
       'select public.bp_run_jobs()',

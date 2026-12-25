@@ -318,14 +318,19 @@ The owner runs it with `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and a bac
 
 ## Handover to the owner, in order
 
-1. Create a free Cloudflare account and an API token with only the Workers AI permissions.
+1. Create a free Cloudflare account and an API token with only the Workers AI permissions. Check that Cloudflare and Supabase are on their free plans, or have a spending limit.
 2. Run the model test (`npm run ai:eval -- <backup file>`). If no model reaches 90% correct at confidence 0.8, stop here and decide together. Otherwise set `chatModel` to the cheapest that passes. If 256 dimensions cost at most 2 points of accuracy, change `embedDims` and `halfvec(768)` in the migrations and tests now, because it can't be changed cheaply after step 4.
 3. Part 1 was released on 2026-12-25. Let it run for a few days.
-4. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then push.
-5. Set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string).
-6. Deploy the `ai`, `jobs` and `delete-account` functions with `--use-api`. Shared AI for old app versions stops at step 4 and returns with the new app.
+4. `npx supabase db push --remote --dry-run`, expect the four `20261225` migrations, then push. Do it at a quiet hour, because it locks `links` for a moment.
+5. Check in Supabase Auth that Google is the only sign-in method (email and anonymous sign-ups off), because the limits count per account. Then set the function secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `JOBS_TOKEN` (a long random string). `AI_SHARED_ENABLED` must be unset or not `false`.
+6. Deploy the `ai`, `jobs` and `delete-account` functions with `--use-api`. Shared AI for old app versions stops at step 4 and returns with the new app. A POST to `/functions/v1/jobs` without a token should answer `{"code":"unauthorized"}`.
 7. Add the Vault secrets `project_url` and `jobs_token` (the same string). Sorting in the background starts here.
-8. Release the app, agree on one device, save a link and watch it move on a phone. Check `select public.ai_status();` (waiting, oldest_waiting, failed, last_error, neurons_today, breaker), `cron.job` and `cron.job_run_details`, and one row in `net._http_response`.
-9. Remove the old `GEMINI_API_KEY` secret.
+8. Release the app, agree on one device, save a link and watch it move on a phone. Check `select public.ai_status();` (waiting, oldest_waiting, failed, last_error, neurons_today, breaker), `cron.job` and `cron.job_run_details`, and the latest row in `net._http_response`: `status_code` 202 is right, 401 means the two `JOBS_TOKEN` values differ or the function secret is missing, 503 means a Cloudflare secret is missing or shared AI is switched off.
+9. On day one, compare `neurons_today` with Cloudflare's dashboard. They should be close.
+10. Once you are sure you won't go back, remove the old `GEMINI_API_KEY` secret.
 
-To stop everything: set `AI_SHARED_ENABLED=false`. Jobs wait and saving still works.
+**Way back** (no saves are lost):
+
+1. Set `AI_SHARED_ENABLED=false`. Jobs wait and saving still works.
+2. Optional: `select cron.unschedule('backpocket-ai-jobs');`.
+3. Roll the app back. Keep `GEMINI_API_KEY` until you are sure.

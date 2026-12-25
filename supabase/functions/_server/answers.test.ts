@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from '../../tests/db';
 import { serverDb } from '../../tests/serverDb';
-import { failure, recap, search } from './answers.ts';
+import { failure, recap, search, SHARED_OFF } from './answers.ts';
 import { UpstreamError, type Upstream } from './cloudflare.ts';
 import type { ServerDb } from './db.ts';
 import { sameToken } from './token.ts';
@@ -148,6 +148,43 @@ describe('recap', () => {
     expect(await recap({ db: api, ai }, user)).toBeNull();
     expect(await recap({ db: api, ai: fake('', new UpstreamError('bad_output')) }, user)).toBeNull();
   });
+});
+
+describe('a failure Cloudflare did not bill', () => {
+  const recapped = (ai: Upstream) => recap({ db: api, ai }, user);
+  const searched = (ai: Upstream) => search({ db: api, ai }, user, { q: 'x' });
+
+  it("doesn't use up any of the person's day", async () => {
+    await db.addLink(user, { title: 'A' });
+    for (const code of ['busy', 'unavailable', 'quota', 'not_configured'] as const) {
+      await caught(recapped(fake('', new UpstreamError(code))));
+      await caught(searched(fake('', new UpstreamError(code))));
+      expect(await usage(user), code).toMatchObject({ model_calls: 0, searches: 0 });
+      expect(await spend()).toBeCloseTo(0, 9);
+      await db.pg.exec('truncate public.ai_breaker');
+    }
+  });
+
+  it('gives back only that call, and nothing that may be billed or that the text caused', async () => {
+    await db.addLink(user, { title: 'A' });
+    await recapped(fake('no'));
+    await caught(recapped(fake('', new UpstreamError('timeout'))));
+    await caught(searched(fake('', new UpstreamError('bad_input'))));
+    expect(await usage(user)).toMatchObject({ model_calls: 2, searches: 1 });
+    await caught(recapped(fake('', new UpstreamError('busy'))));
+    expect(await usage(user)).toMatchObject({ model_calls: 2, searches: 1 });
+  });
+
+  it("never touches another day's count", async () => {
+    await searched(fake());
+    await db.asService(() => db.pg.query(`select public.ai_refund($1, 'search', '2020-01-01')`, [user]));
+    expect(await usage(user)).toMatchObject({ searches: 1 });
+  });
+});
+
+it('shared AI being off is not something a key fixes', () => {
+  expect(SHARED_OFF).toMatchObject({ status: 403, body: { code: 'shared_disabled' } });
+  expect(SHARED_OFF.body.message).not.toMatch(/key|gemini/i);
 });
 
 describe('failure', () => {

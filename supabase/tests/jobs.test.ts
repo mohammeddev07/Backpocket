@@ -355,6 +355,41 @@ describe('queueing', () => {
     expect(await forced()).toEqual({ [a]: false, [b]: false, [other]: true });
   });
 
+  it('a device that never saw the result and pushes its old row has the link sorted again', async () => {
+    const user = await person();
+    const folder = await db.addFolder(user);
+    const sorted = async (p?: Record<string, unknown>) => {
+      const id = await save(user, { ai_meta: META, folder_id: folder, title: 'Named', ...p });
+      await embed(user, id);
+      return id;
+    };
+    const old = 'folder_id = user_id, ai_meta = null';
+    const opened = await sorted();
+    const renamed = await sorted();
+    const filed = await sorted();
+    const undone = await sorted({ folder_id: user, ai_meta: { ...META, outcome: 'undone' } });
+    await clear();
+    await edit(user, opened, `${old}, opened_at = now()`);
+    await edit(user, renamed, `${old}, title = 'From YouTube'`);
+    // Still in its folder; and an Undo that such a device wiped must hold.
+    await edit(user, filed, 'ai_meta = null');
+    await edit(user, undone, `${old}, opened_at = now()`);
+    expect(await brief(user)).toEqual([['sort', opened, 1], ['sort', renamed, 1]]);
+    expect((await jobs(user)).map((j) => j.forced)).toEqual([false, false]);
+
+    // Undo keeps the result, marked as undone.
+    await clear();
+    const moved = await sorted();
+    await clear();
+    await edit(user, moved, `folder_id = user_id, ai_meta = ai_meta || '{"outcome":"undone"}'`);
+    expect(await jobs(user)).toEqual([]);
+    // Without an embedding either, it is still one job.
+    const bare = await save(user, { ai_meta: META, folder_id: folder, title: 'Named' });
+    await clear();
+    await edit(user, bare, old);
+    expect(await brief(user)).toEqual([['sort', bare, 1]]);
+  });
+
   it('deleting a link removes its jobs and embedding; undo queues it again', async () => {
     const user = await person();
     const kept = await save(user);

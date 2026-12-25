@@ -240,7 +240,13 @@ function table(rows: Row[]): string {
 function modelVerdict(models: Row[]): string {
   const usable = models.filter((m) => !m.calls!.dropped);
   const best = usable.filter((m) => enough(m.s) && passes(m.s)).sort((a, b) => a.s.neuronsPerLink - b.s.neuronsPerLink)[0];
-  if (best) return `Pick ${best.name}: the cheapest model where at least 90% of confident moves were right (${best.s.right} of ${best.s.moved}).`;
+  if (best) {
+    // MODELS runs from cheap to expensive; one that dropped out has too few answers to compare its cost.
+    const unclear = models.slice(0, models.indexOf(best)).filter((m) => m.calls!.dropped || !enough(m.s)).map((m) =>
+      ` ${m.name} is cheaper but ${m.calls!.dropped ? 'was left out' : `made too few confident moves (${m.s.moved})`}, so it isn't decided.`);
+    return `Pick ${best.name}: the cheapest model where at least 90% of confident moves were right (${best.s.right} of ${best.s.moved}).`
+      + unclear.join('') + (unclear.length ? ' Run the test again, or with more links, to know.' : '');
+  }
   if (usable.length === models.length && models.every((m) => enough(m.s))) {
     return 'No model reached 90% on confident moves. Stop and talk it over before going on.';
   }

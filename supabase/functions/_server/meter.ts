@@ -38,6 +38,10 @@ const ANSWERED: UpstreamCode[] = ['bad_input', 'bad_output', 'quota'];
 /** Billed, or possibly billed. */
 const BILLED: UpstreamCode[] = ['bad_output', 'timeout'];
 
+/** The person gets such a call back. Not for bad_input: that is their own text, and would be free to send for ever. */
+export const isRefunded = (e: unknown): boolean =>
+  e instanceof UpstreamError && !BILLED.includes(e.code) && e.code !== 'bad_input';
+
 /** For bookkeeping about a call that has been made: its answer must not be lost, and paid for again, over this. */
 export async function tryRpc(db: Db, name: string, args: Record<string, unknown>): Promise<void> {
   try {
