@@ -75,6 +75,8 @@ declare
   v_now timestamptz;
   v_day date;
   v_midnight timestamptz;
+  -- From here on batch may use what live left over.
+  v_leftover timestamptz;
   v_usage public.ai_usage;
   v_created timestamptz;
   v_new boolean;
@@ -113,6 +115,8 @@ begin
   v_now := greatest(coalesce(p_now, clock_timestamp()), v_usage.tokens_at);
   v_day := (v_now at time zone 'UTC')::date;
   v_midnight := (v_day + 1)::timestamp at time zone 'UTC';
+  v_leftover := least(v_midnight, v_day::timestamp at time zone 'UTC' + make_interval(
+    secs => 3600 * coalesce((p_limits->>'batchLeftoverHourUtc')::double precision, 20)));
   -- An unknown age counts as new.
   v_new := coalesce(v_created > v_now - interval '24 hours', true);
 
@@ -171,9 +175,10 @@ begin
      or (p_pool = 'live' and v_new and v_new_accounts + v_neurons
          > v_live_max * coalesce((p_limits->>'newAccountLiveShare')::numeric, 0.25))
      or (p_pool = 'batch' and v_batch + v_neurons > v_batch_max
-         and extract(hour from v_now at time zone 'UTC')
-             < coalesce((p_limits->>'batchLeftoverHourUtc')::numeric, 20)) then
-    return jsonb_build_object('granted', 0, 'reason', 'service_daily', 'retry_at', v_midnight);
+         and v_now < v_leftover) then
+    return jsonb_build_object('granted', 0, 'reason', 'service_daily', 'retry_at',
+      case when p_pool = 'batch' and v_now < v_leftover and v_live + v_batch < v_live_max + v_batch_max
+        then v_leftover else v_midnight end);
   end if;
 
   -- Nothing was written until here, so a refusal costs nothing.

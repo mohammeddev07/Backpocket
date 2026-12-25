@@ -200,13 +200,14 @@ describe('the daily budget', () => {
     expect(await ask('live', 6000)).toEqual(OK);
     expect(await ask('live', 1)).toEqual(refused('service_daily', MIDNIGHT));
     expect(await ask('batch', 4000)).toEqual(OK);
+    // Nothing is left for the evening either.
     expect(await ask('batch', 1)).toEqual(refused('service_daily', MIDNIGHT));
     expect(await ask('batch', 1, evening)).toEqual(refused('service_daily', MIDNIGHT));
 
     await db.pg.exec('truncate public.ai_budget');
     expect(await ask('live', 1000)).toEqual(OK);
     expect(await ask('batch', 4000)).toEqual(OK);
-    expect(await ask('batch', 1, new Date(evening.getTime() - 1))).toEqual(refused('service_daily', MIDNIGHT));
+    expect(await ask('batch', 1, new Date(evening.getTime() - 1))).toEqual(refused('service_daily', evening.toISOString()));
     expect(await ask('batch', 4500, evening)).toEqual(OK);
     // What batch took is gone for live too: 10,000 together.
     expect(await ask('live', 501, evening)).toEqual(refused('service_daily', MIDNIGHT));
@@ -217,6 +218,33 @@ describe('the daily budget', () => {
     await db.pg.exec('truncate public.ai_budget');
     const limits = { liveNeurons: 10, batchNeurons: 5, batchLeftoverHourUtc: 9 };
     expect(await charge(await person(), { kind: 'search', pool: 'batch', neurons: 15, limits })).toEqual(OK);
+  });
+
+  it('a batch refusal waits for the leftover hour, or for 00:00 UTC when that would not help', async () => {
+    const user = await person();
+    const ask = (pool: string, neurons: number, hour: number, limits: Record<string, number> | null = null) =>
+      charge(user, { kind: 'search', pool, neurons, limits, now: new Date(Date.UTC(2026, 2, 10, hour)) });
+    const until = (time: string) => refused('service_daily', `2026-03-10T${time}:00.000Z`);
+    const tomorrow = refused('service_daily', MIDNIGHT);
+
+    expect(await ask('batch', 4000, 10)).toEqual(OK);
+    expect(await ask('batch', 1, 10)).toEqual(until('20:00'));
+    expect(await ask('batch', 1, 10, { batchLeftoverHourUtc: 15 })).toEqual(until('15:00'));
+    // An hour of 24 means never: batch gets no leftovers that day.
+    expect(await ask('batch', 1, 10, { batchLeftoverHourUtc: 24 })).toEqual(tomorrow);
+    // Live never waits for that hour.
+    expect(await ask('live', 6001, 10)).toEqual(tomorrow);
+
+    expect(await ask('live', 5999, 10)).toEqual(OK);
+    expect(await ask('batch', 1, 10)).toEqual(until('20:00'));
+    expect(await ask('live', 1, 10)).toEqual(OK);
+    expect(await ask('batch', 1, 10)).toEqual(tomorrow);
+
+    await db.pg.exec('truncate public.ai_budget');
+    expect(await ask('batch', 4000, 11)).toEqual(OK);
+    expect(await ask('batch', 1, 15, { batchLeftoverHourUtc: 15 })).toEqual(OK);
+    expect(await ask('batch', 6000, 20)).toEqual(tomorrow);
+    expect(await ask('batch', 5999, 20)).toEqual(OK);
   });
 
   it('spreads the counts over shards but checks their sum', async () => {
