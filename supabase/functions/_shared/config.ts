@@ -51,3 +51,31 @@ export const AI_CONFIG = {
 
 export type AiAction = 'status' | 'classify' | 'search' | 'plan' | 'embed' | 'nudge' | 'recap';
 export type CostedAction = keyof typeof AI_CONFIG.costs;
+
+/** Server AI on Cloudflare Workers AI, for people who haven't brought a key. */
+export const SHARED_AI = {
+  chatModel: '@cf/ibm-granite/granite-4.0-h-micro',
+  embedModel: '@cf/google/embeddinggemma-2',
+  embedDims: 768,
+  /** Cloudflare's price list, checked 2026-12-25. */
+  neuronsPerMillion: {
+    '@cf/ibm-granite/granite-4.0-h-micro': { in: 1542, out: 10158 },
+    '@cf/meta/llama-3.1-8b-instruct-fp8-fast': { in: 4119, out: 34868 },
+    '@cf/zai-org/glm-4.7-flash': { in: 5500, out: 36400 },
+    '@cf/google/embeddinggemma-2': { in: 154, out: 0 },
+  } as Record<string, { in: number; out: number }>,
+  /** Per person unless the name says neurons, which everyone shares. Days are UTC. */
+  limits: {
+    modelPerDay: 30,
+    modelBurst: 5,
+    modelRefillSeconds: 6,
+    searchesPerDay: 200,
+    embedsPerDay: 500,
+    newAccountModelPerDay: 10,
+    newAccountLiveShare: 0.25,
+    liveNeurons: 6000,
+    batchNeurons: 4000,
+    batchLeftoverHourUtc: 20,
+  },
+  vote: { count: 8, minSame: 3, minShare: 0.7 },
+} as const;
