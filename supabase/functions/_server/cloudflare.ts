@@ -56,16 +56,20 @@ function used(model: string, usage: unknown): number | null {
   return (u.prompt_tokens * rate.in + out * rate.out) / 1e6;
 }
 
+/** No such model (retired or misspelled), an incomplete request, a model we may not use: ours to repair. */
+const OUR_MISTAKE = [5007, 3003, 5028];
+
 function failureCode(status: number, body: unknown): UpstreamCode {
   const errors = (body as { errors?: Array<{ code?: number }> } | null)?.errors;
   const codes = Array.isArray(errors) ? errors.map((e) => e?.code) : [];
   if (codes.includes(3036)) return 'quota';
   if (codes.includes(3040) || status === 429) return 'busy';
   if (status === 408) return 'timeout';
+  if (codes.some((c) => c !== undefined && OUR_MISTAKE.includes(c))) return 'not_configured';
   // The text itself, not an outage.
   if (status === 400 || status === 413 || status === 422) return 'bad_input';
   // 404 is a wrong account id or model name.
-  if (status === 401 || status === 403 || status === 404) return 'not_configured';
+  if ([401, 403, 404, 405, 410].includes(status)) return 'not_configured';
   return 'unavailable';
 }
 

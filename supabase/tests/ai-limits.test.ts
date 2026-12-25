@@ -533,7 +533,7 @@ describe('the owner and everyone else', () => {
     const status = async () =>
       (await db.asService(() => db.pg.query<{ s: Record<string, unknown> }>('select public.ai_status() as s'))).rows[0]!.s;
     expect(await status()).toEqual({
-      waiting: 0, oldest_waiting: null, failed: 0, neurons_today: 0,
+      waiting: 0, oldest_waiting: null, failed: 0, neurons_today: 0, last_error: null,
       breaker: { failures: 0, open_until: null },
     });
     const user = await person();
@@ -543,9 +543,13 @@ describe('the owner and everyone else', () => {
     await job({ age: 600 });
     await job({ age: 60 });
     await job({ failedDays: 1 });
+    await job({ age: 60 });
+    // The most common reason among waiting jobs, leaving out jobs that gave up.
+    await db.pg.query(`update public.ai_jobs set last_error = case when failed_at is null then 'chat_not_configured' else 'a' end
+      where id <> (select min(id) from public.ai_jobs)`);
     for (let i = 0; i < 5; i++) await db.pg.query('select public.ai_breaker_note(false)');
     const s = await status();
-    expect(s).toMatchObject({ waiting: 2, failed: 1, neurons_today: 7.5, breaker: { failures: 5, open_until: expect.any(String) } });
+    expect(s).toMatchObject({ waiting: 3, failed: 1, last_error: 'chat_not_configured', neurons_today: 7.5, breaker: { failures: 5, open_until: expect.any(String) } });
     const age = Date.now() - new Date(s.oldest_waiting as string).getTime();
     expect(Math.abs(age - 600_000)).toBeLessThan(30_000);
   });

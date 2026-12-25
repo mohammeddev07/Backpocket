@@ -63,6 +63,7 @@ const SPARE_MS = 2_000;
 /** Paid answers per link; after that it stays in the Inbox. */
 const MAX_MODEL_CALLS = 2;
 const LIVE_FOR_MS = 10 * 60_000;
+const SETUP_WAIT_MS = 10 * 60_000;
 /** claim_ai_jobs in 20261225000002_ai_jobs.sql has the same waits; a test compares them. */
 export const RETRY_MS = [30_000, 120_000, 600_000, 3_600_000, 21_600_000];
 /** The database marks a job failed at this many tries. */
@@ -99,18 +100,31 @@ async function runBatch(run: Run, jobs: Job[]): Promise<void> {
   try {
     const links = new Map((await run.db.links([...new Set(jobs.map((j) => j.link_id))])).map((l) => [l.id, l]));
     await finish(run, jobs.filter((j) => !links.has(j.link_id)));
-    await embedLinks(run, jobs.filter((j) => links.has(j.link_id)), links);
-    for (const job of jobs) {
+    const live = jobs.filter((j) => links.has(j.link_id));
+    const items = itemsToEmbed(live, links);
+    const suspects = new Map(items.filter(isSuspect).map((i) => [i.link.id, i]));
+    await embedTogether(run, items.filter((i) => !isSuspect(i)));
+    await finishEmbedded(run, live, links);
+    for (const job of live) {
       if (!canStart(run)) break;
       if (job.kind !== 'sort' || !run.held.has(job.id)) continue;
       try {
-        await sortLink(run, job, links.get(job.link_id)!);
+        const suspect = suspects.get(job.link_id);
+        if (suspect) await embedTogether(run, [suspect]);
+        suspects.delete(job.link_id);
+        if (run.held.has(job.id)) await sortLink(run, job, links.get(job.link_id)!);
       } catch (e) {
         // One bad link must not hold up the others. Only the code: messages can quote a link.
         const code = (e as { code?: string } | null)?.code;
         await retryLater(run, [job], code ? 'sort_failed ' + code : 'sort_failed');
       }
     }
+    // One call each, so only after the sorting that someone may be waiting for.
+    for (const suspect of suspects.values()) {
+      if (!canStart(run)) break;
+      await embedTogether(run, [suspect]);
+    }
+    await finishEmbedded(run, live, links);
     await putOff(run, [...run.held.values()], isoNow(run));
   } catch (e) {
     // If the database is what failed, this fails too and the leases run out instead.
@@ -123,7 +137,8 @@ async function runBatch(run: Run, jobs: Job[]): Promise<void> {
 
 interface Item { link: LinkRow; jobs: Job[]; text: string; hash: string; neurons: number }
 /** One of these links may be what made a shared call fail, so each goes alone next time. */
-const SUSPECT = /^embed_(bad_input|bad_output|unavailable)$/;
+const SUSPECT = /^embed_(bad_input|bad_output|unavailable|timeout)$/;
+const isSuspect = (i: Item) => i.jobs.some((j) => SUSPECT.test(j.last_error ?? ''));
 
 interface Group { user: string; pool: Charge['pool']; retry: boolean; items: Item[] }
 
@@ -132,18 +147,12 @@ const embedText = (l: LinkRow) =>
 const isEmbedded = (l: LinkRow) =>
   l.embedded?.model === SHARED_AI.embedModel && l.embedded.hash === textHash(embedText(l));
 
-/** One call for all links without a current embedding, whoever they belong to. */
-async function embedLinks(run: Run, jobs: Job[], links: Map<string, LinkRow>): Promise<void> {
-  const items = itemsToEmbed(jobs, links);
-  const isSuspect = (i: Item) => i.jobs.some((j) => SUSPECT.test(j.last_error ?? ''));
-  for (const together of [items.filter((i) => !isSuspect(i)), ...items.filter(isSuspect).map((i) => [i])]) {
-    if (!canStart(run)) break;
-    if (together.length) await embedTogether(run, together);
-  }
-  await finish(run, jobs.filter((j) => j.kind === 'embed' && run.held.has(j.id) && isEmbedded(links.get(j.link_id)!)));
-}
+const finishEmbedded = (run: Run, jobs: Job[], links: Map<string, LinkRow>) =>
+  finish(run, jobs.filter((j) => j.kind === 'embed' && run.held.has(j.id) && isEmbedded(links.get(j.link_id)!)));
 
+/** One call for all these links, whoever they belong to. */
 async function embedTogether(run: Run, items: Item[]): Promise<void> {
+  if (!items.length) return;
   const groups = byPayer(run, items);
   const grants = await Promise.allSettled(groups.map((g) => charge(run.db, {
     user: g.user, kind: 'embed', units: g.items.length, neurons: g.items.reduce((sum, i) => sum + i.neurons, 0), pool: g.pool, retry: g.retry,
@@ -207,7 +216,11 @@ async function sendEmbeds(run: Run, items: Item[], charges: Charge[]): Promise<v
       run.ai.embed(items.map((i) => i.text), SHARED_AI.timeoutsMs.embed)));
   } catch (e) {
     if (!(e instanceof UpstreamError)) throw e;
-    return callFailed(run, items.flatMap((i) => i.jobs), 'embed', e);
+    const jobs = items.flatMap((i) => i.jobs);
+    // Refused on its own, so it may never get an embedding. It can be sorted without.
+    const hopeless = items.length === 1
+      && (e.code === 'bad_input' || e.code === 'bad_output' || (isSuspect(items[0]) && SUSPECT.test('embed_' + e.code)));
+    return callFailed(run, hopeless ? jobs.filter((j) => j.kind === 'embed') : jobs, 'embed', e);
   }
   const stored = await Promise.all(items.map((item, i) => rpc<boolean>(run.db, 'store_embedding', {
     p_worker: run.worker, p_user: item.link.user_id, p_link: item.link.id, p_title: item.link.title, p_note: item.link.note,
@@ -374,7 +387,7 @@ async function finishSort(run: Run, job: Job, link: LinkRow): Promise<void> {
 const isoNow = (run: Run) => new Date(run.now()).toISOString();
 const poolOf = (run: Run, job: Job): Charge['pool'] => (run.now() - Date.parse(job.created_at) < LIVE_FOR_MS ? 'live' : 'batch');
 /** A retry costs the person nothing, but only if the same kind of call is what failed. */
-const paidBefore = (job: Job, call: 'embed' | 'chat') => job.attempts > 0 && !!job.last_error?.startsWith(call + '_');
+const paidBefore = (job: Job, call: 'embed' | 'chat') => !!job.last_error?.startsWith(call + '_');
 
 function letGo(run: Run, jobs: Job[], waits: boolean): void {
   for (const job of jobs) {
@@ -392,9 +405,9 @@ async function finish(run: Run, jobs: Job[]): Promise<void> {
 }
 
 /** Waits without using a try. With `until` now, that releases the job. */
-async function putOff(run: Run, jobs: Job[], until: string, scope?: 'you' | 'service'): Promise<undefined> {
+async function putOff(run: Run, jobs: Job[], until: string, scope?: 'you' | 'service', newError?: string): Promise<undefined> {
   // The last error stays, because it says what the person has already paid for.
-  for (const [error, group] of groupBy(jobs, (j) => j.last_error)) {
+  for (const [error, group] of groupBy(jobs, (j) => newError ?? j.last_error)) {
     await rpc(run.db, 'delay_ai_jobs', {
       p_worker: run.worker, p_ids: group.map((j) => j.id), p_run_after: until, p_count_try: false, p_error: error,
     });
@@ -425,6 +438,10 @@ async function refusedFor(run: Run, jobs: Job[], grant: Grant): Promise<undefine
 }
 
 async function callFailed(run: Run, jobs: Job[], call: 'embed' | 'chat', e: UpstreamError): Promise<undefined> {
+  // Only the owner can repair this, however long it takes, so it must not use up the tries.
+  if (e.code === 'not_configured') {
+    return putOff(run, jobs, new Date(run.now() + SETUP_WAIT_MS).toISOString(), undefined, call + '_' + e.code);
+  }
   if (e.code !== 'quota') return retryLater(run, jobs, call + '_' + e.code);
   run.stopped = true;
   return putOff(run, jobs, e.resetAt!, 'service');

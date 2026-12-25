@@ -618,7 +618,7 @@ describe('failures', () => {
     expect(await sorts(user)).toMatchObject([{ link_id: bad, attempts: 1, last_error: 'sort_failed', leased_until: null }]);
   });
 
-  for (const code of ['bad_input', 'bad_output', 'unavailable'] as const) {
+  for (const code of ['bad_input', 'bad_output', 'unavailable', 'timeout'] as const) {
     it(`one link that can't be embedded (${code}) doesn't hold back the others`, async () => {
       const people = [await person(), await person(), await person()];
       const ids: string[] = [];
@@ -637,6 +637,64 @@ describe('failures', () => {
       expect(await rows('select 1 from public.ai_breaker where open_until is not null or failures > 0')).toEqual([]);
       // Three people once each: the retry is free for them.
       expect((await usage(people[0]!)).embeds).toBe(1);
+    });
+  }
+
+  it('saves survive a retired model and are sorted once it is repaired', async () => {
+    const user = await person();
+    const folder = await db.addFolder(user);
+    const id = await save(user);
+    const retired = fake({ chat: fails('not_configured') });
+    for (let i = 0; i < 8; i++) {
+      await runFor(user, retired);
+      expect(await jobs(user)).toMatchObject([{ attempts: 0, failed_at: null, leased_until: null, last_error: 'chat_not_configured' }]);
+      await due();
+    }
+    // Five in a row open the breaker, which holds back the rest.
+    expect(retired.chats).toHaveLength(5);
+    expect(await api.rpc('ai_status', {})).toMatchObject({ waiting: 1, last_error: 'chat_not_configured', breaker: { failures: 5 } });
+    expect((await link(id)).ai_meta).toBeNull();
+
+    await db.pg.exec(`update public.ai_breaker set open_until = now() - interval '1 second'`);
+    expect((await runFor(user, fake({ chat: () => answer({ folder_id: 1 }) }))).done).toEqual([id]);
+    expect((await link(id)).folder_id).toBe(folder);
+    expect((await usage(user)).model_calls).toBe(1);
+  });
+
+  it('sorts new saves before it goes through suspect links one by one', async () => {
+    const user = await person();
+    const folder_id = await db.addFolder(user);
+    for (let i = 0; i < 3; i++) await save(user, { title: 'Suspect', folder_id });
+    await db.pg.query(`update public.ai_jobs set attempts = 1, last_error = 'embed_unavailable' where user_id = $1`, [user]);
+    await save(user, { title: 'New' });
+    const order: string[] = [];
+    await runFor(user, fake({
+      embed: (texts) => { order.push(texts.some((t) => t.includes('Suspect')) ? 'suspect ' + texts.length : 'embed'); },
+      chat: () => { order.push('sort'); return answer({ tags: [] }); },
+    }));
+    expect(order).toEqual(['embed', 'sort', 'suspect 1', 'suspect 1', 'suspect 1']);
+  });
+
+  for (const code of ['bad_input', 'bad_output', 'unavailable', 'timeout'] as const) {
+    it(`a link whose embedding is always refused (${code}) is still sorted by the model`, async () => {
+      const user = await person();
+      const folder = await db.addFolder(user);
+      const id = await save(user, { title: 'Poison', tags: ['x'] });
+      const ai = fake({ embed: fails(code), chat: () => answer({ folder_id: 1 }) });
+      for (let i = 0; i < 2; i++) {
+        await runFor(user, ai);
+        await due();
+      }
+      expect(ai.chats).toHaveLength(1);
+      expect(await link(id)).toMatchObject({ folder_id: folder, ai_meta: { outcome: 'moved' } });
+      // Only the embedding is still tried, and not for ever.
+      expect((await jobs(user)).map((j) => j.kind)).toEqual(['embed']);
+      for (let i = 0; i < 7; i++) {
+        await runFor(user, ai);
+        await due();
+        await db.pg.exec('truncate public.ai_breaker');
+      }
+      expect(await jobs(user)).toMatchObject([{ kind: 'embed', attempts: 6, failed_at: expect.any(Date) }]);
     });
   }
 

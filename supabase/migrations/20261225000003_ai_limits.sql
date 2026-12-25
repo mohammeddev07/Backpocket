@@ -298,6 +298,7 @@ as $$
     'waiting', j.waiting,
     'oldest_waiting', j.oldest,
     'failed', j.failed,
+    'last_error', j.last_error,
     'neurons_today', (
       select coalesce(sum(b.live + b.batch), 0) from public.ai_budget b
       where b.day = (now() at time zone 'UTC')::date),
@@ -307,7 +308,9 @@ as $$
   from (
     select count(*) filter (where a.failed_at is null) as waiting,
            min(a.created_at) filter (where a.failed_at is null) as oldest,
-           count(*) filter (where a.failed_at is not null) as failed
+           count(*) filter (where a.failed_at is not null) as failed,
+           -- The most common one, such as chat_not_configured.
+           mode() within group (order by a.last_error) filter (where a.failed_at is null) as last_error
     from public.ai_jobs a
   ) j;
 $$;
