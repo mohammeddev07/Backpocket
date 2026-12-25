@@ -7,6 +7,7 @@ import { domainOf } from '../platform';
 import { openBackupModal } from './backupModal';
 import { byId, svgIcon } from './dom';
 import { openFolderModal } from './folderDialogs';
+import { libraryLayout, setLibraryLayout } from './libraryLayout';
 import { openLink } from './list';
 import { closeModal, openModal } from './modal';
 import { openSaveSheet } from './saveBox';
@@ -48,7 +49,7 @@ function buildEntries(rawQuery: string): CommandEntry[] {
   const links = store.liveLinks();
   const inbox = inboxId();
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-  const isGrid = store.settings.libraryLayout === 'grid';
+  const isGrid = libraryLayout() === 'grid';
 
   const core: CommandEntry[] = [
     { id: 'v-queue', group: 'Jump to', title: 'Daily Queue', sub: 'Today\'s five picks', icon: 'queue', keywords: 'daily queue home today streak', run: () => go('queue') },
@@ -66,7 +67,7 @@ function buildEntries(rawQuery: string): CommandEntry[] {
       title: isGrid ? 'Switch to list view' : 'Switch to grid view',
       icon: isGrid ? 'list' : 'grid',
       keywords: 'layout grid list view cards rows',
-      run: () => store.setSettings({ libraryLayout: isGrid ? 'list' : 'grid' }),
+      run: () => setLibraryLayout(isGrid ? 'list' : 'grid'),
     },
     {
       id: 'a-theme', group: 'Actions',
@@ -252,7 +253,7 @@ export function initCommandPalette(): void {
   const input = byId<HTMLInputElement>('cmdInput');
   const mac = isMac();
   const kbdHint = document.getElementById('sideCmdKbd');
-  if (kbdHint) kbdHint.textContent = mac ? '⌘K' : 'Ctrl K';
+  if (kbdHint) kbdHint.dataset.key = mac ? '⌘K' : 'Ctrl K';
   const settingsKbd = document.getElementById('settingsCmdKbd');
   if (settingsKbd && !mac) settingsKbd.innerHTML = '<kbd>Ctrl</kbd> <kbd>K</kbd>';
 

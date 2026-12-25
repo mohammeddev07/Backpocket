@@ -8,6 +8,7 @@ import { platformIconSvg } from '../platform';
 import { isRevisitCandidate } from '../search/filters';
 import { byId, plural, svgIcon } from './dom';
 import { openFolderModal } from './folderDialogs';
+import { libraryLayout, setLibraryLayout, wideScreen } from './libraryLayout';
 import { addRenderHook } from './list';
 import { openMenu } from './menu';
 import { replay } from './motion';
@@ -200,7 +201,7 @@ function renderFolders(): void {
 }
 
 function renderLayoutToggle(): void {
-  const grid = store.settings.libraryLayout === 'grid';
+  const grid = libraryLayout() === 'grid';
   const btn = byId('layoutToggleBtn');
   btn.setAttribute('aria-pressed', String(grid));
   const label = grid ? 'Switch to list view' : 'Switch to grid view';
@@ -213,8 +214,9 @@ function renderLayoutToggle(): void {
 
 export function initLibrary(): void {
   addRenderHook(() => { renderChips(); renderFolders(); renderLayoutToggle(); });
+  wideScreen().addEventListener('change', renderLayoutToggle);
   byId('layoutToggleBtn').onclick = () => {
-    store.setSettings({ libraryLayout: store.settings.libraryLayout === 'grid' ? 'list' : 'grid' });
+    setLibraryLayout(libraryLayout() === 'grid' ? 'list' : 'grid');
     replay(byId('linksList'), 'is-layout-switching');
   };
 }

@@ -148,7 +148,7 @@ for (const scheme of ['dark', 'light'] as const) {
     await page.locator('.queue-focus').getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('#toast')).toContainText('Done.');
     // Mid fade-in, axe would measure the toast's colours at partial opacity.
-    await page.locator('#toast').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    await page.locator('#toast .toast-card').first().evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     expect(await scan()).toEqual([]);
   });
 }

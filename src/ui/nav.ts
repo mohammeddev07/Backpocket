@@ -11,7 +11,7 @@ import { replay } from './motion';
 import { showToast } from './toast';
 import { go, setRenderer, view } from './view';
 
-// App navigation: the tab bar (bottom on phones, sidebar on desktop). Also the
+// App navigation: the tab bar (bottom on phones, top on desktop). Also the
 // folder menu shared by folder headers.
 
 /** Extra folder-menu items registered by later features (e.g. "Make a plan"). */
@@ -90,7 +90,7 @@ export function initNav(): void {
     showToast('Moved to Inbox', true, () => moveLinks([link.id], prev));
   });
 
-  // On desktop the sidebar stays usable beside Settings: any other button steps out of it first.
+  // On desktop the top bar stays usable above Settings: any other button steps out of it first.
   document.querySelector('.tabbar')!.addEventListener('click', (e) => {
     if (!(e.target as Element).closest('#tabSettings')) closeModal(byId('settingsModal'));
   }, true);

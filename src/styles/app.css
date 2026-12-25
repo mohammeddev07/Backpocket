@@ -2,6 +2,8 @@
    Backpocket - obsidian UI
    One stylesheet, one token set. Components only read tokens; light and
    dark differ only in the token values below.
+   Write backdrop-filter without its -webkit- twin: the build adds the prefix,
+   and given both it drops the standard one, which Chrome needs.
    ===================================================================== */
 
 /* ---------- Tokens ---------- */
@@ -13,7 +15,7 @@
   --text-xs: 12px;                  /* tags, kbd hints, section eyebrows */
   --text-sm: 13px;                  /* meta rows, chips, field labels, helper copy */
   --text-base: 14px;                /* body copy, inputs, buttons, toasts, menu items */
-  --text-md: 15px;                  /* list titles, folder names, sidebar nav, settings labels */
+  --text-md: 15px;                  /* list titles, folder names, top bar nav, settings labels */
   --text-lg: 18px;                  /* section headings, modal titles, empty titles */
   --text-xl: 22px;                  /* brand wordmark, settings/plan/overview/mobile focus title */
   --text-2xl: clamp(26px, 6vw, 32px); /* page display heading */
@@ -163,7 +165,7 @@ body {
 }
 /* Desktop has wide open page around the content: a still ember glow and a
    fine grain keep it from reading as flat black or white. Fixed layers,
-   never animated; cards and the sidebar sit on top unchanged. */
+   never animated; cards and the top bar sit on top unchanged. */
 @media (min-width: 768px) and (min-height: 520px) {
   body::before, body::after { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none; }
   body::before {
@@ -182,10 +184,10 @@ button { font-family: inherit; touch-action: manipulation; }
 [hidden] { display: none !important; }
 .skip-link {
   position: fixed; top: 8px; left: 8px; z-index: 110; padding: 10px 14px; border-radius: var(--radius-md);
-  background: var(--paper-raised); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-modal);
+  background: var(--paper-raised); color: var(--ink); font-weight: 600;
   transform: translateY(-200%);
 }
-.skip-link:focus { transform: none; }
+.skip-link:focus { transform: none; box-shadow: var(--shadow-modal); }
 .main:focus { outline: none; } /* focused only by the skip link, the target needs no ring */
 .visually-hidden {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
@@ -512,32 +514,35 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
   -webkit-appearance: none; appearance: none;
   transition: border-color .15s ease, box-shadow .15s ease, padding 280ms var(--ease), background-color .15s ease;
 }
+.search-field input::-webkit-search-cancel-button { display: none; } /* the app has its own clear button */
 .search-field input:focus { outline: none; border-color: var(--accent-edge); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
-/* Search expand: starts as a compact icon pill and unrolls smoothly into the full field on focus/input. */
-.list-toolbar .search-field {
-  flex: 0 0 44px;
-  transition: flex-basis 340ms var(--ease), flex-grow 340ms var(--ease);
-}
-.list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):not(:has(.ask-btn:not([hidden]))) input {
-  padding: 0; color: transparent; cursor: pointer;
-}
-.list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):not(:has(.ask-btn:not([hidden]))) input::placeholder {
-  opacity: 0;
-}
-.list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):not(:has(.ask-btn:not([hidden]))) .search-icon {
-  left: 13px; color: var(--ink-soft); transform: translateY(-50%) scale(1.06);
-}
-.list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):not(:has(.ask-btn:not([hidden]))) .search-kbd {
-  opacity: 0;
-}
-.list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):hover input {
-  background: var(--hover); border-color: color-mix(in srgb, var(--ink) 22%, transparent);
-}
-.list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):hover .search-icon {
-  color: var(--ink);
-}
-.list-toolbar .search-field:is(:focus-within, :has(input:not(:placeholder-shown)), :has(.ask-btn:not([hidden]))) {
-  flex: 1 1 100%;
+/* Search expand: on phones it starts as a compact icon pill and unrolls smoothly into the full field on focus/input. */
+@media (max-width: 767.98px), (max-height: 519.98px) {
+  .list-toolbar .search-field {
+    flex: 0 0 44px;
+    transition: flex-basis 340ms var(--ease), flex-grow 340ms var(--ease);
+  }
+  .list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):not(:has(.ask-btn:not([hidden]))) input {
+    padding: 0; color: transparent; cursor: pointer;
+  }
+  .list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):not(:has(.ask-btn:not([hidden]))) input::placeholder {
+    opacity: 0;
+  }
+  .list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):not(:has(.ask-btn:not([hidden]))) .search-icon {
+    left: 13px; color: var(--ink-soft); transform: translateY(-50%) scale(1.06);
+  }
+  .list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):not(:has(.ask-btn:not([hidden]))) .search-kbd {
+    opacity: 0;
+  }
+  .list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):hover input {
+    background: var(--hover); border-color: color-mix(in srgb, var(--ink) 22%, transparent);
+  }
+  .list-toolbar .search-field:not(:focus-within):not(:has(input:not(:placeholder-shown))):hover .search-icon {
+    color: var(--ink);
+  }
+  .list-toolbar .search-field:is(:focus-within, :has(input:not(:placeholder-shown)), :has(.ask-btn:not([hidden]))) {
+    flex: 1 1 100%;
+  }
 }
 .list-toolbar .search-field:focus-within .search-icon {
   left: 12px; color: var(--accent-text); transform: translateY(-50%) translateX(-1px) rotate(-10deg) scale(.94);
@@ -549,7 +554,7 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
 }
 .search-field:focus-within .search-kbd, .search-field input:not(:placeholder-shown) ~ .search-kbd,
 .search-field .ask-btn:not([hidden]) ~ .search-kbd { display: none; }
-@media (hover: none) { .search-kbd, .side-add-kbd, .side-cmd-kbd { display: none; } }
+@media (hover: none) { .search-kbd, .side-cmd-kbd { display: none; } }
 .search-field .search-clear {
   position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
   display: inline-flex; align-items: center; justify-content: center;
@@ -599,7 +604,7 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
 }
 @keyframes bar-in { from { opacity: 0; transform: translateY(-6px) scale(.99); } to { opacity: 1; transform: none; } }
 @supports (backdrop-filter: blur(1px)) {
-  .bulk-bar { backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%); }
+  .bulk-bar { backdrop-filter: blur(14px) saturate(140%); }
 }
 .bulk-bar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
 .bulk-bar-head > span { font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -870,7 +875,7 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
 }
 @supports (backdrop-filter: blur(1px)) {
   .links.is-grid .link-kebab,
-  .links.is-grid .link-action-btn { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  .links.is-grid .link-action-btn { backdrop-filter: blur(8px); }
 }
 .links.is-grid .link-kebab:hover,
 .links.is-grid .link-action-btn:hover { background: rgba(8, 9, 12, .78); color: #fff; }
@@ -1309,7 +1314,7 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
   background: var(--scrim); overscroll-behavior: contain;
 }
 @supports (backdrop-filter: blur(1px)) {
-  .modal-backdrop { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .modal-backdrop { backdrop-filter: blur(6px); }
 }
 .modal-backdrop.show { display: flex; animation: fade-in var(--dur-quick) ease; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -1410,7 +1415,7 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
 /* ---------- Settings page ----------
    Full screen, grouped lists with the control on the right (iOS/Android style). */
 .page-backdrop { padding: 0; align-items: stretch; background: var(--paper); z-index: 45; }
-@supports (backdrop-filter: blur(1px)) { .page-backdrop { backdrop-filter: none; -webkit-backdrop-filter: none; } }
+@supports (backdrop-filter: blur(1px)) { .page-backdrop { backdrop-filter: none; } }
 .modal.page {
   width: 100%; max-width: var(--column); max-height: none; height: 100%; margin: 0 auto;
   padding: 0 var(--gutter) calc(40px + env(safe-area-inset-bottom));
@@ -1427,7 +1432,7 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
   background: color-mix(in srgb, var(--paper) 92%, transparent);
   border-bottom: 1px solid var(--line-soft);
 }
-@supports (backdrop-filter: blur(1px)) { .page-head { backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); } }
+@supports (backdrop-filter: blur(1px)) { .page-head { backdrop-filter: blur(14px); } }
 .modal .page-head h2 { margin: 0; font-size: var(--text-xl); font-weight: 700; letter-spacing: -.02em; }
 .back-btn { border: none; background: none; margin-left: -10px; color: var(--ink); }
 .back-btn .icon { transform: rotate(180deg); width: 20px; height: 20px; }
@@ -1713,7 +1718,7 @@ p.settings-item:empty { display: none; }
 }
 .nudge-banner.is-dragging { transition: none; }
 @supports (backdrop-filter: blur(1px)) {
-  .nudge-banner { backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%); }
+  .nudge-banner { backdrop-filter: blur(22px) saturate(160%); }
 }
 .nudge-banner.show { transform: translate(var(--nudge-x), 0); opacity: 1; }
 .nudge-head { display: flex; align-items: center; gap: 8px; font-size: var(--text-sm); color: var(--ink-faint); }
@@ -1842,7 +1847,7 @@ p.settings-item:empty { display: none; }
   border-top: 1px solid var(--line-soft);
 }
 @supports (backdrop-filter: blur(1px)) {
-  .tabbar { backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%); }
+  .tabbar { backdrop-filter: blur(18px) saturate(150%); }
 }
 /* Wider screens: the bar floats inside the column instead of hugging the edge. */
 @media (min-width: 520px) {
@@ -1868,7 +1873,7 @@ p.settings-item:empty { display: none; }
   font: 700 var(--text-2xs)/17px var(--font-sans); text-align: center; font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 2px var(--paper-raised);
 }
-/* `scale`, not transform: the sidebar positions the badge with a transform. */
+/* `scale`, not transform: a badge may already carry one. */
 .tab-badge.is-bump { animation: badge-bump var(--dur-move) var(--spring); }
 @keyframes badge-bump { 40% { scale: 1.3; } }
 .tab-add {
@@ -1974,8 +1979,8 @@ button:active { transition-duration: var(--dur-press); }
   to { opacity: 0; transform: scale(1.75); }
 }
 
-/* Sidebar-only bits (desktop). */
-.tabbar-brand, .tab-add-label, .side-add-kbd, .tab-settings, .tab-command { display: none; }
+/* Top bar only (desktop). */
+.tabbar-brand, .tab-add-label, .tabbar-tools { display: none; }
 .tab.is-drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--selected-fill); color: var(--ink); }
 
 /* ---------- Phones & small tablets ---------- */
@@ -1993,6 +1998,25 @@ button:active { transition-duration: var(--dur-press); }
 }
 @keyframes sheet-up { from { transform: translateY(40px); opacity: .6; } to { transform: none; opacity: 1; } }
 @keyframes sheet-down { to { transform: translateY(40px); opacity: 0; } }
+
+/* ---------- On-screen keyboard (keyboardInset.ts) ----------
+   Dialogs fit the space the keyboard leaves; the scrim still covers everything. */
+.keyboard-open .modal-backdrop:not(.page-backdrop) {
+  padding-top: calc(var(--kb-top) + 8px); padding-bottom: calc(var(--kb-bottom) + 8px);
+}
+.keyboard-open .modal-backdrop.cmd-backdrop { padding-top: calc(var(--kb-top) + min(14vh, 110px)); }
+.keyboard-open .modal-backdrop > .modal:not(.page) { max-height: 100%; }
+.keyboard-open .modal-backdrop > .modal.cmd-modal { max-height: min(100%, 520px); }
+.keyboard-open .save-sheet { scroll-padding-bottom: 84px; }
+.keyboard-open .save-sheet-foot { padding: 8px 4px; }
+/* A small preview, so it can't push the field being typed in out of view. */
+.keyboard-open .save-preview { margin: 8px 0 12px; padding: 8px; }
+.keyboard-open .save-preview .link-visual { width: 114px; }
+.keyboard-open .save-preview.is-tall .link-visual { width: 36px; }
+@media (max-width: 780px) {
+  .keyboard-open .modal-backdrop.sheet-backdrop { padding-bottom: var(--kb-bottom); }
+  .keyboard-open .sheet:not(.save-sheet) { padding-bottom: 18px; }
+}
 
 /* ---------- Touch: 44px targets, no hover-only controls ---------- */
 @media (pointer: coarse) {
@@ -2021,80 +2045,100 @@ button:active { transition-duration: var(--dur-press); }
 }
 
 /* ---------- Tablets and desktop ----------
-   The tab bar becomes a left sidebar and the content gets room. Needs some
-   height too: phones in landscape keep the bottom bar. */
+   The tab bar becomes a top bar: brand left, the four places in the middle,
+   Save and the tools right. Needs some height too: phones in landscape keep
+   the bottom bar. */
 @media (min-width: 768px) and (min-height: 520px) {
-  :root { --sidebar-w: clamp(212px, 22vw, 248px); --gutter: clamp(24px, 3.2vw, 40px); }
-  .app { padding-left: var(--sidebar-w); }
-  .main { max-width: 1120px; padding-top: 32px; padding-bottom: 64px; }
+  :root {
+    --topbar-h: 72px;
+    --content: 1280px;
+    --gutter: clamp(24px, 4vw, 56px);
+    --jump-w: 44px;
+    --tools-w: calc(var(--jump-w) + 2 * 44px + 2 * var(--space-1)); /* jump, theme, settings */
+  }
+  html { scroll-padding-top: calc(var(--topbar-h) + var(--space-4)); }
+  .main { max-width: calc(var(--content) + 2 * var(--gutter)); padding-top: calc(var(--topbar-h) + 32px); padding-bottom: 64px; }
   .appbar { display: none; }
 
+  /* Equal outer columns keep the places centred on the page; on narrow
+     windows the right one takes what it needs and the brand gives way. */
   .tabbar {
-    top: 0; bottom: 0; left: 0; transform: none; width: var(--sidebar-w); max-width: none; min-height: 0;
-    display: flex; flex-direction: column; align-items: stretch; gap: 2px;
-    padding: 24px 14px 18px; border: none; border-right: 1px solid var(--line-soft); border-radius: 0; box-shadow: none;
-    background: var(--paper-raised);
+    top: 0; bottom: auto; left: 0; transform: none; width: 100%; max-width: none; height: var(--topbar-h); min-height: 0;
+    display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, auto) 1fr; align-items: center; column-gap: var(--space-1);
+    padding: 0 max(var(--gutter), calc(50% - var(--content) / 2));
+    border: none; border-radius: 0; box-shadow: none; reading-flow: grid-order;
+    background: none;
   }
-  .tabbar-brand { display: flex; align-items: center; gap: 10px; padding: 0 2px 22px 8px; order: 0; }
-  .tabbar-brand .brand { font-size: 20px; }
+  .tabbar::after { /* the bar's own surface, once the page scrolls under it */
+    content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    background: color-mix(in srgb, var(--paper) 95%, transparent); border-bottom: 1px solid var(--line);
+  }
+  @supports (animation-timeline: scroll()) {
+    .tabbar::after { animation: bar-edge linear both; animation-timeline: scroll(root); animation-range: 0 32px; }
+  }
+  .tabbar > * { grid-row: 1; }
+  .tabbar-brand { display: flex; align-items: center; gap: 10px; min-width: 0; grid-column: 1; }
+  .tabbar-brand .brand { display: none; font-size: 20px; }
+  #tabQueue { grid-column: 2; order: 1; } #tabInbox { grid-column: 3; order: 2; }
+  #tabLibrary { grid-column: 4; order: 3; } #tabRevisit { grid-column: 5; order: 4; }
+
+  .tab {
+    position: relative; isolation: isolate; flex-direction: row; gap: 8px;
+    min-height: 44px; padding: 0 14px; border-radius: var(--radius-pill);
+    font: 500 var(--text-md)/1 var(--font-sans); color: var(--ink-soft);
+  }
+  .tab[aria-current="page"] { color: var(--accent-text); font-weight: 600; }
+  /* Bold sizing copy: the label never nudges its neighbours when it turns active. */
+  .tab-label { display: inline-grid; justify-items: center; }
+  .tab-label::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+  /* The active pill spreads from the middle rather than snapping between places. */
+  .tab::before {
+    content: ''; position: absolute; inset: 2px 0; z-index: -1; border-radius: inherit; background: var(--selected-fill);
+    opacity: 0; transform: scaleX(.6); transition: opacity var(--dur-quick) ease, transform var(--dur-base) var(--ease);
+  }
+  .tab:hover::before { background: var(--hover); opacity: 1; transform: none; }
+  .tab[aria-current="page"]::before { background: var(--selected-fill); opacity: 1; transform: none; }
+  .tab .tab-icon { display: contents; } /* words only up here; the badge joins the row */
+  .tab-icon .icon { display: none; }
+  .tab-badge { position: static; order: 1; box-shadow: none; }
+
+  /* Save shares the right column with the tools and stops short of them. */
   .tab-add {
-    order: 1; justify-self: auto; width: 100%; height: 46px; gap: 8px; padding: 0 14px; margin-bottom: 14px;
-    border-radius: var(--radius-md); font: 700 15px var(--font-sans);
+    grid-column: 6; order: 5; justify-self: end; margin: 0 calc(var(--tools-w) + var(--space-2)) 0 var(--space-3);
+    width: 44px; height: 44px; gap: 8px; border-radius: var(--radius-pill); font: 700 var(--text-base) var(--font-sans); white-space: nowrap;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, .35) inset;
   }
   .tab-add .icon { width: 20px; height: 20px; }
-  .tab-add-label { display: inline; }
-  .side-add-kbd {
-    display: inline-block; margin-left: auto; min-width: 20px; padding: 2px 5px;
-    border-radius: var(--radius-xs); background: rgba(26, 13, 0, .14); color: var(--accent-ink);
-    font: 700 var(--text-2xs)/1.2 var(--font-sans); text-align: center;
-  }
-  /* Drawn here, not in the markup, so the button's visible text still matches its name. */
-  .side-add-kbd::before { content: attr(data-key); }
   .tab-add:active { transform: scale(.97); }
-  #tabQueue { order: 2; } #tabInbox { order: 3; } #tabLibrary { order: 4; } #tabRevisit { order: 5; }
-  .tab {
-    position: relative; flex-direction: row; justify-content: flex-start; gap: 12px;
-    min-height: 44px; padding: 0 12px; font: 500 var(--text-md)/1 var(--font-sans); color: var(--ink-soft);
+  .tabbar-tools {
+    grid-column: 6; order: 6; justify-self: end; width: var(--tools-w);
+    display: grid; grid-template-columns: var(--jump-w) 44px 44px; column-gap: var(--space-1); align-items: center;
   }
-  .tab { isolation: isolate; }
-  .tab:hover { background: var(--hover); color: var(--ink); }
-  .tab[aria-current="page"] { color: var(--accent-text); font-weight: 600; }
-  /* The active fill fades and settles in rather than snapping between rows. */
-  .tab::before {
-    content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--selected-fill);
-    opacity: 0; transform: scaleX(.94); transition: opacity var(--dur-quick) ease, transform var(--dur-move) var(--spring);
+  .tab-command {
+    display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; height: 44px; padding: 0;
+    border: 1px solid transparent; border-radius: var(--radius-pill); background: none; color: var(--ink-soft);
+    font: 500 var(--text-base)/1 var(--font-sans); white-space: nowrap; cursor: pointer;
+    transition: color var(--dur-quick) ease, background-color var(--dur-quick) ease, border-color var(--dur-quick) ease;
   }
-  .tab::after {
-    content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: var(--radius-pill);
-    background: var(--accent); opacity: 0; transform: scaleY(.4);
-    transition: opacity var(--dur-quick) ease, transform var(--dur-move) var(--spring);
-  }
-  .tab[aria-current="page"]::before { opacity: 1; transform: none; }
-  .tab[aria-current="page"]::after { opacity: 1; transform: none; }
-  .tab[aria-current="page"] .tab-icon { transform: none; }
-  /* Press the glyph, not the wrapper: a transform on .tab-icon would capture the badge, which anchors to the row. */
-  .tab-icon { position: static; transition: none; }
-  .tab:active .tab-icon { transform: none; }
-  .tab-icon .icon { width: 20px; height: 20px; transition: transform .35s var(--spring); }
-  .tab:active .tab-icon .icon { transform: scale(.88); }
-  .tab-badge { top: 50%; left: auto; right: 12px; transform: translateY(-50%); box-shadow: none; }
-  .tab-command { display: flex; order: 6; margin-top: auto; }
-  .tab-command::after {
-    content: ''; position: absolute; left: 4px; right: 4px; top: -8px; height: 1px; width: auto; bottom: auto;
-    border-radius: 0; background: var(--line-soft); opacity: 1; transform: none; pointer-events: none;
-  }
-  .side-cmd-kbd {
-    margin-left: auto; padding: 2px 6px; border-radius: var(--radius-xs);
-    border: 1px solid var(--line); background: var(--paper-sunk); color: var(--ink-faint);
-    font: 600 var(--text-2xs)/1.3 var(--font-sans);
-  }
-  .tab-settings { display: flex; order: 7; margin-top: 4px; min-height: 52px; }
-  .tab-settings .avatar { width: 30px; height: 30px; font-size: 12px; }
-  .tab-settings .avatar .icon { width: 16px; height: 16px; }
+  .tab-command:hover { color: var(--ink); background: var(--hover); }
+  .tab-command .icon { width: 19px; height: 19px; }
+  .tab-command-label, .side-cmd-kbd { display: none; }
+  .tabbar-tools .theme-toggle, .tabbar-tools .me-btn { width: 44px; height: 44px; margin: 0; }
+  .tabbar-tools .me-btn { justify-content: flex-end; }
+  .tabbar-tools .avatar:has(.icon) { background: var(--paper-sunk); color: var(--ink-soft); box-shadow: inset 0 0 0 1px var(--line); } /* guest: Save is the one orange button */
+  .tabbar-tools .me-btn[aria-current="page"] .avatar { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--accent-edge); }
 
-  .list-toolbar { flex-wrap: nowrap; gap: 10px; }
-  .list-toolbar .search-field:is(:focus-within, :has(input:not(:placeholder-shown)), :has(.ask-btn:not([hidden]))) { flex: 1 1 280px; }
+  /* Storefront search: always open, wide and round. */
+  .list-toolbar { flex-wrap: nowrap; gap: 10px; margin-bottom: 16px; }
+  .list-toolbar .search-field { flex: 1 1 320px; max-width: 640px; }
+  .list-toolbar .search-field input { min-height: 48px; padding-left: 46px; border-radius: var(--radius-pill); font-size: 16px; } /* smaller zooms the page on iPad */
+  .list-toolbar .search-field .search-icon { left: 18px; }
+  .list-toolbar .search-field .search-kbd { right: 14px; }
+  .list-toolbar .search-field .search-clear { border-radius: var(--radius-pill); }
+  .list-toolbar .search-field .ask-btn { height: 36px; border-radius: var(--radius-pill); }
+  .list-toolbar .icon-btn, .sort-field select { border-radius: var(--radius-pill); }
   .sort-field { margin-right: 0; margin-left: auto; }
+  .sort-field select { padding-left: 16px; }
   .bulk-bar {
     flex-direction: row; align-items: center; justify-content: space-between; gap: 16px;
     padding: 10px 14px;
@@ -2104,8 +2148,18 @@ button:active { transition-duration: var(--dur-press); }
   .bulk-bar-actions button { flex: 0 0 auto; padding: 0 14px; }
   .bulk-bar-actions button.danger { margin-left: 6px; }
   .link-item { --thumb: 84px; gap: 16px; padding: 12px 8px 12px 12px; }
-  .links.is-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
-  .folder-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  /* Browse grid: big media, quiet surface. The pictures bring the colour. */
+  .links.is-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 20px; }
+  .links.is-grid .link-item { gap: 12px; padding: 8px 8px 14px; }
+  .links.is-grid .link-item:not(.selected, .is-dragging, :hover) { border-color: transparent; }
+  .links.is-grid .link-visual { aspect-ratio: 16 / 10; }
+  .links.is-grid .link-main { padding: 0 6px; }
+  .links.is-grid .link-title { font-size: var(--text-md); }
+  .links.is-grid > .empty { grid-column: 1 / -1; }
+  .view-chips { margin-bottom: 24px; }
+  .folder-section { margin-bottom: 36px; }
+  .folder-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
+  .section-title { margin-bottom: 14px; }
   .view-chips { flex-wrap: wrap; overflow: visible; margin-inline: 0; padding-inline: 0; }
 
   .queue-next { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; overflow: visible; margin: 0; padding: 0; }
@@ -2115,13 +2169,34 @@ button:active { transition-duration: var(--dur-press); }
   .queue-title { font-size: 24px; }
   .queue-desc { -webkit-line-clamp: 4; line-clamp: 4; font-size: 15px; }
 
-  .toast { bottom: 28px; left: calc(50% + var(--sidebar-w) / 2); }
-  .nudge-banner { --nudge-x: 0; left: auto; right: 24px; top: 24px; transform: translate(calc(100% + 40px), 0); }
+  .toast { bottom: 28px; }
+  .nudge-banner { --nudge-x: 0; left: auto; right: 24px; top: calc(var(--topbar-h) + 12px); transform: translate(calc(100% + 40px), 0); }
   .nudge-banner.show { transform: none; }
-  .page-backdrop { left: var(--sidebar-w); } /* Settings opens beside the sidebar, like any other screen */
-  .modal.page { max-width: 720px; }
+  .modal-backdrop.page-backdrop { top: var(--topbar-h); padding: 0; } /* Settings opens under the top bar, like any other screen */
+  .bulk-bar { top: calc(var(--topbar-h) + 8px); }
+  .modal.page { max-width: calc(680px + 2 * var(--gutter)); }
   .settings-item-stack { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; }
   .settings-seg { flex: 0 0 auto; min-width: 224px; }
+}
+
+@keyframes bar-edge { from { opacity: 0; } }
+/* The top bar spells more out as it gets room, never at the cost of the centred places. */
+@media (min-width: 880px) and (min-height: 520px) { .tabbar-brand .brand { display: block; } }
+@media (min-width: 1100px) and (min-height: 520px) {
+  .tab-add { width: auto; padding: 0 18px 0 14px; }
+  .tab-add-label { display: inline; }
+}
+@media (min-width: 1340px) and (min-height: 520px) {
+  :root { --jump-w: 164px; }
+  .tab-command { justify-content: flex-start; padding: 0 10px 0 14px; border-color: var(--line); background: var(--paper-raised); margin-right: var(--space-1); }
+  .tab-command-label { display: inline; }
+  .side-cmd-kbd {
+    display: inline-block; margin-left: auto; padding: 2px 6px; border-radius: var(--radius-xs);
+    background: var(--paper-sunk); color: var(--ink-faint); font: 600 var(--text-2xs)/1.3 var(--font-sans);
+  }
+  /* Drawn here, not in the markup, so the button's visible text still matches its name. */
+  .side-cmd-kbd::before { content: attr(data-key); }
+  @media (hover: none) { .side-cmd-kbd { display: none; } }
 }
 
 /* Expanded desktop: focus card goes side-by-side once the column has room. */
@@ -2133,12 +2208,14 @@ button:active { transition-duration: var(--dur-press); }
   .queue-title { font-size: 26px; }
 }
 
-/* Wide desktop: full 4-up Up Next strip and roomier grid columns. */
+/* Wide desktop: full 4-up Up Next strip and roomier grid columns. The focus
+   card splits evenly so Up next still shows on a laptop screen. */
 @media (min-width: 1060px) and (min-height: 520px) {
-  .main { max-width: 1160px; }
+  .queue-focus { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .queue-media::before { padding-top: 52%; }
   .queue-next { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .queue-skel-row { grid-template-columns: repeat(4, 1fr); }
-  .links.is-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  .links.is-grid { grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); }
 }
 
 /* Wide rows: tags move up beside the title instead of taking a third line,
@@ -2155,7 +2232,7 @@ button:active { transition-duration: var(--dur-press); }
 
 /* Transparency-sensitive users get solid surfaces. */
 @media (prefers-reduced-transparency: reduce) {
-  .modal-backdrop, .bulk-bar, .tabbar, .nudge-banner, .links.is-grid .link-kebab, .links.is-grid .link-action-btn { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .modal-backdrop, .bulk-bar, .tabbar, .nudge-banner, .links.is-grid .link-kebab, .links.is-grid .link-action-btn { backdrop-filter: none; }
   .bulk-bar, .tabbar, .nudge-banner { background: var(--paper-raised); }
 }
 
