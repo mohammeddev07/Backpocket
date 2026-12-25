@@ -35,7 +35,7 @@ const { createFolder, createLink } = await import('../actions');
 const { addAutoRule, loadAutoRules } = await import('../data/rules');
 const { hideToast } = await import('../ui/toast');
 const { AiError } = await import('./client');
-const { initServerSort, limitMessage, requestSort, showLimit, sortWithOwnKey } = await import('./serverSort');
+const { initServerSort, limitMessage, requestSort, showLimit } = await import('./serverSort');
 const { initSortOnSave } = await import('./sortOnSave');
 
 const INBOX = 'inbox-id';
@@ -216,7 +216,8 @@ describe('when another tab switched the account, so the write is refused', () =>
     state.own = true;
     byokCall.mockResolvedValue(gemini({ folder_id: job.id }));
     const l = link();
-    await sortWithOwnKey([l]);
+    answer({ done: [], waiting: 1, limit: LIMIT });
+    await requestSort([l.id]);
     expect(store.link(l.id)!.folderId).toBe(job.id); // shown, but not stored
     state.ready = false;
     await save(link({ url: 'https://work.example/2' }));
@@ -314,24 +315,6 @@ describe('at the limit', () => {
     expect(messages()).toEqual([]);
   });
 
-  it('a tapped link goes before the rest of a backlog, which then continues', async () => {
-    state.own = true;
-    const [a, b, c] = [link(), link(), link()];
-    const order: string[] = [];
-    let resolved = -1;
-    byokCall.mockImplementation(async (_a, { input }) => { order.push(input.url); await wait(15); return gemini(); });
-    for (const l of [a, b, c]) state.saved!({ link: l, explicitFolder: false });
-    while (!order.length) await wait(2);
-    const tapped = link();
-    const result = await requestSort([tapped.id]);
-    resolved = order.length;
-    expect(result).toMatchObject({ done: [tapped.id], limit: null });
-    expect([order[1], resolved]).toEqual([tapped.url, 2]);
-    await vi.waitFor(() => { for (const l of [a, b, c]) expect(store.link(l.id)!.aiMeta?.source).toBe('byok'); });
-    expect(order).toHaveLength(4);
-    expect(messages()).toEqual([]);
-  });
-
   it('says nothing when this session has nothing waiting', async () => {
     await save(link({ folderId: createFolder('Job', '#fff', null).id, title: 'Mine' }), true);
     expect(messages()).toEqual([]);
@@ -367,45 +350,206 @@ it('an unexpected error counts as not asked, so no button stays on Sorting', asy
   broken.mockRestore();
 });
 
-describe('sortWithOwnKey', () => {
-  beforeEach(() => { state.own = true; });
+it('a storage error while checking a write says nothing and doesn\'t stop the sort', async () => {
+  const job = createFolder('Job', '#fff', null);
+  await addAutoRule('domain', 'work.example', job.id);
+  const l = link({ url: 'https://work.example/3' });
+  const broken = vi.spyOn(store.db, 'getMeta').mockRejectedValue(new Error('storage'));
+  await save(l);
+  broken.mockRestore();
+  expect(messages()).toEqual([]);
+  expect(sent()).toEqual([{ action: 'sort' }]);
+});
 
-  it('goes one at a time, at most 20, with one message for all moves', async () => {
+describe('sorting with the own key after a limit', () => {
+  /** What Gemini was asked to sort, in order. It answers one link at a time, when told to. */
+  let order: string[];
+  let replies: Array<{ resolve: (p?: object) => void; reject: (e: unknown) => void }>;
+  const name = (l: Link) => l.url;
+  const reply = async (p?: object) => { replies.shift()!.resolve(p); await wait(5); };
+  const meta = (l: Link) => store.link(l.id)!.aiMeta;
+  /** Saves a, b and c, with Gemini busy on c: the newest goes first. */
+  async function backlog(): Promise<Link[]> {
+    const links = [link(), link(), link()];
+    for (const l of links) state.saved!({ link: l, explicitFolder: false });
+    await vi.waitFor(() => expect(order).toHaveLength(1));
+    await wait(5);
+    expect(order).toEqual([name(links[2])]);
+    return links;
+  }
+
+  beforeEach(() => {
+    state.own = true;
+    order = [];
+    replies = [];
+    byokCall.mockImplementation((_action, { input }) => new Promise((resolve, reject) => {
+      order.push(input.url);
+      replies.push({ resolve: (p) => resolve(gemini(p)), reject });
+    }));
+    // As the real server: the jobs wait for the reset now, so a second look finds nothing due.
+    let asked = false;
+    fetchMock.mockImplementation(async (_url, init) => {
+      const limit = JSON.parse(init.body).ids || !asked ? { ...LIMIT, resetAt: new Date(Date.now() + 60_000).toISOString() } : null;
+      asked = true;
+      return new Response(JSON.stringify({ done: [], waiting: limit ? 1 : 0, limit }));
+    });
+  });
+
+  it('a link tapped meanwhile is next and answered at once, and the rest goes on', async () => {
+    const [a, b, c] = await backlog();
+    const tapped = link();
+    let result: unknown;
+    void requestSort([tapped.id]).then((r) => { result = r; });
+    await reply();
+    expect(order).toEqual([c, tapped].map(name));
+    expect(result).toBeUndefined();
+    await reply();
+    expect(result).toEqual({ done: [tapped.id], waiting: 0, limit: null });
+    await reply();
+    await reply();
+    expect(order).toEqual([c, tapped, b, a].map(name));
+    for (const l of [a, b, c, tapped]) expect(meta(l)).toMatchObject({ source: 'byok' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(messages()).toEqual([]);
+  });
+
+  it('a tap on the link being sorted waits for that result, and an Undo of it stays', async () => {
     const job = createFolder('Job', '#fff', null);
-    let open = 0;
-    byokCall.mockImplementation(async () => { expect(++open).toBe(1); await wait(); open--; return gemini({ folder_id: job.id }); });
-    const links = Array.from({ length: 22 }, () => link());
-    await expect(sortWithOwnKey(links)).resolves.toEqual({ handled: 20 });
-    expect(byokCall).toHaveBeenCalledTimes(20);
-    expect(messages()).toEqual(['Moved 20 saves to Job']);
+    const [a, b, c] = await backlog();
+    const tap1 = requestSort([c.id]);
+    await reply({ folder_id: job.id });
+    await expect(tap1).resolves.toMatchObject({ done: [c.id], limit: null });
+    expect(messages()).toEqual(['Moved to Job']);
+    tap('Undo');
+    await reply();
+    await reply();
+    expect(order).toEqual([c, b, a].map(name));
+    expect(store.link(c.id)).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'undone' } });
+  });
+
+  it('a waiting link that is tapped moves to the front and is sorted once', async () => {
+    const [a, b, c] = await backlog();
+    const both = Promise.all([requestSort([a.id]), requestSort([a.id])]);
+    for (let i = 0; i < 3; i++) await reply();
+    expect((await both).map((r) => r!.done)).toEqual([[a.id], [a.id]]);
+    expect(order).toEqual([c, a, b].map(name));
+  });
+
+  it('a waiting link that got a result or an Undo elsewhere is left alone', async () => {
+    const [a, b, c] = await backlog();
+    store.applyRemote('links', [sorted(b, INBOX, { outcome: 'undone' })]);
+    await reply();
+    await reply();
+    expect(order).toEqual([c, a].map(name));
+    expect(meta(b)).toMatchObject({ outcome: 'undone' });
+  });
+
+  it('a result that is overtaken by an Undo is dropped, and a tap after that Undo sorts again', async () => {
+    const [, , c] = await backlog();
+    store.applyRemote('links', [sorted(c, INBOX, { outcome: 'undone' })]);
+    const again = requestSort([c.id]);
+    await reply({ title: 'too late' });
+    expect(order).toEqual([c, c].map(name));
+    expect(meta(c)).toMatchObject({ outcome: 'undone' });
+    await reply();
+    await expect(again).resolves.toMatchObject({ done: [c.id] });
+    expect(meta(c)).toMatchObject({ source: 'byok' });
+    await reply();
+    await reply();
+  });
+
+  it('a deliberate re-sort of a sorted link still works', async () => {
+    const [a, b, c] = await backlog();
+    await reply();
+    const again = requestSort([c.id]);
+    for (let i = 0; i < 3; i++) await reply();
+    await expect(again).resolves.toMatchObject({ done: [c.id] });
+    expect(order).toEqual([c, b, c, a].map(name));
+  });
+
+  it('a save made meanwhile joins the end without another request', async () => {
+    const [a, b, c] = await backlog();
+    const late = link();
+    await save(late);
+    for (let i = 0; i < 4; i++) await reply();
+    expect(order).toEqual([c, b, a, late].map(name));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a tap made while the server is still being asked doesn\'t wait for the backlog either', async () => {
+    const real = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementationOnce(async (...args) => { await wait(20); return real(...args); });
+    const [a, b] = [link(), link()];
+    for (const l of [a, b]) state.saved!({ link: l, explicitFolder: false });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const tapped = link();
+    const result = requestSort([tapped.id]);
+    await vi.waitFor(() => expect(order).toHaveLength(1));
+    await reply();
+    await reply();
+    await expect(result).resolves.toMatchObject({ done: [tapped.id] });
+    await reply();
+    expect(order).toEqual([b, tapped, a].map(name));
+  });
+
+  it('once the limit has reset, a tap goes to the server, after the link being sorted', async () => {
+    const [, , c] = await backlog();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000);
+    const tapped = link();
+    fetchMock.mockImplementation(async (_url, init) => new Response(JSON.stringify({ done: JSON.parse(init.body).ids, waiting: 0, limit: null })));
+    const result = requestSort([c.id, tapped.id]);
+    await wait(5);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await reply();
+    await expect(result).resolves.toEqual({ done: [c.id, tapped.id], waiting: 0, limit: null });
+    clock.mockRestore();
+    expect(sent().at(-1)).toEqual({ action: 'sort', ids: [tapped.id] });
+    expect(order).toEqual([name(c)]);
+  });
+
+  it('when the key fails, a waiting tap asks the server and gets its message', async () => {
+    await backlog();
+    const tapped = link();
+    const result = requestSort([tapped.id]);
+    await wait(5);
+    state.own = false;
+    replies.shift()!.reject(new AiError('failed', 'down'));
+    expect((await result)!.limit).toMatchObject({ scope: 'you' });
+    expect(sent().at(-1)).toEqual({ action: 'sort', ids: [tapped.id] });
+    expect(messages()).toEqual([expect.stringMatching(/limit\. It resets at/)]);
+  });
+
+  it('stops when AI is switched off or the account changes', async () => {
+    for (const change of [() => { state.ready = false; }, () => { state.user = { id: 'bob' }; }]) {
+      order = [];
+      Object.assign(state, { ready: true, user: { id: 'ann' } });
+      const [a, b] = [link(), link()];
+      const result = requestSort([a.id, b.id]);
+      await vi.waitFor(() => expect(order).toHaveLength(1));
+      change();
+      await reply();
+      await expect(result).resolves.toBeNull();
+      expect(order).toHaveLength(1);
+      expect(meta(a)).toBeNull();
+    }
+    expect(messages()).toEqual([]);
+  });
+
+  it('sorts at most 20 saves, with one message for all moves', async () => {
+    const job = createFolder('Job', '#fff', null);
+    byokCall.mockImplementation(async (_a, { input }) => { order.push(input.url); return gemini({ folder_id: job.id }); });
+    for (const l of Array.from({ length: 22 }, () => link())) state.saved!({ link: l, explicitFolder: false });
+    await vi.waitFor(() => expect(messages()).toEqual(['Moved 20 saves to Job']));
+    expect(order).toHaveLength(20);
   });
 
   it('waits when the key is used too fast, then reads the link again', async () => {
     const l = link();
-    byokCall.mockImplementationOnce(async () => {
+    byokCall.mockReset().mockImplementationOnce(async () => {
       store.patch('links', l.id, { note: 'typed meanwhile' });
       throw new AiError('rate_limited', 'Slow down.', 0.01);
     }).mockResolvedValueOnce(gemini());
-    await expect(sortWithOwnKey([l])).resolves.toEqual({ handled: 1 });
+    await expect(requestSort([l.id])).resolves.toMatchObject({ done: [l.id] });
     expect(byokCall.mock.calls[1][1].input.note).toBe('typed meanwhile');
-  });
-
-  it('never moves a link that was undone, sorted or filed meanwhile', async () => {
-    const job = createFolder('Job', '#fff', null);
-    const l = link();
-    byokCall.mockImplementation(async () => {
-      store.applyRemote('links', [sorted(l, INBOX, { outcome: 'undone' })]);
-      return gemini({ folder_id: job.id });
-    });
-    await sortWithOwnKey([l]);
-    expect(store.link(l.id)).toMatchObject({ folderId: INBOX, aiMeta: { outcome: 'undone' } });
-  });
-
-  it('stops when AI is switched off or the account changes', async () => {
-    const [a, b] = [link(), link()];
-    byokCall.mockImplementation(async () => { state.ready = false; return gemini(); });
-    await expect(sortWithOwnKey([a, b])).resolves.toEqual({ handled: 0 });
-    expect(byokCall).toHaveBeenCalledTimes(1);
-    expect(store.link(a.id)!.aiMeta).toBeNull();
   });
 });

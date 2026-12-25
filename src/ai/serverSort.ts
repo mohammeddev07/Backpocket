@@ -32,23 +32,37 @@ const newSaves = new Set<string>();
 const needsSort = (l: Link) => !l.aiMeta && (!l.title || l.folderId === inboxId());
 
 // ---- Asking the server ----
+/** Tapped links, each with its result at that moment: a new one since then is the answer to the tap. */
+type Tapped = Map<string, Link['aiMeta'] | undefined>;
+type Answer = RunResult | null;
+/** In an object, so that the next request waits for the server only, and not for the own key. */
+interface Slot { answer: Answer | Promise<Answer> }
+
 let last: Promise<unknown> = Promise.resolve();
-let next: { tapped: Set<string>; result: Promise<RunResult | null> } | null = null;
+let next: { tapped: Tapped; result: Promise<Answer> } | null = null;
+
+/** Sorted, undone or deleted since `meta` was read. A pull can bring an equal copy, so not by identity. */
+function changed(id: string, meta: Link['aiMeta'] | undefined): boolean {
+  const l = store.link(id);
+  return !l || l.aiMeta?.at !== meta?.at || l.aiMeta?.outcome !== meta?.outcome;
+}
 
 /**
  * Asks the server to sort now, once this device's changes have synced. One
- * request runs at a time, and those made meanwhile share the next one. Without
+ * request runs at a time, and those made meanwhile share the next one. While the
+ * own key works through a backlog, they join that instead. Without
  * ids it works on whatever is waiting. Ids are only for links the person tapped
  * to sort: each costs one of their daily calls. null: it couldn't be asked.
  */
-export function requestSort(ids: string[] = []): Promise<RunResult | null> {
+export function requestSort(ids: string[] = []): Promise<Answer> {
   if (!aiReady()) return Promise.resolve(null);
   if (!next) {
-    const tapped = new Set<string>();
-    next = { tapped, result: last.then(() => { next = null; return run(tapped); }).catch(() => null) };
-    last = next.result;
+    const tapped: Tapped = new Map();
+    const slot = last.then(() => { next = null; return run(tapped); }).catch((): Slot => ({ answer: null }));
+    last = slot;
+    next = { tapped, result: slot.then((s) => s.answer) };
   }
-  for (const id of ids) next.tapped.add(id);
+  for (const id of ids) next.tapped.set(id, store.link(id)?.aiMeta);
   return next.result;
 }
 
@@ -60,22 +74,31 @@ export async function sortNewSave(id: string): Promise<void> {
   await requestSort();
 }
 
-async function run(tapped: Set<string>): Promise<RunResult | null> {
+async function run(tapped: Tapped): Promise<Slot> {
   const uid = currentUser()?.id;
   const allowed = () => aiReady() && currentUser()?.id === uid;
-  if (!allowed()) return null;
+  if (!allowed()) return { answer: null };
+  const out: RunResult = { done: [], waiting: 0, limit: null };
+  const active = backlog;
+  if (active && active.uid === uid) {
+    if (Date.now() < Date.parse(active.limit.resetAt)) return { answer: join(active, tapped, [...newSaves].reverse()) };
+    // The server sorts again. First let the link the own key is busy with finish.
+    active.stop = true;
+    await active.finished;
+    for (const [id, meta] of tapped) if (changed(id, meta)) { out.done.push(id); tapped.delete(id); }
+    if (out.done.length && !tapped.size) return { answer: out };
+  }
   await syncNow();
-  if (!allowed() || !serverCurrent(syncState())) return null;
+  if (!allowed() || !serverCurrent(syncState())) return { answer: null };
 
   const wanted = (id: string) => { const l = store.link(id); return !!l && (tapped.has(id) || needsSort(l)); };
   const unsent = new Set((await store.db.outboxAll()).filter((e) => e.kind === 'links').map((e) => e.id));
   // Newest first, so one save Gemini can't handle doesn't hold up later ones.
-  const all = [...new Set([...tapped, ...[...newSaves].reverse()])].filter(wanted);
+  const all = [...new Set([...tapped.keys(), ...[...newSaves].reverse()])].filter(wanted);
   const synced = all.filter((id) => !unsent.has(id));
-  if (all.length && !synced.length) return null;
+  if (all.length && !synced.length) return { answer: null };
 
   const ids = synced.filter((id) => tapped.has(id));
-  const out: RunResult = { done: [], waiting: 0, limit: null };
   let answered = false;
   for (let i = 0; (i === 0 || i < ids.length) && !out.limit; i += IDS_PER_CALL) {
     const batch = ids.slice(i, i + IDS_PER_CALL);
@@ -95,19 +118,24 @@ async function run(tapped: Set<string>): Promise<RunResult | null> {
       break;
     }
   }
-  if (!answered || !allowed()) return null;
+  if (!answered || !allowed()) return { answer: null };
 
   if (out.done.length) await syncNow(); // brings the results, which announces them
   // `done` leaves out saves that needed no sorting, but those can be duplicates too.
   void checkNewForDuplicates([...new Set([...out.done, ...newSaves])]);
-  if (out.limit) {
-    const waits = synced.filter((id) => !out.done.includes(id) && wanted(id));
-    const now = tapped.size ? waits.filter((id) => tapped.has(id)) : waits;
-    await atLimit(out, out.limit, now, !tapped.size);
-    // New saves get their turn after what was tapped.
-    if (!out.limit && now.length < waits.length) void requestSort();
+  const { limit } = out;
+  if (!limit) return { answer: out };
+
+  const waits = synced.filter((id) => !out.done.includes(id) && wanted(id));
+  const mine: Tapped = new Map([...tapped].filter(([id]) => waits.includes(id)));
+  if (!mine.size) out.limit = null; // whatever still waits isn't what the person tapped
+  if (!waits.length || !allowed()) return { answer: out };
+  if (!ownKeyReady()) {
+    showLimit({ ...limit, saving: !mine.size });
+    return { answer: out };
   }
-  return out;
+  const answer = sortWithOwnKey({ uid, limit }, mine, waits);
+  return { answer: mine.size ? answer.then((r) => r && { ...r, done: [...out.done, ...r.done], waiting: out.waiting }) : out };
 }
 
 /** What to say when requestSort gave null. */
@@ -115,43 +143,92 @@ export function sortFailedMessage(): string {
   return navigator.onLine ? 'Couldn\'t sort right now. Try again in a moment.' : 'You\'re offline. Try again when you\'re connected.';
 }
 
-// ---- The daily limit ----
-async function atLimit(out: RunResult, limit: AiLimit, ids: string[], saving: boolean): Promise<void> {
-  const left = ids.map((id) => store.link(id)).filter((l): l is Link => !!l).slice(0, MAX_OWN_KEY);
-  if (!left.length) { out.limit = null; return; } // whatever still waits isn't what the person just did
-  if (aiReady() && ownKeyReady()) {
-    const tapWaits = () => saving && !!next?.tapped.size;
-    const { handled, error } = await sortWithOwnKey(left, tapWaits);
-    out.done.push(...left.slice(0, handled).map((l) => l.id));
-    if (aiReady() && showKeyRejected(error)) return;
-    if (handled === left.length || tapWaits()) { out.limit = null; return; }
-  }
-  if (aiReady()) showLimit({ ...limit, saving });
+// ---- The daily limit: the person's own Gemini key ----
+interface Tap { tapped: Tapped; left: Set<string>; resolve: (r: Answer | Promise<Answer>) => void }
+/** What the own key is working through, one link at a time. Taps join it at the front, new saves at the end. */
+interface Backlog {
+  uid: string | undefined;
+  limit: AiLimit;
+  jobs: Array<{ id: string; meta: Link['aiMeta'] | undefined }>;
+  current?: string;
+  /** How many more saves it takes. */
+  room: number;
+  taps: Tap[];
+  stop: boolean;
+  finished: Promise<void>;
+}
+let backlog: Backlog | null = null;
+
+/** Only for after the server reported a limit. Answers once the tapped links are done; the saves go on after that. */
+function sortWithOwnKey(from: Pick<Backlog, 'uid' | 'limit'>, tapped: Tapped, saves: string[]): Promise<Answer> {
+  const b: Backlog = { ...from, jobs: [], room: MAX_OWN_KEY, taps: [], stop: false, finished: Promise.resolve() };
+  const answer = join(b, tapped, saves);
+  backlog = b;
+  b.finished = work(b, b.taps[0]);
+  return answer;
 }
 
-/**
- * Sorts with the person's own Gemini key, one link at a time, and stops at the
- * first failure or once `stop` says so. Only for after the server reported a
- * limit. `handled`: how many links it got through, from the start of the list.
- */
-export async function sortWithOwnKey(links: Link[], stop = () => false): Promise<{ handled: number; error?: unknown }> {
-  const uid = currentUser()?.id;
-  const moved: string[] = [];
-  let handled = 0;
+function join(b: Backlog, tapped: Tapped, saves: string[]): Promise<Answer> {
+  // Also the link that is being sorted right now: its result removes it again.
+  b.jobs = [...[...tapped].map(([id, meta]) => ({ id, meta })), ...b.jobs.filter((j) => !tapped.has(j.id))];
+  const known = new Set([b.current, ...b.jobs.map((j) => j.id)]);
+  for (const id of saves) {
+    const l = store.link(id);
+    if (!b.room || !l || !needsSort(l) || known.has(id)) continue;
+    b.jobs.push({ id, meta: l.aiMeta });
+    b.room--;
+  }
+  if (!tapped.size) return Promise.resolve({ done: [], waiting: 0, limit: null });
+  return new Promise((resolve) => { b.taps.push({ tapped, left: new Set(tapped.keys()), resolve }); });
+}
+
+/** Runs until the list is empty or the first failure. `first`: the tap that already asked the server. */
+async function work(b: Backlog, first: Tap | undefined): Promise<void> {
+  const allowed = () => aiReady() && currentUser()?.id === b.uid;
+  const moved = new Set<string>();
+  const announce = (ids: Iterable<string>) => announceMoved([...ids].filter((id) => moved.delete(id)));
+  const done = (t: Tap) => [...t.tapped.keys()].filter((id) => !t.left.has(id));
+  /** Answers every tap whose links are all done. */
+  const settle = async (sorted?: string) => {
+    for (const t of [...b.taps]) {
+      for (const id of t.left) if (id === sorted || changed(id, t.tapped.get(id))) t.left.delete(id);
+      if (t.left.size) continue;
+      b.taps = b.taps.filter((x) => x !== t);
+      await announce(t.tapped.keys());
+      t.resolve({ done: done(t), waiting: 0, limit: null });
+    }
+  };
+
   let error: unknown;
   try {
-    for (const { id } of links.slice(0, MAX_OWN_KEY)) {
-      if (stop()) break;
-      const before = store.link(id)?.aiMeta;
-      const answer = await classify(id);
-      if (!aiReady() || currentUser()?.id !== uid) break;
+    let sorted: string | undefined;
+    while (allowed()) {
+      await settle(sorted);
+      sorted = undefined;
+      const job = b.stop ? undefined : b.jobs.shift();
+      if (!job) break;
+      if (changed(job.id, job.meta)) continue;
+      b.current = job.id;
+      const answer = await classify(job.id);
+      b.current = undefined;
       // Another result, or an Undo, arrived meanwhile: leave the link alone.
-      if (answer && store.link(id)?.aiMeta === before && applyResult(id, answer.result, answer.model) === 'moved') moved.push(id);
-      handled++;
+      if (!allowed() || !answer || changed(job.id, job.meta)) continue;
+      if (applyResult(job.id, answer.result, answer.model) === 'moved') moved.add(job.id);
+      b.jobs = b.jobs.filter((j) => j.id !== job.id);
+      sorted = job.id;
     }
   } catch (e) { error = e; }
-  await announceMoved(moved);
-  return { handled, error };
+  if (backlog === b) backlog = null;
+
+  await announce([...moved]);
+  if (!allowed()) { for (const t of b.taps) t.resolve(null); return; }
+  const rejected = showKeyRejected(error);
+  const joined = b.taps.filter((t) => t !== first || !error);
+  const failed = b.taps.find((t) => !joined.includes(t));
+  // Taps that joined haven't asked the server yet, and get its answer or its message.
+  for (const t of joined) t.resolve(requestSort([...t.left]).then((r) => r && { ...r, done: [...done(t), ...r.done] }));
+  failed?.resolve({ done: done(failed), waiting: 0, limit: b.limit });
+  if (error && !rejected && !joined.length) showLimit({ ...b.limit, saving: !failed });
 }
 
 async function classify(id: string) {
