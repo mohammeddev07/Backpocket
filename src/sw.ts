@@ -7,6 +7,7 @@
 // v1 worker had, so existing registrations update in place. The plugin only
 // fills in self.__WB_MANIFEST with the build's files; no Workbox runtime.
 
+import { appPage } from './appPage';
 import {
   NUDGE_GAP_MS, NUDGE_HISTORY_KEY, NUDGE_META_KEY, NUDGE_NEXT_KEY, NUDGE_SYNC_TAG, nudgeCopy, nudgeNotification, pickForgotten, pushNudgeHistory,
   recentlyNudged, usablePrepared, type NudgeHistoryEntry, type PreparedNudge,
@@ -153,20 +154,23 @@ self.addEventListener('fetch', (event) => {
   };
 
   // The page and the manifest are network-first, with the cache only as the
-  // offline fallback. Serving them cache-first meant the first visit after a
+  // fallback: offline, or for the page also when the network takes too long. Serving them cache-first meant the first visit after a
   // deploy got the previous release's page - and its manifest - so installing
   // right then produced an app without the new share_target.
-  if (req.mode === 'navigate' || url.pathname.endsWith('.webmanifest')) {
-    const htmlFallback = req.mode === 'navigate' && !url.pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(url.pathname)
+  if (url.pathname.endsWith('.webmanifest')) {
+    event.respondWith(fetch(req).then(putInCache).catch(async () => (await caches.match(cacheKey)) ?? Response.error()));
+    return;
+  }
+  if (req.mode === 'navigate') {
+    const htmlFallback = !url.pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(url.pathname)
       ? url.origin + url.pathname + '.html'
       : null;
     event.respondWith(
-      fetch(req)
-        .then(putInCache)
-        .catch(() => caches.match(cacheKey)
-          .then((cached) => cached || (htmlFallback ? caches.match(htmlFallback) : undefined))
-          .then((cached) => cached || caches.match('./index.html'))
-          .then((r) => r || Response.error())),
+      appPage(
+        fetch(req),
+        async () => (await caches.match(cacheKey)) ?? (htmlFallback ? caches.match(htmlFallback) : undefined),
+        putInCache,
+      ).then(async (page) => (page.type === 'error' && await caches.match('./index.html')) || page),
     );
     return;
   }

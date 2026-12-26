@@ -164,12 +164,13 @@ function initLogoEgg(): void {
 const splash = document.getElementById('splash');
 splash?.addEventListener('animationend', (e) => { if (e.target === splash) splash.remove(); });
 
-void boot();
+const booted = boot();
 
 // Registers the offline app-shell worker. Only in production builds (Vite's
 // dev server has no sw.js) and only in secure contexts, where it's available.
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
+  // Not on the window's load event: a font or thumbnail that never answers holds that up.
+  void booted.finally(() => {
     navigator.serviceWorker.register(import.meta.env.BASE_URL + 'sw.js').catch(() => {});
   });
 }

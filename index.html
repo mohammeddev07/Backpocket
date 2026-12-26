@@ -101,7 +101,8 @@
 <meta name="apple-mobile-web-app-title" content="Backpocket">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" crossorigin="anonymous" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap">
+<!-- media="print" keeps a slow font server from holding up the app; the font is applied once it arrives. -->
+<link rel="stylesheet" crossorigin="anonymous" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap">
 <script>
   // Apply the saved theme before first paint (the app bundle loads deferred).
   try {
