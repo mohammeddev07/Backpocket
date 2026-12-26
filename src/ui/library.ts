@@ -170,7 +170,7 @@ function renderFolders(): void {
   const kids = childrenOf(folders, parentId).filter((f) => !f.isSystem);
   // Library always offers "New folder"; a folder only shows its grid when it has subfolders.
   section.hidden = !browsing || !(view.mode === 'all' || (inUserFolder && kids.length));
-  const hasLinks = !!byId('linksList').querySelector('.link-item');
+  const hasLinks = !!byId('linksList').querySelector('.link-item, .link-waiting');
   linksHeading.hidden = section.hidden || !hasLinks;
   if (section.hidden) return;
   byId('folderSectionTitle').textContent = inUserFolder ? 'Folders' : 'My folders';

@@ -17,6 +17,7 @@ import { aiMode, aiReady } from '../ai/access';
 import { askSemantic } from '../ai/semantic';
 import { aiLabel, requireAi } from './aiUi';
 import { openLinkEditor, setEditorDeleteHandler } from './linkEditor';
+import { LongList } from './longList';
 import { openMenu, type MenuItem } from './menu';
 import { cancelDecode, collapseAndRemove, computeVelocityTilt, decodeHeadline } from './interactions';
 import { replay } from './motion';
@@ -619,6 +620,8 @@ function renderHeader(folders: Folder[]): void {
   for (const extra of headerExtras) extra(actions);
 }
 
+let rows: LongList;
+
 function render(): void {
   const folders = store.liveFolders();
   renderHeader(folders);
@@ -659,6 +662,7 @@ function render(): void {
     : plural(inView.length, 'saved link');
 
   const listEl = byId('linksList');
+  rows.clear();
   // The <ul> only holds <li> rows; a takeover view or an empty state isn't a list.
   listEl.removeAttribute('role');
   if (listOverrides.some((fn) => fn(listEl))) { listEl.setAttribute('role', 'none'); byId('listToolbar').hidden = true; byId('resultCount').hidden = true; updateBulkBar(); runRenderHooks(); return; }
@@ -724,22 +728,24 @@ function render(): void {
   // Rows already on screen don't replay the entrance animation, so typing in
   // search doesn't make the whole list flash. New rows stagger in, capped.
   let entering = 0;
-  const frag = document.createDocumentFragment();
-  for (const link of links) {
+  let settled = false;
+  view.shownLinkIds = new Set(links.map((l) => l.id));
+  rows.show(links.map((l) => l.id), String(showFolder) + view.selectMode, (i) => {
+    const link = links[i];
     const row = buildLinkRow(link, { showFolder, folders });
     if (link.id === view.justSavedId) {
       row.classList.add('is-just-saved');
-    } else if (previouslyShown.has(link.id)) {
+    } else if (settled || previouslyShown.has(link.id)) {
       row.style.animation = 'none';
     } else {
       row.style.animationDelay = (Math.min(entering++, 6) * 0.022) + 's';
     }
-    view.shownLinkIds.add(link.id);
-    frag.appendChild(row);
-  }
-  listEl.appendChild(frag);
+    return row;
+  });
   updateBulkBar();
-  runRenderHooks();
+  runRenderHooks(); // these set the layout, and what is above the list
+  rows.fill();
+  settled = true;
 }
 
 function runRenderHooks(): void {
@@ -749,6 +755,7 @@ function runRenderHooks(): void {
 }
 
 export function initList(): void {
+  rows = new LongList(byId('linksList'));
   setRenderer('main', render);
   setResultCounter(() => visibleLinks().length);
   setEditorDeleteHandler(deleteLinksWithUndo);
