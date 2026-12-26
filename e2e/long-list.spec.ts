@@ -16,9 +16,9 @@ test.beforeEach(async ({ page }) => {
     tx.objectStore('folders').clear();
     tx.objectStore('folders').put({ ...base, id: 'inbox', parentId: null, name: 'Inbox', color: '#c9cdd6', isSystem: true, position: 0 });
     for (let i = 0; i < count; i++) {
-      tx.objectStore('links').put({ // cards of different heights
+      tx.objectStore('links').put({ // cards of different heights, but not at the top: those are no guide to the rest
         ...base, id: 'l' + i, folderId: 'inbox', url: 'https://example.com/' + i, platform: 'Link', title: 'Save ' + i, titleSource: 'user',
-        note: i % 3 ? null : 'A note that makes this card taller '.repeat(1 + (i % 4)), sharedText: null, thumbnailUrl: null,
+        note: i < 60 || i % 3 ? null : 'A note that makes this card taller '.repeat(1 + (i % 4)), sharedText: null, thumbnailUrl: null,
         tags: i % 5 ? [] : ['tag'], status: 'unread', openedAt: null, aiMeta: null, createdAt: now - i * 1000,
       });
     }
@@ -104,4 +104,17 @@ test('Tab goes on from save to save past what was drawn at first', async ({ page
     await page.keyboard.press('Tab');
     return page.evaluate(() => document.activeElement?.textContent);
   }, { intervals: [30] }).toBe(next);
+});
+
+test('turning Select on and off far down keeps the place', async ({ page }) => {
+  for (let part = 0; part < 0.6; part += 0.01) { await scrollTo(page, part); await blanks(page); }
+  const before = await spot(page);
+  for (const select of [true, false]) {
+    await page.evaluate(() => document.getElementById('selectToggleBtn')!.click());
+    await expect(page.locator('#linksList .select-checkbox').first()).toBeAttached({ attached: select });
+    expect(await blanks(page)).toBe(0);
+    const after = await spot(page);
+    expect(after.title).toBe(before.title);
+    expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(2);
+  }
 });

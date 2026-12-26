@@ -110,3 +110,23 @@ test('a reload with a dialog open drops the dialog, and Back still changes the s
   await page.goBack();
   await onQueue(page);
 });
+
+test('Back does not bring back a search once the saves were removed from this device', async ({ page }) => {
+  const wipe = () => page.evaluate(async () => {
+    const load = (file: string) => import(/* @vite-ignore */ '/Backpocket/src/data/' + file);
+    const [{ store }, { freshInboxSnapshot }] = await Promise.all([load('store.ts'), load('migrate.ts')]);
+    await store.replaceAll(freshInboxSnapshot(), null);
+  });
+  await page.locator('#searchInput').fill('private words');
+  await nav(page, 'Revisit').click();
+  await page.locator('#searchInput').fill('more private words');
+  await wipe();
+  await expect(page.locator('#searchInput')).toHaveValue('');
+  await nav(page, 'Daily Queue').click();
+  for (const screen of ['Revisit', 'Library']) {
+    await page.goBack();
+    await expect(title(page)).toHaveText(screen);
+    await expect(page.locator('#searchInput')).toHaveValue('');
+  }
+  expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain('private');
+});

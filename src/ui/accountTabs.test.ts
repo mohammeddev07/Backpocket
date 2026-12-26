@@ -593,7 +593,7 @@ async function deleteAnn(last: 'confirmOkBtn' | 'confirmCancelBtn') {
 it('deleting the account, when the saves cannot be cleared, says so, and the next person is never offered them', async () => {
   const app = await annsDevice();
   failWipe(app);
-  await deleteAnn('confirmCancelBtn');
+  await deleteAnn('confirmOkBtn');
   await vi.waitFor(() => expect(toasts.some((t) => t.includes('still on this device'))).toBe(true));
   expect(toasts).not.toContain('Account deleted');
   expect(auth.user).toBeNull();
@@ -604,7 +604,7 @@ it('deleting the account, when the saves cannot be cleared, says so, and the nex
 
 it('deleting the account and keeping a copy leaves the saves here for no account, or says what went wrong', async () => {
   let app = await annsDevice();
-  await deleteAnn('confirmOkBtn');
+  await deleteAnn('confirmCancelBtn');
   await vi.waitFor(() => expect(toasts).toContain('Account deleted'));
   expect(await other.getMeta('linkedUserId')).toBeNull();
   expect(await stored()).toEqual(['ann-link']);
@@ -617,7 +617,7 @@ it('deleting the account and keeping a copy leaves the saves here for no account
     if (key === 'linkedUserId') throw new DOMException('full', 'QuotaExceededError');
     return setMeta(key, value);
   });
-  await deleteAnn('confirmOkBtn');
+  await deleteAnn('confirmCancelBtn');
   await vi.waitFor(() => expect(toasts.some((t) => t.includes('Backup & import'))).toBe(true));
   expect(toasts).not.toContain('Account deleted');
   expect(auth.user).toBeNull();

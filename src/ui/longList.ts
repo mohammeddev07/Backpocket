@@ -39,13 +39,15 @@ export class LongList {
 
   /** Puts in the rows, all empty. Call `fill` once the rest of the page is in place. `kind`: rows that look alike. */
   show(ids: string[], kind: string, build: (index: number) => HTMLElement): void {
+    const before = this.kind;
     this.clear();
     Object.assign(this, { ids, kind, build });
-    const known = this.heights.get(kind);
+    // A row that looks a little different is still a far better guess than the average, so Select keeps the place.
+    const known = [this.heights.get(kind), this.heights.get(before), ...this.heights.values()];
     this.items = ids.map((id, i) => {
       const li = document.createElement('li');
       li.className = 'link-waiting';
-      li.style.height = known?.get(id) ?? '';
+      li.style.height = known.find((h) => h?.has(id))?.get(id) ?? '';
       this.empty.add(i);
       return li;
     });

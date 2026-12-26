@@ -15,7 +15,7 @@ import { closeModal, onModalClose, openModal } from './modal';
 import { checkNote, clearNoteError } from './noteField';
 import { createTagInput, type TagInput } from './tagInput';
 import { showToast } from './toast';
-import { view } from './view';
+import { endEditing, view } from './view';
 
 // Edit a saved link: title, note, tags, folder and done status.
 
@@ -103,7 +103,7 @@ export function initLinkEditor(): void {
   tagInput = createTagInput(byId('editTags'), {
     placeholder: 'Add tags…', label: 'Tags', suggestions: () => allTags(store.liveLinks()),
   });
-  onModalClose(modal, () => { editingId = null; view.editing = false; });
+  onModalClose(modal, () => { editingId = null; endEditing(); });
   byId('editCancelBtn').onclick = () => closeModal(modal);
   byId('editSaveBtn').onclick = save;
   byId('editTitle').addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') save(); });

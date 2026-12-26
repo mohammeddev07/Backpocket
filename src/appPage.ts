@@ -19,3 +19,11 @@ export async function appPage(network: Promise<Response>, stored: () => Promise<
   if (page?.ok && !kept) store(page.clone());
   return page ?? Response.error();
 }
+
+/**
+ * Browsers refuse a stored answer that came through a redirect when it is for a page, and Cloudflare Pages
+ * redirects /index.html to / and /iphone.html to /iphone.
+ */
+export function plainPage(page: Response): Response {
+  return page.redirected ? new Response(page.body, page) : page;
+}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { appPage, PAGE_WAIT_MS } from './appPage';
+import { appPage, PAGE_WAIT_MS, plainPage } from './appPage';
 
 const page = (text: string) => new Response(text);
 const after = <T>(ms: number, value: T) => new Promise<T>((r) => { setTimeout(() => r(value), ms); });
@@ -43,4 +43,14 @@ it('stores a page only when none is stored', async () => {
   expect(store).toHaveBeenCalledTimes(1);
   await serve(after(5, new Response('broken', { status: 500 })));
   expect(store).toHaveBeenCalledTimes(1);
+});
+
+// Cloudflare Pages answers /index.html with a redirect to /. Browsers refuse such a stored answer for a page.
+it('serves a stored page that came through a redirect as a plain one', async () => {
+  const stored = new Response('stored', { headers: { 'content-type': 'text/html' } });
+  Object.defineProperty(stored, 'redirected', { value: true });
+  const served = plainPage(stored);
+  expect(served.redirected).toBe(false);
+  expect(served.headers.get('content-type')).toBe('text/html');
+  expect(await served.text()).toBe('stored');
 });

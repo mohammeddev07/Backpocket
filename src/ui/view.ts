@@ -72,15 +72,24 @@ export function renderMain(): void { renderers.main(); }
 export function renderAll(): void { renderers.nav(); renderers.main(); renderers.saveTarget(); }
 
 let scheduled = false;
+/** A change came in while `editing`, so the list on screen is old. */
+let skipped = false;
 /** Batches re-renders triggered by store changes into one per microtask. */
 export function scheduleRender(): void {
   if (scheduled) return;
   scheduled = true;
   queueMicrotask(() => {
     scheduled = false;
-    if (view.editing) { renderers.nav(); return; }
+    if (view.editing) { skipped = true; renderers.nav(); return; }
+    skipped = false;
     renderAll();
   });
+}
+
+/** The edit is over: shows what changed meanwhile. */
+export function endEditing(): void {
+  view.editing = false;
+  if (skipped) scheduleRender();
 }
 
 let navigateHook: () => void = () => {};

@@ -96,3 +96,16 @@ test('the Daily Queue shows an order changed in the other tab', async ({ page: f
   const moved = await order(first);
   await expect.poll(() => order(second)).toEqual(moved);
 });
+
+test('a change made while an edit was open shows after Cancel', async ({ page: first }) => {
+  const second = await twoTabs(first);
+  await library(first);
+  await library(second);
+  await choose(first, 'One', 'Edit…');
+  await expect(first.locator('#linkModal')).toHaveClass(/show/);
+  await choose(second, 'Two', 'Mark as done');
+  await expect(card(second, 'Two').getByText('Done', { exact: true })).toBeAttached();
+  await first.waitForTimeout(300); // for it to arrive while the form is open
+  await first.locator('#editCancelBtn').click();
+  await expect(card(first, 'Two').getByText('Done', { exact: true })).toBeAttached();
+});
