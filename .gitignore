@@ -42,6 +42,9 @@ npm-debug.log*
 # Deno lockfiles from local type-checks
 deno.lock
 
+# The one-off checklist for the UX work, kept on this computer only
+acceptance/
+
 # Playwright output
 test-results/
 playwright-report/
