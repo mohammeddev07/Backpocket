@@ -27,6 +27,7 @@ import { initIosHelp } from './ui/iosHelp';
 import { initRecap } from './ui/recap';
 import { initReminders, maybeNudge } from './ui/reminders';
 import { initInstall, initSettings, initTheme } from './ui/settings';
+import { startHistory } from './ui/history';
 import { initNav } from './ui/nav';
 import { showToast } from './ui/toast';
 import { go, onNavigate, renderAll, scheduleRender, view } from './ui/view';
@@ -86,7 +87,7 @@ async function boot(): Promise<void> {
   initLogoEgg();
   document.getElementById('overviewSaveBtn')?.addEventListener('click', () => openSaveSheet());
 
-  go('queue');
+  startHistory();
   renderAll();
   if (shared) applySharedPayload(shared);
   if (warning) showToast(warning, false, undefined, 6000);
