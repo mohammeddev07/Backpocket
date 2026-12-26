@@ -157,12 +157,16 @@ export function initTheme(): void {
   prefersDark().addEventListener('change', () => {
     if (store.settings.theme === null) applyTheme(resolveTheme('system'));
   });
+  // Changed in another tab.
+  store.subscribe((c) => {
+    if (!c.remote || (c.kind !== 'settings' && c.kind !== 'all')) return;
+    applyTheme(resolveTheme(currentThemePref()));
+    renderThemePicker();
+  });
 }
 
 // ---- Settings page ----
-// A full-screen page with its own history entry, so the phone's back gesture
-// (and the browser's Back) closes it like any other screen.
-let pushedEntry = false;
+// A full-screen page, opened and closed like a dialog.
 export function openSettings(): void {
   const page = byId('settingsModal');
   if (page.classList.contains('show')) return;
@@ -170,8 +174,6 @@ export function openSettings(): void {
   renderLayoutPicker();
   openModal(page);
   renderStats(true);
-  history.pushState({ bpSettings: true }, '');
-  pushedEntry = true;
   renderNav();
 }
 
@@ -181,13 +183,7 @@ export function initSettings(): void {
   byId('tabSettings').onclick = openSettings;
   wideScreen().addEventListener('change', renderLayoutPicker);
   byId('closeSettingsBtn').onclick = () => closeModal(settingsModal);
-  // A reload while Settings was open keeps that entry's state; it's not ours any more.
-  if (history.state?.bpSettings) history.replaceState(null, '');
-  onModalClose(settingsModal, () => {
-    renderNav();
-    if (pushedEntry) { pushedEntry = false; history.back(); }
-  });
-  window.addEventListener('popstate', () => { pushedEntry = false; closeModal(settingsModal); });
+  onModalClose(settingsModal, renderNav);
   // Rows that open another dialog (Backup & import) step out of Settings first.
   settingsModal.addEventListener('click', (e) => {
     if ((e.target as Element).closest('[data-leaves-settings]')) closeModal(settingsModal);
@@ -206,6 +202,7 @@ export function initSettings(): void {
   renderStats();
   renderLayoutPicker();
   store.subscribe(() => {
+    toggle.checked = !store.settings.localIconsOnly;
     if (!settingsModal.classList.contains('show')) return;
     renderStats();
     renderLayoutPicker();

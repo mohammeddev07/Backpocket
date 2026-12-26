@@ -1003,7 +1003,7 @@ describe('two tabs on one account', () => {
 
   it('an entry the other tab rewrites during the push stays, and goes up next', async () => {
     const [mine] = store.write('links', [link({ id: 'b-during', title: 'first' })]);
-    let written: Promise<void> | undefined;
+    let written: Promise<unknown> | undefined;
     server.onUpsert = () => { written = inTabB('links', { ...mine!, title: 'second', updatedAt: mine!.updatedAt + 5 }); };
     await syncNow();
     await written;
@@ -1034,7 +1034,7 @@ describe('two tabs on one account', () => {
     await syncNow();
     await syncNow();
     server.write('links', toServer('links', { ...mine!, title: 'phone', updatedAt: mine!.updatedAt + 2000 }, USER) as Row);
-    let written: Promise<void> | undefined;
+    let written: Promise<unknown> | undefined;
     server.onRpc = () => { written = inTabB('links', { ...mine!, title: 'Edited in B', updatedAt: mine!.updatedAt + 5000 }); };
     await syncNow();
     await written;

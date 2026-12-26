@@ -16,10 +16,11 @@ vi.mock('../config', async (original) => ({ ...(await original<object>()), CLOUD
 vi.mock('../cloud/auth', () => ({
   currentUser: () => auth.user, initAuth: async () => auth.user, oauthCallbackInfo: () => ({ isCallback: false }),
   onAuthChange: (fn: (u: unknown) => unknown) => { auth.tell = fn; },
-  signOut: async () => { auth.user = null; auth.tell(null); },
+  signOut: async () => { auth.user = null; auth.tell(null); }, accessToken: async () => 'token',
 }));
 vi.mock('../cloud/supabase', () => ({
   hasStoredSession: () => false,
+  functionUrl: (name: string) => 'https://cloud.example/' + name,
   getSupabase: async () => ({ from: () => ({ select: () => ({ eq: () => ({
     maybeSingle: async () => (net.down ? { data: null, error: {} } : { data: { ai_enabled: true, weekly_sort: true }, error: null }),
   }) }) }) }),
@@ -47,6 +48,7 @@ const access = await import('../ai/access');
 const { setByokKey } = await import('../ai/byok');
 const { initAccount, onAccountChange, onAccountConnected, uploadSaves } = await import('./account');
 const { byId } = await import('./dom');
+const { closeModal } = await import('./modal');
 
 const connected = vi.fn();
 const ready = () => access.aiReady() || access.ownKeyReady();
@@ -150,4 +152,34 @@ it('a tab still showing old saves reloads them when another tab switched the acc
   await vi.waitFor(() => expect(ready()).toBe(true));
   expect(store.liveLinks()).toHaveLength(0);
   expect(go).not.toHaveBeenCalled();
+});
+
+// The cloud copy is gone by then, so this device holds the only one.
+it('after deleting the account, only the clear button removes the saves here', async () => {
+  vi.stubGlobal('fetch', async () => new Response('{}'));
+  const title = () => byId('confirmModal').classList.contains('show') && byId('confirmTitle').textContent;
+  const button = (label: string) => [...byId('confirmModal').querySelectorAll('button')].find((b) => b.textContent === label)!;
+  const deleteAccount = async () => {
+    signIn(ann);
+    await vi.waitFor(() => expect(store.owner).toBe('ann'));
+    save();
+    [...byId('settingsAccountActions').querySelectorAll('button')].find((b) => b.textContent!.startsWith('Delete my account'))!.click();
+    await vi.waitFor(() => expect(title()).toBe('Delete your Backpocket account?'));
+    button('Continue').click();
+    await vi.waitFor(() => expect(title()).toBe('Final check'));
+    button('Delete account permanently').click();
+    await vi.waitFor(() => expect(title()).toBe('Account deleted'));
+  };
+
+  await deleteAccount();
+  closeModal(byId('confirmModal')); // Back, Escape or a tap outside
+  await vi.waitFor(() => expect(store.owner).toBeNull());
+  await wait(20);
+  expect(store.liveLinks()).toHaveLength(1);
+
+  await store.replaceAll(freshInboxSnapshot(1, 'inbox'), null);
+  await deleteAccount();
+  button('Clear this device').click();
+  await vi.waitFor(() => expect(store.liveLinks()).toHaveLength(0));
+  vi.unstubAllGlobals();
 });

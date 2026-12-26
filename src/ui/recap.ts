@@ -139,4 +139,5 @@ function render(): void {
 export function initRecap(): void {
   addRenderHook(render);
   setTimeout(() => void checkRecap(), 4000);
+  store.onMeta(RECAP_META_KEY, () => void store.db.getMeta<StoredRecap>(RECAP_META_KEY).then((r) => { recap = r ?? null; render(); }).catch(() => {}));
 }
