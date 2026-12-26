@@ -1,6 +1,7 @@
 import { createFolder, deleteFolderTree, inboxId, moveFolder, moveLinks, restoreFolderTree, updateFolder } from '../actions';
 import { FOLDER_COLORS as COLORS } from '../data/migrate';
 import { store } from '../data/store';
+import type { Folder } from '../data/types';
 import { descendantIds } from '../data/tree';
 import { confirmDialog } from './confirmDialog';
 import { byId, plural, svgIcon } from './dom';
@@ -13,6 +14,8 @@ import { go, view } from './view';
 const COLOR_NAMES = ['Emerald', 'Blue', 'Violet', 'Red', 'Amber', 'Slate'];
 
 let editingFolderId: string | null = null;
+/** The folder as the form was filled: a field nobody touched must not undo another tab's change. */
+let opened: Folder | undefined;
 let selectedColor = COLORS[0];
 let parentId: string | null = null;
 let onCreated: ((id: string | undefined) => void) | null = null;
@@ -59,6 +62,7 @@ export function openFolderModal(folderId?: string, opts: {
 } = {}): void {
   editingFolderId = folderId || null;
   const f = editingFolderId ? store.folder(editingFolderId) : undefined;
+  opened = f;
   const isSystem = !!f?.isSystem;
   byId('folderModalTitle').textContent = f ? 'Edit folder' : 'New folder';
   byId('createFolderBtn').textContent = f ? 'Save changes' : 'Create';
@@ -94,9 +98,14 @@ function submitFolderModal(): void {
   if (!name) { showNameError('Give your folder a name.'); return; }
   clearNameError();
   if (editingFolderId) {
-    updateFolder(editingFolderId, { name, color: selectedColor, parentId });
+    const kept = !!store.folder(editingFolderId);
+    updateFolder(editingFolderId, {
+      ...(name !== opened?.name && { name }),
+      ...(selectedColor !== (opened?.color || COLORS[0]) && { color: selectedColor }),
+      ...(parentId !== opened?.parentId && { parentId }),
+    });
     closeModal(byId('folderModal'));
-    showToast('Folder updated', true);
+    showToast(kept ? 'Folder updated' : 'This folder was deleted, so your changes were not kept', kept);
     return;
   }
   const created = createFolder(name, selectedColor, parentId);

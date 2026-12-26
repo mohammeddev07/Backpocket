@@ -157,6 +157,12 @@ export function initTheme(): void {
   prefersDark().addEventListener('change', () => {
     if (store.settings.theme === null) applyTheme(resolveTheme('system'));
   });
+  // Changed in another tab.
+  store.subscribe((c) => {
+    if (!c.remote || (c.kind !== 'settings' && c.kind !== 'all')) return;
+    applyTheme(resolveTheme(currentThemePref()));
+    renderThemePicker();
+  });
 }
 
 // ---- Settings page ----
@@ -206,6 +212,7 @@ export function initSettings(): void {
   renderStats();
   renderLayoutPicker();
   store.subscribe(() => {
+    toggle.checked = !store.settings.localIconsOnly;
     if (!settingsModal.classList.contains('show')) return;
     renderStats();
     renderLayoutPicker();

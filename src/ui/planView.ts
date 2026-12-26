@@ -200,6 +200,8 @@ function skeleton(): HTMLElement {
 
 function renderPlan(listEl: HTMLElement, folder: Folder): void {
   const prevSkeleton = listEl.querySelector<HTMLElement>('.plan-skeleton');
+  const before = listEl.querySelector<HTMLInputElement>('.plan-add-step input');
+  const typing = before && before === document.activeElement;
   listEl.replaceChildren();
   if (generating.has(folder.id)) { listEl.appendChild(skeleton()); return; }
   const plan = currentPlan(folder.id);
@@ -347,6 +349,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
   addInput.setAttribute('aria-label', 'Add a step');
   addInput.autocomplete = 'off';
   addInput.maxLength = 300;
+  addInput.dataset.plan = plan.id;
   const addBtn = document.createElement('button');
   addBtn.type = 'submit';
   addBtn.className = 'btn-ghost';
@@ -392,6 +395,14 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
 
   section.append(headCard, ol, addForm, actions);
   listEl.appendChild(section);
+  // Another tab or sync can redraw this while someone types.
+  if (before?.dataset.plan === plan.id) {
+    addInput.value = before.value;
+    if (typing) {
+      addInput.focus({ preventScroll: true });
+      addInput.setSelectionRange(before.selectionStart, before.selectionEnd);
+    }
+  }
   handoffFromSkeleton(listEl, prevSkeleton);
 }
 
@@ -435,6 +446,10 @@ export function initPlans(): void {
   void store.db.getMeta<string | null>(ACTIVE_PLAN_META_KEY).then((id) => {
     activePlanId = id ?? null;
   }).catch(() => {});
+  store.onMeta(ACTIVE_PLAN_META_KEY, () => void store.db.getMeta<string | null>(ACTIVE_PLAN_META_KEY).then((id) => {
+    activePlanId = id ?? null;
+    renderMain();
+  }).catch(() => {}));
   addFolderMenuItems((folder) => {
     if (folder.isSystem || folderLinks(folder.id).length < 2) return [];
     const has = !!currentPlan(folder.id);

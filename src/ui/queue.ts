@@ -662,4 +662,23 @@ export function initQueue(): void {
     loaded = true;
     if (view.mode === 'queue') renderMain();
   });
+  // Another tab's order, streak or pinned plan. A change made here while reading is newer, so it stays.
+  store.onMeta(QUEUE_META_KEY, () => {
+    const before = queue;
+    void store.db.getMeta<DailyQueue>(QUEUE_META_KEY).then((q) => {
+      if (!q || queue !== before) return;
+      queue = q;
+      userReorderedToday = true; // smart picks must not replace that order
+      rerender();
+    }).catch(() => {});
+  });
+  store.onMeta(STREAK_META_KEY, () => {
+    const before = streak;
+    void store.db.getMeta<Streak>(STREAK_META_KEY).then((s) => {
+      if (streak !== before) return;
+      streak = s;
+      rerender();
+    }).catch(() => {});
+  });
+  store.onMeta(ACTIVE_PLAN_META_KEY, () => { initialActivePlanId = null; });
 }

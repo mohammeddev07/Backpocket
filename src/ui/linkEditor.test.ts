@@ -43,6 +43,35 @@ it('saving a form that was open while the link was sorted keeps the new folder, 
   expect(store.link(l.id)).toMatchObject({ folderId: job.id, title: 'AI title', titleSource: 'ai', tags: ['ai'], note: 'my note' });
 });
 
+it('saving an open form keeps a note and a Done from another tab that the form did not touch', () => {
+  const l = save({ note: 'old' });
+  openLinkEditor(l);
+  store.adopt('links', { ...l, note: 'from the other tab', status: 'done', updatedAt: l.updatedAt + 1 });
+  byId<HTMLInputElement>('editTitle').value = 'Mine';
+  byId('editSaveBtn').click();
+  expect(store.link(l.id)).toMatchObject({ title: 'Mine', note: 'from the other tab', status: 'done' });
+});
+
+it('a tag added in an open form does not remove one added in another tab', () => {
+  const l = save({ tags: ['old'] });
+  openLinkEditor(l);
+  store.adopt('links', { ...l, tags: ['old', 'theirs'], updatedAt: l.updatedAt + 1 });
+  const input = byId('editTags').querySelector('input')!;
+  input.value = 'mine';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  byId('editSaveBtn').click();
+  expect(store.link(l.id)!.tags).toEqual(['old', 'theirs', 'mine']);
+});
+
+it('says so when the save was deleted while its form was open', () => {
+  const l = save();
+  openLinkEditor(l);
+  store.adopt('links', { ...l, deletedAt: 5, updatedAt: l.updatedAt + 1 });
+  byId<HTMLInputElement>('editTitle').value = 'Mine';
+  byId('editSaveBtn').click();
+  expect(toasts).toEqual(['This save was deleted, so your changes were not kept']);
+});
+
 it('what was typed in the form wins', () => {
   const l = save();
   openLinkEditor(l);

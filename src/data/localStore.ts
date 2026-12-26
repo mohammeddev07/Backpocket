@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { AnyRow, Folder, Kind, Link, Ms, Plan, RowByKind, Settings, Snapshot } from './types';
+import { mergeEdit } from './mergeEdit';
+import { DEFAULT_SETTINGS, type AnyRow, type Folder, type Kind, type Link, type Ms, type Plan, type RowByKind, type Settings, type Snapshot } from './types';
 
 // The v2 local store: IndexedDB, one object store per table plus `meta`
 // (settings, migration flags, sync cursors), `outbox` (rows changed locally
@@ -37,6 +38,12 @@ export class AccountMovedError extends Error {}
 /** Something was saved after the rows to be replaced were read, so nothing was replaced. */
 export class SavedMeanwhileError extends Error {}
 
+/** What another tab has just stored. `owner` is whose saves it put there. */
+export type OtherTabStored =
+  | { owner: string | null; kind: Kind; rows: AnyRow[] }
+  | { owner: string | null; kind: 'all' }
+  | { metaKey: string };
+
 /** What the caller of replaceSnapshot believes it replaces. */
 export interface Replaces { owner: string | null; seen: Snapshot }
 
@@ -55,7 +62,11 @@ export interface LocalDb {
   loadSnapshot(): Promise<Snapshot>;
   /** The rows, whose they are, and the settings, all as of the same moment. */
   load(): Promise<{ snapshot: Snapshot; owner: string | null; settings: Partial<Settings> | undefined }>;
-  putRows<K extends Kind>(owner: string | null, kind: K, rows: RowByKind[K][], outbox?: OutboxEntry[]): Promise<void>;
+  /**
+   * Stores changed rows. `bases` are the rows as they were before the change, by id: where another tab has
+   * stored a newer one since, only the change is applied to it. Returns the rows merged that way.
+   */
+  putRows<K extends Kind>(owner: string | null, kind: K, rows: RowByKind[K][], outbox?: OutboxEntry[], bases?: Map<string, RowByKind[K]>): Promise<RowByKind[K][]>;
   /** Stores rows from the server, except where the stored row is newer. Returns those stored rows. */
   putRemote<K extends Kind>(owner: string | null, kind: K, rows: RowByKind[K][]): Promise<RowByKind[K][]>;
   /** Queues stored rows that aren't queued already. Returns how many were added. */
@@ -69,6 +80,10 @@ export interface LocalDb {
   replaceSnapshot(snapshot: Snapshot, meta?: Record<string, unknown>, replaces?: Replaces): Promise<void>;
   getMeta<T>(key: string): Promise<T | undefined>;
   setMeta(key: string, value: unknown): Promise<void>;
+  /** Changes only the given settings, so what another tab set stays. */
+  patchSettings(patch: Partial<Settings>): Promise<void>;
+  /** Calls back after another tab stored something here. */
+  onOtherTab(fn: (stored: OtherTabStored) => void): void;
   outboxAll(): Promise<OutboxEntry[]>;
   /** The outbox with its rows, and one meta value, all as of the same moment. */
   outboxRows(metaKey: string): Promise<{ queued: QueuedRow[]; meta: unknown }>;
@@ -96,6 +111,12 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
   } catch {
     return memoryDb();
   }
+
+  // Named after the database. It never delivers to the tab that posts.
+  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('stored:' + name);
+  const tell = (stored: OtherTabStored) => {
+    try { channel?.postMessage(stored); } catch { /* it is stored; the other tab shows it after a reload */ }
+  };
 
   /** One transaction for a write by a tab that loaded `owner`'s saves. */
   const ownedTx = async (owner: string | null, kind: Kind) => {
@@ -128,11 +149,22 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
       await tx.done;
       return { snapshot: { folders, links, plans }, owner: (owner as string | null | undefined) ?? null, settings: settings as Partial<Settings> | undefined };
     },
-    async putRows(owner, kind, rows, outbox) {
+    async putRows(owner, kind, rows, outbox, bases) {
       const own = await ownedTx(owner, kind);
-      for (const r of rows) void own.rows.put(r as never);
-      if (outbox) for (const e of outbox) void own.outbox.put(e);
+      const merged = new Map<string, typeof rows[number]>();
+      await Promise.all(rows.map(async (r) => {
+        const base = bases?.get(r.id);
+        const cur = base && await own.rows.get(r.id) as typeof r | undefined;
+        if (base && cur && cur.updatedAt > base.updatedAt) {
+          // Later than both, so this tab's next write sees that its copy is old too.
+          merged.set(r.id, { ...mergeEdit(base, r, cur), updatedAt: Math.max(cur.updatedAt, r.updatedAt) + 1 });
+        }
+        await own.rows.put((merged.get(r.id) ?? r) as never);
+      }));
+      if (outbox) for (const e of outbox) void own.outbox.put({ ...e, at: merged.get(e.id)?.updatedAt ?? e.at });
       await own.tx.done;
+      tell({ owner, kind, rows: rows.map((r) => merged.get(r.id) ?? r) });
+      return [...merged.values()];
     },
     async putRemote(owner, kind, rows) {
       const own = await ownedTx(owner, kind);
@@ -142,6 +174,8 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
         if (cur && cur.updatedAt > r.updatedAt) newer.push(cur); else await own.rows.put(r as never);
       }));
       await own.tx.done;
+      const kept = new Set(newer.map((r) => r.id));
+      tell({ owner, kind, rows: rows.filter((r) => !kept.has(r.id)) });
       return newer;
     },
     async requeue(owner, kind, ids) {
@@ -175,10 +209,20 @@ export async function openLocalDb(name = DB_NAME): Promise<LocalDb> {
         for (const r of snapshot[k]) void store.put(r as never);
       }
       if (meta) for (const [key, value] of Object.entries(meta)) void tx.objectStore('meta').put(value, key);
+      const owner = ((await tx.objectStore('meta').get(META_LINKED)) as string | null | undefined) ?? null;
       await tx.done;
+      tell({ owner, kind: 'all' });
     },
     getMeta: (key) => db.get('meta', key) as never,
-    async setMeta(key, value) { await db.put('meta', value, key); },
+    async setMeta(key, value) { await db.put('meta', value, key); tell({ metaKey: key }); },
+    async patchSettings(patch) {
+      const tx = db.transaction('meta', 'readwrite');
+      const stored = await tx.store.get('settings') as Partial<Settings> | undefined;
+      await tx.store.put({ ...DEFAULT_SETTINGS, ...stored, ...patch }, 'settings');
+      await tx.done;
+      tell({ metaKey: 'settings' });
+    },
+    onOtherTab(fn) { channel?.addEventListener('message', (e: MessageEvent<OtherTabStored>) => fn(e.data)); },
     outboxAll: () => db.getAll('outbox'),
     async outboxRows(metaKey) {
       const tx = db.transaction([...KINDS, 'meta', 'outbox'] as Array<Kind | 'meta' | 'outbox'>, 'readonly');
@@ -222,6 +266,7 @@ export function memoryDb(): LocalDb {
     async putRows(_owner, kind, list, ob) {
       for (const r of list) rows[kind].set(r.id, structuredClone(r));
       if (ob) for (const e of ob) outbox.set(e.key, e);
+      return [];
     },
     async putRemote(_owner, kind, list) {
       for (const r of list) rows[kind].set(r.id, structuredClone(r));
@@ -240,6 +285,8 @@ export function memoryDb(): LocalDb {
     },
     async getMeta(key) { return meta.get(key) as never; },
     async setMeta(key, value) { meta.set(key, value); },
+    async patchSettings(patch) { meta.set('settings', { ...DEFAULT_SETTINGS, ...(meta.get('settings') as Partial<Settings> | undefined), ...patch }); },
+    onOtherTab() {},
     async outboxAll() { return [...outbox.values()]; },
     async outboxRows(metaKey) {
       const queued = [...outbox.values()].map((entry) => ({ entry, row: rows[entry.kind].get(entry.id) as AnyRow | undefined }));

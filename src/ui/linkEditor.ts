@@ -2,6 +2,7 @@ import { inboxId, markOpened } from '../actions';
 import { aiReady } from '../ai/access';
 import { requestSort, sortFailedMessage } from '../ai/serverSort';
 import { missingText, resortMessage } from '../ai/sortResult';
+import { mergeEdit } from '../data/mergeEdit';
 import { store } from '../data/store';
 import type { Link } from '../data/types';
 import { isWebUrl } from '../data/urls';
@@ -22,7 +23,7 @@ let editingId: string | null = null;
 let folderId = '';
 /** The note as the field showed it on opening, to tell whether it was changed. */
 let openedNote = '';
-/** The link as the form was filled, on opening or by a re-sort: a field nobody touched must not undo a sort that finished meanwhile. */
+/** The link as the form was filled, on opening or by a re-sort: a field nobody touched must not undo a sort or another tab's change made meanwhile. */
 let opened: Link;
 /** Links whose re-sort is still running, also after the form was closed. */
 const sorting = new Set<string>();
@@ -76,6 +77,7 @@ function save(): void {
   const note = byId<HTMLTextAreaElement>('editNote');
   if (link) {
     if (!checkNote(note, byId('editNoteError'), openedNote)) return;
+    const done = byId<HTMLInputElement>('editDone').checked;
     const typed = byId<HTMLInputElement>('editTitle').value.trim() || null;
     const title = typed === opened.title ? link.title : typed;
     const tags = tagInput.get();
@@ -84,12 +86,14 @@ function save(): void {
       ...link,
       title,
       titleSource: titleChanged ? (title ? 'user' : null) : link.titleSource,
-      note: note.value.trim() || null,
-      tags: tags.join() === opened.tags.join() ? link.tags : tags,
+      note: note.value === openedNote ? link.note : note.value.trim() || null,
+      tags: mergeEdit({ tags: opened.tags }, { tags }, { tags: link.tags }).tags,
       folderId: folderId === opened.folderId ? link.folderId : folderId,
-      status: byId<HTMLInputElement>('editDone').checked ? 'done' : 'unread',
+      status: done === (opened.status === 'done') ? link.status : done ? 'done' : 'unread',
     }]);
     showToast('Saved changes', true);
+  } else if (editingId) {
+    showToast('This save was deleted, so your changes were not kept', false);
   }
   closeModal(byId('linkModal'));
 }
