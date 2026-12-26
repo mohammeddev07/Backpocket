@@ -1,5 +1,5 @@
 import { enrichLink, ensureFolderPath, inboxId, moveLinks } from '../actions';
-import { getAutoRules, loadAutoRules, suggestFolderLocally } from '../data/rules';
+import { AUTO_RULES_KEY, getAutoRules, loadAutoRules, suggestFolderLocally } from '../data/rules';
 import { store } from '../data/store';
 import { pathLabel } from '../data/tree';
 import type { Link } from '../data/types';
@@ -163,6 +163,7 @@ export function inboxSortHeaderButton(container: HTMLElement): void {
 
 export function initSortOnSave(): void {
   void loadAutoRules();
+  store.onMeta(AUTO_RULES_KEY, () => void loadAutoRules());
   onLinkSaved(({ link }) => { void sortSave(link.id); });
   addCardDecorator(suggestionChips);
   addHeaderExtra(inboxSortHeaderButton);

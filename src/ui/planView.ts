@@ -22,8 +22,6 @@ import { go, renderMain, view } from './view';
 // a synthesized step-by-step plan. Ticks sync like any other edit, and a plan
 // can be pinned to feed its next step straight into the Daily Queue.
 
-/** Folder whose Plan tab is open (null = Links tab). */
-let planTabFor: string | null = null;
 const generating = new Set<string>();
 let activePlanId: string | null = null;
 
@@ -66,7 +64,7 @@ export function createManualPlan(folder: Folder): void {
     deletedAt: null,
   }]);
   if (view.mode !== 'folder' || view.folderId !== folder.id) go('folder', folder.id);
-  planTabFor = folder.id;
+  view.planTabFor = folder.id;
   renderMain();
   showToast('Checklist created', true);
 }
@@ -93,7 +91,7 @@ export async function makePlan(folder: Folder, confirmReplace = true): Promise<v
   showAiNoticeOnce();
   if (view.mode !== 'folder' || view.folderId !== folder.id) go('folder', folder.id);
   generating.add(folder.id);
-  planTabFor = folder.id;
+  view.planTabFor = folder.id;
   renderMain();
   try {
     const { plan, model } = await ownKeyCall('plan', {
@@ -200,6 +198,8 @@ function skeleton(): HTMLElement {
 
 function renderPlan(listEl: HTMLElement, folder: Folder): void {
   const prevSkeleton = listEl.querySelector<HTMLElement>('.plan-skeleton');
+  const before = listEl.querySelector<HTMLInputElement>('.plan-add-step input');
+  const typing = before && before === document.activeElement;
   listEl.replaceChildren();
   if (generating.has(folder.id)) { listEl.appendChild(skeleton()); return; }
   const plan = currentPlan(folder.id);
@@ -347,6 +347,7 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
   addInput.setAttribute('aria-label', 'Add a step');
   addInput.autocomplete = 'off';
   addInput.maxLength = 300;
+  addInput.dataset.plan = plan.id;
   const addBtn = document.createElement('button');
   addBtn.type = 'submit';
   addBtn.className = 'btn-ghost';
@@ -392,15 +393,23 @@ function renderPlan(listEl: HTMLElement, folder: Folder): void {
 
   section.append(headCard, ol, addForm, actions);
   listEl.appendChild(section);
+  // Another tab or sync can redraw this while someone types.
+  if (before?.dataset.plan === plan.id) {
+    addInput.value = before.value;
+    if (typing) {
+      addInput.focus({ preventScroll: true });
+      addInput.setSelectionRange(before.selectionStart, before.selectionEnd);
+    }
+  }
   handoffFromSkeleton(listEl, prevSkeleton);
 }
 
 /** Links | Plan tabs in the folder header. */
 function tabs(container: HTMLElement): void {
-  if (view.mode !== 'folder') { planTabFor = null; return; }
+  if (view.mode !== 'folder') { view.planTabFor = null; return; }
   const folder = store.folder(view.folderId);
   if (!folder || folder.isSystem) return;
-  if (planTabFor && planTabFor !== folder.id) planTabFor = null;
+  if (view.planTabFor && view.planTabFor !== folder.id) view.planTabFor = null;
   const hasPlan = !!currentPlan(folder.id) || generating.has(folder.id);
   if (!hasPlan && folderLinks(folder.id).length < 2) return;
   const seg = document.createElement('div');
@@ -412,17 +421,17 @@ function tabs(container: HTMLElement): void {
     const b = document.createElement('button');
     b.type = 'button';
     b.setAttribute('role', 'tab');
-    const selected = (planTabFor === folder.id) === isPlan;
+    const selected = (view.planTabFor === folder.id) === isPlan;
     b.setAttribute('aria-selected', String(selected));
     b.tabIndex = selected ? 0 : -1;
     b.textContent = label;
-    b.onclick = () => { planTabFor = isPlan ? folder.id : null; renderMain(); };
+    b.onclick = () => { view.planTabFor = isPlan ? folder.id : null; renderMain(); };
     b.onkeydown = (e) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
       e.preventDefault();
       const nextIdx = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1
         : (idx + (e.key === 'ArrowRight' ? 1 : -1) + options.length) % options.length;
-      planTabFor = options[nextIdx][1] ? folder.id : null;
+      view.planTabFor = options[nextIdx][1] ? folder.id : null;
       renderMain();
       setTimeout(() => document.querySelector<HTMLElement>('.header-tabs [aria-selected="true"]')?.focus());
     };
@@ -435,6 +444,10 @@ export function initPlans(): void {
   void store.db.getMeta<string | null>(ACTIVE_PLAN_META_KEY).then((id) => {
     activePlanId = id ?? null;
   }).catch(() => {});
+  store.onMeta(ACTIVE_PLAN_META_KEY, () => void store.db.getMeta<string | null>(ACTIVE_PLAN_META_KEY).then((id) => {
+    activePlanId = id ?? null;
+    renderMain();
+  }).catch(() => {}));
   addFolderMenuItems((folder) => {
     if (folder.isSystem || folderLinks(folder.id).length < 2) return [];
     const has = !!currentPlan(folder.id);
@@ -443,20 +456,20 @@ export function initPlans(): void {
       onClick: () => {
         if (!has && !ownKeyReady()) {
           if (view.mode !== 'folder' || view.folderId !== folder.id) go('folder', folder.id);
-          planTabFor = folder.id;
+          view.planTabFor = folder.id;
           renderMain();
           return;
         }
         if (!has) { void makePlan(folder, false); return; }
         if (view.mode !== 'folder' || view.folderId !== folder.id) go('folder', folder.id);
-        planTabFor = folder.id;
+        view.planTabFor = folder.id;
         renderMain();
       },
     }];
   });
   addHeaderExtra(tabs);
   addListOverride((listEl) => {
-    if (view.mode !== 'folder' || planTabFor !== view.folderId) return false;
+    if (view.mode !== 'folder' || view.planTabFor !== view.folderId) return false;
     const folder = store.folder(view.folderId);
     if (!folder) return false;
     renderPlan(listEl, folder);

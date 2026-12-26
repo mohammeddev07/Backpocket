@@ -321,7 +321,13 @@ export function initReminders(): void {
     renderStatus(await setBackground(toggle.checked, true));
     if (toggle.checked) void ensurePrepared();
   });
-  store.subscribe(() => { if (store.settings.remindersEnabled) renderStatus(lastMode); });
+  store.subscribe((c) => {
+    const on = store.settings.remindersEnabled;
+    if (c.remote && toggle.checked !== on) {
+      toggle.checked = on;
+      void setBackground(on, false).then(renderStatus);
+    } else if (on) renderStatus(lastMode);
+  });
   // Re-arm background sync on load (no prompt), and nudge when returning to the app.
   void setBackground(store.settings.remindersEnabled, false).then(renderStatus);
   document.addEventListener('visibilitychange', () => void maybeNudge());

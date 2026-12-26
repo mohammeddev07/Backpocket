@@ -53,7 +53,14 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
     btn.className = 'menu-item' + (item.danger ? ' danger' : '');
     btn.setAttribute('role', 'menuitem');
     btn.textContent = item.label;
-    btn.onclick = (e) => { e.stopPropagation(); closeMenu(); item.onClick(); };
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const keyboard = btn.matches(':focus-visible');
+      closeMenu();
+      // Before the action, so a dialog it opens can hand focus back too.
+      if (keyboard) anchor.focus({ preventScroll: true });
+      item.onClick();
+    };
     menu.appendChild(btn);
   });
   document.body.appendChild(menu);

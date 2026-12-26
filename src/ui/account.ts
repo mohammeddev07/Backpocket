@@ -417,12 +417,13 @@ async function deleteAccount(): Promise<void> {
     showToast('Couldn\'t delete the account - ' + ((e as Error)?.message || 'try again'), false, undefined, 6000);
     return;
   }
-  const keep = await confirmDialog({
+  // Clearing is the button to confirm: Back, Escape and a tap outside must keep what is now the only copy.
+  const keep = !await confirmDialog({
     title: 'Account deleted',
     message: 'Would you like to keep a local copy of your saves on this device without an account?',
-    confirmLabel: 'Keep local copy',
-    cancelLabel: 'Clear this device',
-    danger: false,
+    confirmLabel: 'Clear this device',
+    cancelLabel: 'Keep local copy',
+    danger: true,
   });
   const done = await forgetAccount(!keep);
   await signOut().catch(() => {});

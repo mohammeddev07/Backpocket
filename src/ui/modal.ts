@@ -77,7 +77,16 @@ export function setupModalA11y(modalBackdrop: HTMLElement): void {
   modalBackdrop.addEventListener('click', (e) => { if (e.target === modalBackdrop && isTopModal(modalBackdrop)) closeModal(modalBackdrop); });
 }
 
+/** Open dialogs, oldest first. Unlike modalStack this is right at once, not after the observers ran. */
+const open: HTMLElement[] = [];
+let openHook: (count: number) => void = () => {};
+/** Tells the browser history about each dialog that opens. */
+export function onModalOpen(fn: (count: number) => void): void { openHook = fn; }
+export const openModalCount = () => open.length;
+export function closeTopModal(): void { const top = open.at(-1); if (top) closeModal(top); }
+
 export function openModal(backdrop: HTMLElement): void {
+  if (!open.includes(backdrop)) { open.push(backdrop); openHook(open.length); }
   backdrop.classList.remove('is-closing');
   backdrop.classList.add('show');
 }
@@ -89,6 +98,7 @@ export function onModalClose(backdrop: HTMLElement, fn: () => void): void {
 
 export function closeModal(backdrop: HTMLElement): void {
   if (!backdrop.classList.contains('show')) return;
+  open.splice(open.indexOf(backdrop), 1);
   // Closed at once for focus, keys and tabs. .is-closing only keeps it painted
   // (and out of reach) while it animates away; see app.css.
   backdrop.classList.replace('show', 'is-closing');

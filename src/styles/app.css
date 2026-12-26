@@ -622,6 +622,8 @@ h1.folder-title.is-entering { animation: view-in var(--dur-quick) var(--ease) bo
 /* ---------- Bookmark cards ----------
    [preview 88px] [title / breadcrumb + date / tags] [menu] */
 .links { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; } /* minmax: a long tag row can't widen the page */
+/* A save too far from the screen to be drawn yet. See longList.ts. */
+.link-waiting { height: var(--row-height, 90px); }
 .links.is-layout-switching { animation: layout-settle var(--dur-quick) var(--ease) both; }
 @keyframes layout-settle { from { opacity: .65; transform: scale(.99); } to { opacity: 1; transform: none; } }
 .link-item {
