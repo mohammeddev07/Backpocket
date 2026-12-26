@@ -23,8 +23,8 @@ export class LongList {
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => requestAnimationFrame(() => this.fill())).observe(list);
     // Tab must find the next row at once, not only when the page has scrolled there.
     list.addEventListener('focusin', (e) => {
-      const at = this.items.findIndex((li) => li.contains(e.target as Node));
-      if (at >= 0) for (const i of [at - 1, at + 1]) if (this.empty.has(i)) this.draw(i);
+      const at = this.indexOf(e.target as Element);
+      if (at >= 0) for (const i of [at - 1, at + 1]) this.row(i);
     });
     window.addEventListener('beforeprint', () => { for (const i of [...this.empty]) this.draw(i); });
   }
@@ -64,6 +64,14 @@ export class LongList {
       if (!this.list.style.getPropertyValue('--row-height')) this.estimate();
     }
   }
+
+  /** The row at this index, drawn if it wasn't yet. */
+  row(i: number): HTMLElement | undefined {
+    if (this.empty.has(i)) this.draw(i);
+    return this.items[i];
+  }
+
+  indexOf(el: Element | null): number { return el ? this.items.findIndex((li) => li.contains(el)) : -1; }
 
   private draw(i: number): void {
     const li = this.build(i);

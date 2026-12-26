@@ -622,6 +622,28 @@ function renderHeader(folders: Folder[]): void {
 
 let rows: LongList;
 
+/** What a control in a card is, whichever card it is in and whether it is switched on. */
+const controlKind = (el: Element) => [...el.classList].slice(0, 2).join() + (el.matches('.tag-chip') ? el.textContent : '');
+
+/**
+ * Remembers which control has keyboard focus, and returns what gives it back after a redraw: to the same
+ * control of the same save, or of the save that took its place. Not after a mouse click, which would
+ * leave the card looking hovered.
+ */
+function keepFocus(): (ids: string[]) => void {
+  const el = document.activeElement;
+  const at = rows.indexOf(el);
+  if (!el || at < 0 || !el.matches(':focus-visible')) return () => {};
+  const id = (rows.row(at) as HTMLElement).dataset.linkId!;
+  const kind = controlKind(el);
+  return (ids) => {
+    const now = ids.indexOf(id);
+    const row = rows.row(now >= 0 ? now : Math.min(at, ids.length - 1));
+    const same = [...row?.querySelectorAll<HTMLElement>('a, button, input') ?? []].find((c) => controlKind(c) === kind);
+    (same ?? row?.querySelector<HTMLElement>('.link-title'))?.focus({ preventScroll: true });
+  };
+}
+
 function render(): void {
   const folders = store.liveFolders();
   renderHeader(folders);
@@ -662,6 +684,7 @@ function render(): void {
     : plural(inView.length, 'saved link');
 
   const listEl = byId('linksList');
+  const refocus = keepFocus();
   rows.clear();
   // The <ul> only holds <li> rows; a takeover view or an empty state isn't a list.
   listEl.removeAttribute('role');
@@ -746,6 +769,7 @@ function render(): void {
   runRenderHooks(); // these set the layout, and what is above the list
   rows.fill();
   settled = true;
+  refocus(links.map((l) => l.id));
 }
 
 function runRenderHooks(): void {
