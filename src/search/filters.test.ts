@@ -81,3 +81,20 @@ describe('helpers', () => {
     expect(keywordMatch(links[0], '', '  ')).toBe(true);
   });
 });
+
+describe('search text kept between keystrokes', () => {
+  it('finds an edited save by its new text only', () => {
+    const before = link('e', { title: 'Sourdough', tags: ['bread'] });
+    expect(keywordMatch(before, 'Inbox', 'sourdough')).toBe(true);
+    const after = { ...before, title: 'Focaccia', tags: ['italian'] };
+    expect(keywordMatch(after, 'Inbox', 'focaccia italian')).toBe(true);
+    expect(keywordMatch(after, 'Inbox', 'sourdough')).toBe(false);
+  });
+
+  it('follows a renamed folder, and matches words split between the save and its folder', () => {
+    const l = link('m', { title: 'Mock answers' });
+    expect(keywordMatch(l, 'Job', 'mock job')).toBe(true);
+    expect(keywordMatch(l, 'Career', 'mock job')).toBe(false);
+    expect(keywordMatch(l, 'Career', 'mock career')).toBe(true);
+  });
+});

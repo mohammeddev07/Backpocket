@@ -15,6 +15,8 @@ export class LongList {
   /** Row heights per kind of row, then id, so that coming back to a list lands on the same place. */
   private heights = new Map<string, Map<string, string>>();
   private shape = '';
+  /** The rows of the last list, for `show` to keep if the same ones come back. */
+  private last: { ids: string[]; items: HTMLElement[]; empty: Set<number>; kind: string } | null = null;
 
   constructor(private readonly list: HTMLElement) {
     window.addEventListener('scroll', () => this.fill(), { passive: true });
@@ -32,25 +34,42 @@ export class LongList {
   /** Forgets the rows, before something else is put in the list. */
   clear(): void {
     this.remember();
+    if (this.items.length) this.last = { ids: this.ids, items: this.items, empty: this.empty, kind: this.kind };
     this.ids = [];
     this.items = [];
-    this.empty.clear();
+    this.empty = new Set();
   }
 
   /** Puts in the rows, all empty. Call `fill` once the rest of the page is in place. `kind`: rows that look alike. */
   show(ids: string[], kind: string, build: (index: number) => HTMLElement): void {
     const before = this.kind;
     this.clear();
+    const { last } = this;
+    this.last = null;
     Object.assign(this, { ids, kind, build });
     // A row that looks a little different is still a far better guess than the average, so Select keeps the place.
     const known = [this.heights.get(kind), this.heights.get(before), ...this.heights.values()];
-    this.items = ids.map((id, i) => {
+    const waiting = (id: string) => {
       const li = document.createElement('li');
       li.className = 'link-waiting';
       li.style.height = known.find((h) => h?.has(id))?.get(id) ?? '';
-      this.empty.add(i);
       return li;
-    });
+    };
+    this.empty = new Set(ids.keys());
+    // The same saves in the same order, as after marking one done: only the drawn rows are replaced, because
+    // laying out thousands of new ones is what takes the time.
+    if (last && last.kind === kind && this.list.childElementCount === ids.length && last.ids.length === ids.length
+      && ids.every((id, i) => id === last.ids[i]) && last.items.every((li) => li.parentNode === this.list)) {
+      this.items = last.items;
+      ids.forEach((id, i) => {
+        if (last.empty.has(i)) return;
+        const li = waiting(id);
+        this.items[i].replaceWith(li);
+        this.items[i] = li;
+      });
+      return;
+    }
+    this.items = ids.map(waiting);
     this.list.replaceChildren(...this.items);
   }
 

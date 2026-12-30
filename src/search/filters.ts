@@ -48,23 +48,42 @@ export function isRevisitCandidate(l: Link, now: number, minAgeDays: number): bo
   return l.openedAt == null && l.status !== 'done' && now - l.createdAt >= minAgeDays * 86_400_000;
 }
 
+interface SearchText { all: string; title: string; tags: string; note: string }
+/**
+ * Lowercased text per save. Parsing every URL again on every keystroke was most of the cost of a search.
+ * Never stale: a changed save is a new object (see `Store.write`).
+ */
+const searchTexts = new WeakMap<Link, SearchText>();
+function searchText(l: Link): SearchText {
+  let text = searchTexts.get(l);
+  if (!text) {
+    const inferred = inferTitleFromUrl(l.url);
+    text = {
+      all: [l.title, inferred, l.note, l.sharedText, l.url, l.platform, ...l.tags].filter(Boolean).join('\n').toLowerCase(),
+      title: (l.title || inferred || '').toLowerCase(),
+      tags: l.tags.join(' ').toLowerCase(),
+      note: (l.note || '').toLowerCase(),
+    };
+    searchTexts.set(l, text);
+  }
+  return text;
+}
+
+const termsOf = (query: string) => query.toLowerCase().split(/\s+/).map((t) => t.replace(/^#/, '')).filter(Boolean);
+
 /** Every whitespace-separated term must appear in one of the searchable fields. */
-export function keywordMatch(l: Link, folderPath: string, query: string): boolean {
-  const terms = query.toLowerCase().split(/\s+/).map((t) => t.replace(/^#/, '')).filter(Boolean);
+export function keywordMatch(l: Link, folderPath: string, query: string | string[]): boolean {
+  const terms = typeof query === 'string' ? termsOf(query) : query;
   if (!terms.length) return true;
-  const hay = [l.title, inferTitleFromUrl(l.url), l.note, l.sharedText, l.url, l.platform, folderPath, ...l.tags]
-    .filter(Boolean).join('\n').toLowerCase();
-  return terms.every((t) => hay.includes(t));
+  const { all } = searchText(l);
+  const folder = folderPath.toLowerCase();
+  return terms.every((t) => all.includes(t) || folder.includes(t));
 }
 
 /** Relevance score for keyword matches (title & tags outrank URL/caption hits). */
-function keywordScore(l: Link, folderPath: string, query: string): number {
-  const terms = query.toLowerCase().split(/\s+/).map((t) => t.replace(/^#/, '')).filter(Boolean);
-  if (!terms.length) return 0;
-  const title = (l.title || inferTitleFromUrl(l.url) || '').toLowerCase();
-  const tags = l.tags.join(' ').toLowerCase();
+function keywordScore(l: Link, folderPath: string, terms: string[]): number {
+  const { title, tags, note } = searchText(l);
   const folder = folderPath.toLowerCase();
-  const note = (l.note || '').toLowerCase();
   let score = 0;
   for (const t of terms) {
     if (title.includes(t)) score += 4;
@@ -125,6 +144,7 @@ export function selectLinks(links: Link[], folders: Folder[], q: ListQuery): Lin
   };
   if (q.query.trim()) {
     const parsed = parseQuery(q.query, new Date(q.now));
+    const queryTerms = termsOf(q.query);
     const hasParsedFilter = !!(parsed.filters.platform || parsed.filters.after || parsed.filters.before);
     if (hasParsedFilter) {
       let nl = out;
@@ -137,17 +157,18 @@ export function selectLinks(links: Link[], folders: Folder[], q: ListQuery): Lin
         const beforeMs = Date.parse(parsed.filters.before);
         if (!Number.isNaN(beforeMs)) nl = nl.filter((l) => l.createdAt < beforeMs);
       }
-      if (parsed.text) nl = nl.filter((l) => keywordMatch(l, pathFor(l.folderId), parsed.text));
+      const parsedTerms = termsOf(parsed.text);
+      if (parsedTerms.length) nl = nl.filter((l) => keywordMatch(l, pathFor(l.folderId), parsedTerms));
       // If NL parsing narrowed to nothing (e.g. searching literal "shorts" in a title), fall back to literal match.
       if (nl.length > 0) {
         out = nl;
         activeTextQuery = parsed.text;
       } else {
-        out = out.filter((l) => keywordMatch(l, pathFor(l.folderId), q.query));
+        out = out.filter((l) => keywordMatch(l, pathFor(l.folderId), queryTerms));
         activeTextQuery = q.query.trim();
       }
     } else {
-      out = out.filter((l) => keywordMatch(l, pathFor(l.folderId), q.query));
+      out = out.filter((l) => keywordMatch(l, pathFor(l.folderId), queryTerms));
       activeTextQuery = q.query.trim();
     }
   }
@@ -166,7 +187,8 @@ export function selectLinks(links: Link[], folders: Folder[], q: ListQuery): Lin
   if (q.mode === 'revisit' && q.shuffleSeed) return shuffle(out.sort((a, b) => a.createdAt - b.createdAt), q.shuffleSeed);
   const sort = q.mode === 'revisit' && f.sort === 'newest' ? 'oldest' : f.sort;
   if (activeTextQuery && f.sort === 'newest') {
-    const scores = new Map(out.map((l) => [l.id, keywordScore(l, pathFor(l.folderId), activeTextQuery)]));
+    const terms = termsOf(activeTextQuery);
+    const scores = new Map(out.map((l) => [l.id, keywordScore(l, pathFor(l.folderId), terms)]));
     out.sort((a, b) => (scores.get(b.id)! - scores.get(a.id)!) || b.createdAt - a.createdAt);
   } else if (sort === 'oldest') out.sort((a, b) => a.createdAt - b.createdAt);
   else if (sort === 'platform') out.sort((a, b) => a.platform.localeCompare(b.platform) || b.createdAt - a.createdAt);

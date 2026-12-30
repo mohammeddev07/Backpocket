@@ -690,7 +690,6 @@ function render(): void {
   listEl.removeAttribute('role');
   if (listOverrides.some((fn) => fn(listEl))) { listEl.setAttribute('role', 'none'); byId('listToolbar').hidden = true; byId('resultCount').hidden = true; updateBulkBar(); runRenderHooks(); return; }
   byId('listToolbar').hidden = false;
-  listEl.replaceChildren();
   const previouslyShown = view.shownLinkIds;
   view.shownLinkIds = new Set();
 
@@ -698,7 +697,7 @@ function render(): void {
     byId('resultCount').hidden = true;
     listEl.setAttribute('role', 'none');
     const cta = ghostButton('Save your first link', () => byId('tabAddBtn').click());
-    listEl.appendChild(view.mode === 'revisit'
+    listEl.replaceChildren(view.mode === 'revisit'
       ? emptyState(EMPTY_ILLUSTRATION, 'Nothing to revisit', 'Links you haven\'t opened for ' + APP_CONFIG.revisitMinAgeDays + ' days show up here.')
       : view.mode === 'favorites' && store.liveLinks().length
       ? emptyState(EMPTY_ILLUSTRATION, 'No favorites yet', 'Open a save\'s menu and pick Add to favorites to keep it here.')
@@ -722,11 +721,11 @@ function render(): void {
 
   if (links.length === 0) {
     if (view.related) {
-      listEl.appendChild(emptyState(NO_MATCH_ILLUSTRATION, 'Nothing similar yet', 'New saves take a minute to be analysed, and some just don\'t have a twin yet.',
+      listEl.replaceChildren(emptyState(NO_MATCH_ILLUSTRATION, 'Nothing similar yet', 'New saves take a minute to be analysed, and some just don\'t have a twin yet.',
         ghostButton('Back to all saves', () => { view.related = null; renderMain(); })));
     } else if (!filtered && view.mode === 'folder') {
       const isInbox = view.folderId === inboxId();
-      listEl.appendChild(emptyState(EMPTY_ILLUSTRATION, isInbox ? 'Inbox zero' : 'Nothing here yet',
+      listEl.replaceChildren(emptyState(EMPTY_ILLUSTRATION, isInbox ? 'Inbox zero' : 'Nothing here yet',
         isInbox ? 'Links saved without a folder land here. Everything you save is already sorted.' : 'Save a link into this folder to start collecting it here.',
         ghostButton(isInbox ? 'Save a link' : 'Save a link here', () => byId('tabAddBtn').click())));
     } else {
@@ -740,7 +739,7 @@ function render(): void {
           wrap.appendChild(ghostButton(aiLabel('Search by meaning'), () => { if (requireAi()) void askSemantic(); }));
         }
       }
-      listEl.appendChild(emptyState(NO_MATCH_ILLUSTRATION, 'No matches', 'Nothing fits your search and filters.', wrap));
+      listEl.replaceChildren(emptyState(NO_MATCH_ILLUSTRATION, 'No matches', 'Nothing fits your search and filters.', wrap));
     }
     updateBulkBar();
     runRenderHooks();
