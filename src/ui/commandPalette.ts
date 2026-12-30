@@ -2,6 +2,7 @@ import { inboxId } from '../actions';
 import { COLORS } from '../data/migrate';
 import { store } from '../data/store';
 import { flattenTree, pathLabel } from '../data/tree';
+import type { Link } from '../data/types';
 import { displayTitle } from '../data/urlMeta';
 import { domainOf } from '../platform';
 import { openBackupModal } from './backupModal';
@@ -27,6 +28,18 @@ interface CommandEntry {
   dotColor?: string;
   keywords: string;
   run: () => void;
+}
+
+/** Per save, so a keystroke doesn't parse every URL again. A changed save is a new object. */
+const linkTexts = new WeakMap<Link, { title: string; text: string }>();
+function linkText(l: Link): { title: string; text: string } {
+  let known = linkTexts.get(l);
+  if (!known) {
+    const title = displayTitle(l);
+    known = { title, text: [title, l.note || '', l.url, l.platform, ...l.tags].join(' ') };
+    linkTexts.set(l, known);
+  }
+  return known;
 }
 
 let entries: CommandEntry[] = [];
@@ -95,12 +108,13 @@ function buildEntries(rawQuery: string): CommandEntry[] {
       };
     });
 
+  const paths = new Map(folders.map((f) => [f.id, pathLabel(folders, f.id)]));
   const linkPool = [...links].sort((a, b) => b.createdAt - a.createdAt);
   const linkEntries: CommandEntry[] = [];
   for (const l of linkPool) {
-    const title = displayTitle(l);
-    const folderPath = pathLabel(folders, l.folderId);
-    const hay = [title, l.note || '', l.url, l.platform, folderPath, ...l.tags].join(' ');
+    const { title, text } = linkText(l);
+    const folderPath = paths.get(l.folderId) ?? '';
+    const hay = text + ' ' + folderPath;
     if (terms.length && !matches(hay)) continue;
     linkEntries.push({
       id: 'l-' + l.id,

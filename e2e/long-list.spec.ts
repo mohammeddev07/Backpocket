@@ -26,6 +26,7 @@ test.beforeEach(async ({ page }) => {
     db.close();
   }, COUNT);
   await page.reload();
+  await page.locator('#linksList[role=none]').waitFor({ state: 'attached' }); // or the click comes before the app listens
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Library' }).click();
   await expect(page.getByRole('link', { name: 'Save 0', exact: true })).toBeVisible();
 });
@@ -117,4 +118,14 @@ test('turning Select on and off far down keeps the place', async ({ page }) => {
     expect(after.title).toBe(before.title);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(2);
   }
+});
+
+test('marking a save done keeps the rows that are not drawn', async ({ page }) => {
+  const last = page.locator('#linksList > li').last();
+  await last.evaluate((li) => { (li as HTMLElement).dataset.kept = 'yes'; });
+  await page.getByRole('button', { name: 'More actions for Save 0', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Mark as done' }).click();
+  await expect(page.locator('#linksList > li').first()).toHaveClass(/is-done/);
+  await expect(last).toHaveAttribute('data-kept', 'yes');
+  await expect(page.locator('#linksList > li')).toHaveCount(COUNT);
 });
