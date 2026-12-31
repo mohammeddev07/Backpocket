@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { folderChoices, neighbourVote } from './vote.ts';
+import { folderChoices, namedFolders, neighbourVote } from './vote.ts';
 
 const near = (folderId: string, ...similarities: number[]) => similarities.map((similarity) => ({ folderId, similarity }));
 
@@ -59,5 +59,39 @@ describe('folderChoices', () => {
     expect(folderChoices(near('a', 0.9), null)).toEqual([has('a')]);
     expect(folderChoices([], has('m'))).toEqual([has('m')]);
     expect(folderChoices(near('a', -0.1), { folderId: null, newFolderPath: null })).toEqual([]);
+  });
+});
+
+describe('namedFolders', () => {
+  const folders = [{ id: 't', path: 'Tools' }, { id: 'g', path: 'Tools › GitHub' }, { id: 'c', path: 'C++ (work)' }];
+
+  it("matches a folder's own name as a whole word, in any case and part", () => {
+    expect(namedFolders(['7 GITHUB repos', null], folders)).toEqual(['g']);
+    expect(namedFolders([null, 'https://github.com/a/b'], folders)).toEqual(['g']);
+    expect(namedFolders(['notes on c++ (work) code'], folders)).toEqual(['c']);
+    expect(namedFolders(['mytools and toolset'], folders)).toEqual([]);
+  });
+});
+
+describe('namedFolders and everyday words', () => {
+  it('skips a name made only of short words', () => {
+    const folders = [{ id: 'todo', path: 'To Do' }, { id: 'job', path: 'Job' }, { id: 'side', path: 'Side Jobs' }];
+    expect(namedFolders(['things to do to land a job'], folders)).toEqual([]);
+    expect(namedFolders(['my side jobs'], folders)).toEqual(['side']);
+  });
+});
+
+describe('folderChoices with a named folder', () => {
+  const has = (folderId: string) => ({ folderId, newFolderPath: null });
+  const saves = [...near('a', 0.9), ...near('b', 0.5), ...near('c', 0.3)];
+
+  it('puts it first and keeps the number of choices', () => {
+    expect(folderChoices(saves, has('b'), ['g'])).toEqual([has('g'), has('a'), has('b')]);
+    expect(folderChoices(saves, has('a'), ['b'])).toEqual([has('b'), has('a'), has('c')]);
+  });
+
+  it('comes before a new folder, which stays last', () => {
+    const fresh = { folderId: null, newFolderPath: 'New' };
+    expect(folderChoices([], fresh, ['g'])).toEqual([has('g'), fresh]);
   });
 });

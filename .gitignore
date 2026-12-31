@@ -48,3 +48,6 @@ acceptance/
 # Playwright output
 test-results/
 playwright-report/
+
+# Golden set labels, made from a person's own links
+eval-data/

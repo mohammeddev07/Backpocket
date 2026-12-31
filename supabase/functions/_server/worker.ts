@@ -6,7 +6,7 @@ import { linkEmbedText, NUMBERED_SYSTEM, numberedPrompt, parseClassify, settleFo
 import { SHARED_AI } from '../_shared/config.ts';
 import { textHash } from '../_shared/prompts.ts';
 import type { ClassifyOutput, FolderContext } from '../_shared/schemas.ts';
-import { folderChoices, neighbourVote, personDecided, type Near } from '../_shared/vote.ts';
+import { folderChoices, namedFolders, neighbourVote, personDecided, type Near } from '../_shared/vote.ts';
 import { estimateChars, estimateNeurons, UpstreamError, type Upstream, type UpstreamCode } from './cloudflare.ts';
 import { rpc, type Db, type LinkRow } from './db.ts';
 import { charge, metered, tryRpc, type Charge, type Grant } from './meter.ts';
@@ -48,7 +48,7 @@ interface Run {
   /** People who can't use the model for now. */
   modelLimits: Map<string, { until: string; scope?: 'you' }>;
   /** The model's answers, for when writing one down fails. Only good for the same text. */
-  answers: Map<string, { text: string; reply: ClassifyOutput }>;
+  answers: Map<string, { text: string; reply: ClassifyOutput; folders: FolderContext[] }>;
   /** Nothing more can be done in this run. */
   stopped: boolean;
 }
@@ -257,13 +257,14 @@ async function sortLink(run: Run, job: Job, link: LinkRow): Promise<void> {
   // Tapped again after an Undo: the same vote could move it straight back.
   const vote = personDecided(link.ai_meta) ? null : neighbourVote(near);
   let reply: ClassifyOutput | null = null;
+  let folders: FolderContext[] = [];
   // A tapped link still gets the tags it lacks.
   if (!vote || untitled || (job.forced && !link.tags.length)) {
     const answer = await askModel(run, job, link);
     if (!answer) return;
-    reply = answer.reply;
+    ({ reply, folders } = answer);
   }
-  await apply(run, job, link, decide(link, near, vote, reply, run.now()));
+  await apply(run, job, link, decide(link, near, vote, reply, folders, run.now()));
 }
 
 async function askNeighbours(run: Run, link: LinkRow): Promise<Near> {
@@ -272,11 +273,11 @@ async function askNeighbours(run: Run, link: LinkRow): Promise<Near> {
 }
 
 /** The model's answer, null in it when two came to nothing. Nothing at all when the job was put off. */
-async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: ClassifyOutput | null } | undefined> {
+async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: ClassifyOutput | null; folders: FolderContext[] } | undefined> {
   const text = embedText(link);
   const known = run.answers.get(link.id);
-  if (known?.text === text) return { reply: known.reply };
-  if (job.model_calls >= MAX_MODEL_CALLS) return { reply: null };
+  if (known?.text === text) return { reply: known.reply, folders: known.folders };
+  if (job.model_calls >= MAX_MODEL_CALLS) return { reply: null, folders: [] };
   if (!canStart(run, SHARED_AI.timeoutsMs.chat)) {
     run.stopped = true;
     return putOff(run, [job], isoNow(run));
@@ -322,12 +323,13 @@ async function askModel(run: Run, job: Job, link: LinkRow): Promise<{ reply: Cla
   }
   job.model_calls++;
   await tryRpc(run.db, 'count_model_call', { p_worker: run.worker, p_id: job.id });
-  if (reply) run.answers.set(link.id, { text, reply });
+  if (reply) run.answers.set(link.id, { text, reply, folders });
   else if (job.model_calls < MAX_MODEL_CALLS) return retryLater(run, [job], 'chat_' + problem);
-  return { reply };
+  return { reply, folders };
 }
 
 const SIMILAR = 'Similar to your other saves there';
+const NAMED = 'The folder name is in this link';
 
 interface Decision { folder: string | null; title: string | null; tags: string[] | null; meta: Record<string, unknown> }
 
@@ -336,14 +338,16 @@ interface Decision { folder: string | null; title: string | null; tags: string[]
  * real links it was sure of nearly all and right on fewer than half. The closest saves' folders are
  * offered beside it. Same shape as applyResult in src/ai/sortResult.ts.
  */
-function decide(link: LinkRow, near: Near, vote: { folderId: string; share: number } | null, reply: ClassifyOutput | null, at: number): Decision {
+function decide(link: LinkRow, near: Near, vote: { folderId: string; share: number } | null, reply: ClassifyOutput | null, folders: FolderContext[], at: number): Decision {
   const output = vote
     ? { ...reply, folder_id: vote.folderId, new_folder_path: null, confidence: vote.share, reason: SIMILAR }
     : reply;
   const inInbox = link.folder_id === link.user_id;
   const folder = inInbox && vote ? vote.folderId : null;
   const model = reply && { folderId: reply.folder_id, newFolderPath: reply.new_folder_path };
-  const [first, ...more] = inInbox && !folder ? folderChoices(near, model) : [];
+  // A title the AI wrote is not the person's or the page's word for it.
+  const named = namedFolders([link.title_source === 'ai' ? null : link.title, link.note, link.shared_text, link.url], folders);
+  const [first, ...more] = inInbox && !folder ? folderChoices(near, model, named) : [];
   // The model's reason is about its own folder.
   const isModels = first && (first.folderId ?? first.newFolderPath) === (model?.folderId ?? model?.newFolderPath);
   return {
@@ -358,7 +362,7 @@ function decide(link: LinkRow, near: Near, vote: { folderId: string; share: numb
       outcome: folder ? 'moved' : first ? 'suggested' : 'kept',
       ...(personDecided(link.ai_meta) && { decided: true }),
       suggestion: first
-        ? { ...first, reason: isModels ? reply!.reason : SIMILAR, confidence: isModels ? reply!.confidence : 0, ...(more.length && { more }) }
+        ? { ...first, reason: isModels ? reply!.reason : named.includes(first.folderId ?? '') ? NAMED : SIMILAR, confidence: isModels ? reply!.confidence : 0, ...(more.length && { more }) }
         : null,
     },
   };

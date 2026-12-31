@@ -1,5 +1,5 @@
 import { AI_CONFIG } from '@shared/config.ts';
-import { folderChoices, personDecided } from '@shared/vote.ts';
+import { folderChoices, namedFolders, personDecided } from '@shared/vote.ts';
 import type { ClassifyOutput, FolderContext } from '@shared/schemas.ts';
 import { inboxId, moveLinks } from '../actions';
 import { addAutoRule, getAutoRules, shouldOfferDomainRule } from '../data/rules';
@@ -48,11 +48,20 @@ export function applyResult(id: string, result: ClassifyOutput, model: string): 
   const target = result.folder_id ? store.folder(result.folder_id) : undefined;
   // The user chose a folder (at save time or since): keep it.
   const stillInInbox = cur.folderId === inboxId();
+  const mine = target && !target.isSystem ? target.id : null;
+  const live = store.liveFolders();
+  const named = namedFolders([cur.titleSource === 'ai' ? null : cur.title, cur.note, cur.sharedText, cur.url],
+    live.filter((f) => !f.isSystem).map((f) => ({ id: f.id, path: pathLabel(live, f.id) })));
   const [first, ...more] = stillInInbox
-    ? folderChoices([], { folderId: target && !target.isSystem ? target.id : null, newFolderPath: result.new_folder_path }) : [];
+    ? folderChoices([], { folderId: mine, newFolderPath: result.new_folder_path }, named) : [];
   if (first) {
     meta.outcome = 'suggested';
-    meta.suggestion = { ...first, reason: result.reason, confidence: result.confidence, ...(more.length && { more }) };
+    // The model's reason and confidence are about its own choice.
+    const isModels = first.folderId === mine;
+    meta.suggestion = {
+      ...first, reason: isModels ? result.reason : 'The folder name is in this link',
+      confidence: isModels ? result.confidence : 0, ...(more.length && { more }),
+    };
   }
   store.patch('links', id, { ...patch, aiMeta: meta });
 }
