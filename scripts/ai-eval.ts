@@ -72,7 +72,7 @@ interface Library { folders: Map<string, Folder>; filed: EvalLink[] }
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null);
 
 /** Live links in live folders other than the Inbox. */
-function library(backup: unknown): Library {
+export function library(backup: unknown): Library {
   const b = backup as { schemaVersion?: unknown; folders?: unknown; links?: unknown } | null;
   if (!b || typeof b.schemaVersion !== 'number' || b.schemaVersion < 2 || !Array.isArray(b.folders) || !Array.isArray(b.links)) {
     throw new Error('not a backup');
@@ -210,7 +210,7 @@ function cosine(a: number[], b: number[]): number {
 type Vectors = Map<string, number[]>;
 
 /** The most similar filed links, closest first, as sort_neighbours gives them. */
-function nearest(filed: EvalLink[], link: EvalLink, vectors: Vectors, asSaved: Vectors): Near {
+export function nearest(filed: EvalLink[], link: EvalLink, vectors: Vectors, asSaved: Vectors): Near {
   const own = asSaved.get(link.id)!;
   return others(filed, link).map((l) => ({ folderId: l.folderId, similarity: cosine(own, vectors.get(l.id)!) }))
     .sort((a, b) => b.similarity - a.similarity).slice(0, SHARED_AI.vote.count);
@@ -295,7 +295,7 @@ function options(args: string[]): { file: string; links: number } | null {
 }
 
 /** Waits and retries a few times when Cloudflare is busy or slow. */
-async function patiently<T>(sleep: Deps['sleep'], onFail: () => void, call: () => Promise<T>): Promise<T> {
+export async function patiently<T>(sleep: Deps['sleep'], onFail: () => void, call: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await call();
@@ -562,7 +562,7 @@ export async function run(deps: Deps): Promise<number> {
 }
 
 /** The same fields the app sends (src/ai/sortOnSave.ts). */
-function prompt(link: EvalLink, folders: FolderContext[]) {
+export function prompt(link: EvalLink, folders: FolderContext[]) {
   const { url, platform, title, titleSource, note, caption } = link;
   return numberedPrompt({
     url, platform, note, caption, folders,
