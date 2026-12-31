@@ -233,6 +233,18 @@ describe('sorting a save', () => {
     expect(await offers(() => answer())).toMatchObject({ ...has(a), more: [has(b), has(c)] });
   });
 
+  it('offers a folder named in the link first, and says why', async () => {
+    const user = await person();
+    const [other, github] = [await db.addFolder(user, { name: 'Other' }), await db.addFolder(user, { name: 'GitHub' })];
+    await filed(user, other, 1);
+    const id = await save(user, { title: '7 GitHub repos' });
+    await runFor(user, fake({ chat: () => answer() }));
+
+    expect((await link(id)).ai_meta.suggestion).toMatchObject({
+      folderId: github, reason: 'The folder name is in this link', confidence: 0, more: [{ folderId: other }],
+    });
+  });
+
   it('a forced job with a clear vote and nothing to fill in costs no model call', async () => {
     const user = await person();
     const voted = await db.addFolder(user);
